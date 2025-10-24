@@ -36,7 +36,7 @@ cmake_minimum_required(VERSION 3.14) # for FetchContent_MakeAvailable (could fal
 project(EMSphInx)
 # cmake_minimum_required(VERSION 3.12) # 3.12 for the parallel option for cmake --build
 
-set(CMAKE_CXX_STANDARD 11) # apparently you still need to explicitly request 2011 conformance in 2019...
+set(CMAKE_CXX_STANDARD 17) # apparently you still need to explicitly request 2011 conformance in 2019...
 
 ################################
 #       package options        #

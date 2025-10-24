@@ -49,7 +49,7 @@ int main(int argc, char *argv[]) {
 
 try {
 
-	typedef double Real;//should we use float, double, or long double for calculations?
+	using Real = double;//should we use float, double, or long double for calculations?
 
 	////////////////////////////////////////////////////////////////////////
 	//                          Parse Arguments                           //
@@ -124,7 +124,7 @@ try {
 	for(size_t i = 0; i < nml.masterFiles.size(); i++) {
 		std::cout << "\tFile Name            : " << nml.masterFiles[i] << '\n';
 		std::cout << "\tPoint Group          : " << idxData.phases[i].pointGroup().name() << '\n';
-		std::cout << "\tZ Rotational Symmetry: " << (int)idxData.phases[i].pointGroup().zRot() << '\n';
+		std::cout << "\tZ Rotational Symmetry: " << static_cast<int>(idxData.phases[i].pointGroup().zRot()) << '\n';
 		std::cout << "\tEquatorial Mirror    : " << (idxData.phases[i].pointGroup().zMirror() ? "yes" : "no") << '\n';
 	}
 	std::cout << "\n";
@@ -155,7 +155,7 @@ try {
 	for(size_t i = 0; i < batches; i++) {//loop over batches
 		const size_t start = i * nml.batchSize;//first pattern
 		const size_t end = std::min(start + nml.batchSize, idxData.pat->numPat());//last pattern
-		pool.schedule(std::bind(idxData.workItem, std::placeholders::_1));//queue indexing
+		pool.schedule([&](size_t i){ idxData.workItem(i); });//queue indexing
 	}
 
 	//wait for indexing to complete

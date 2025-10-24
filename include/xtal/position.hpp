@@ -458,11 +458,11 @@ namespace xtal {
 		int8_t iTrans[3];//integer translation
 		for(size_t i = 0; i < 3; i++) {
 			Real v = t[i] * 24;//multiply by 24
-			int vi = (int)std::round(v);//convert to nearest fraction
+			int vi = static_cast<int>(std::round(v));//convert to nearest fraction
 			if(std::fabs(v - vi) > std::numeric_limits<Real>::epsilon() * 10) throw std::runtime_error("translation too far from fraction of 24");
 			while(vi <  0) vi += 24;
 			while(vi > 23) vi -= 24;
-			iTrans[i] = (int8_t)vi;//save integer version - cast is safe since we brought vi to [0,24)
+			iTrans[i] = static_cast<int8_t>(vi);//save integer version - cast is safe since we brought vi to [0,24)
 		}
 		setTrans(iTrans);
 	}
@@ -549,9 +549,9 @@ namespace xtal {
 
 		//build A - I * y (all elements are 0, +/-1, +/-2)
 		int_fast8_t a[9] = {
-			(int_fast8_t)(m[0] - d), (int_fast8_t)(m[1]    ), (int_fast8_t)(m[2]    ),
-			(int_fast8_t)(m[3]    ), (int_fast8_t)(m[4] - d), (int_fast8_t)(m[5]    ),
-			(int_fast8_t)(m[6]    ), (int_fast8_t)(m[7]    ), (int_fast8_t)(m[8] - d),
+			static_cast<int_fast8_t>(m[0] - d), static_cast<int_fast8_t>(m[1]    ), static_cast<int_fast8_t>(m[2]    ),
+			static_cast<int_fast8_t>(m[3]    ), static_cast<int_fast8_t>(m[4] - d), static_cast<int_fast8_t>(m[5]    ),
+			static_cast<int_fast8_t>(m[6]    ), static_cast<int_fast8_t>(m[7]    ), static_cast<int_fast8_t>(m[8] - d),
 		};
 
 		//there actually extremely limited options for eigen vectors
@@ -588,16 +588,16 @@ namespace xtal {
 
 		//do the 3x3 multiplication (c = a * b)
 		int8_t c[9] = { 
-			(int8_t)(a[0] * b[0] + a[1] * b[3] + a[2] * b[6]), (int8_t)(a[0] * b[1] + a[1] * b[4] + a[2] * b[7]), (int8_t)(a[0] * b[2] + a[1] * b[5] + a[2] * b[8]),
-			(int8_t)(a[3] * b[0] + a[4] * b[3] + a[5] * b[6]), (int8_t)(a[3] * b[1] + a[4] * b[4] + a[5] * b[7]), (int8_t)(a[3] * b[2] + a[4] * b[5] + a[5] * b[8]),
-			(int8_t)(a[6] * b[0] + a[7] * b[3] + a[8] * b[6]), (int8_t)(a[6] * b[1] + a[7] * b[4] + a[8] * b[7]), (int8_t)(a[6] * b[2] + a[7] * b[5] + a[8] * b[8]),
+			static_cast<int8_t>(a[0] * b[0] + a[1] * b[3] + a[2] * b[6]), static_cast<int8_t>(a[0] * b[1] + a[1] * b[4] + a[2] * b[7]), static_cast<int8_t>(a[0] * b[2] + a[1] * b[5] + a[2] * b[8]),
+			static_cast<int8_t>(a[3] * b[0] + a[4] * b[3] + a[5] * b[6]), static_cast<int8_t>(a[3] * b[1] + a[4] * b[4] + a[5] * b[7]), static_cast<int8_t>(a[3] * b[2] + a[4] * b[5] + a[5] * b[8]),
+			static_cast<int8_t>(a[6] * b[0] + a[7] * b[3] + a[8] * b[6]), static_cast<int8_t>(a[6] * b[1] + a[7] * b[4] + a[8] * b[7]), static_cast<int8_t>(a[6] * b[2] + a[7] * b[5] + a[8] * b[8]),
 		};
 
 		//compute the new translation
 		int8_t t[3] = {
-			(int8_t)(ta[0] + tb[0] * a[0] + tb[1] * a[1] + tb[2] * a[2]),
-			(int8_t)(ta[1] + tb[0] * a[3] + tb[1] * a[4] + tb[2] * a[5]),
-			(int8_t)(ta[2] + tb[0] * a[6] + tb[1] * a[7] + tb[2] * a[8]),
+			static_cast<int8_t>(ta[0] + tb[0] * a[0] + tb[1] * a[1] + tb[2] * a[2]),
+			static_cast<int8_t>(ta[1] + tb[0] * a[3] + tb[1] * a[4] + tb[2] * a[5]),
+			static_cast<int8_t>(ta[2] + tb[0] * a[6] + tb[1] * a[7] + tb[2] * a[8]),
 		};
 
 		//bring translation to [0,1)
@@ -624,15 +624,15 @@ namespace xtal {
 		};
 
 		//create matrix from inverse of 3x3 part and get 3x3 part
-		GenPos p((uint16_t)lut[get3x3()]);
+		GenPos p(static_cast<uint16_t>(lut[get3x3()]));
 		int8_t const* mInv = p.getMat3();
 
 		//extra transformation and compute mInv * t
 		int8_t const * t = getTrans();
 		int8_t tNew[3] = {
-			(int8_t) -(mInv[0] * t[0] + mInv[1] * t[1] + mInv[2] * t[2]),
-			(int8_t) -(mInv[3] * t[0] + mInv[4] * t[1] + mInv[5] * t[2]),
-			(int8_t) -(mInv[6] * t[0] + mInv[7] * t[1] + mInv[8] * t[2]),
+			static_cast<int8_t>(-(mInv[0] * t[0] + mInv[1] * t[1] + mInv[2] * t[2])),
+			static_cast<int8_t>(-(mInv[3] * t[0] + mInv[4] * t[1] + mInv[5] * t[2])),
+			static_cast<int8_t>(-(mInv[6] * t[0] + mInv[7] * t[1] + mInv[8] * t[2])),
 		};
 
 		//bring new translation back to [0,1) and save
@@ -654,9 +654,9 @@ namespace xtal {
 
 		//now compute new translation as w' = w + (W - I) * p
 		int8_t wp[3] = {
-			int8_t(w[0] + (W[0] - 1) * p[0] +  W[1]      * p[1] +  W[2]      * p[2]),
-			int8_t(w[1] +  W[3]      * p[0] + (W[4] - 1) * p[1] +  W[5]      * p[2]),
-			int8_t(w[2] +  W[6]      * p[0] +  W[7]      * p[1] + (W[8] - 1) * p[2]),
+			static_cast<int8_t>(w[0] + (W[0] - 1) * p[0] +  W[1]      * p[1] +  W[2]      * p[2]),
+			static_cast<int8_t>(w[1] +  W[3]      * p[0] + (W[4] - 1) * p[1] +  W[5]      * p[2]),
+			static_cast<int8_t>(w[2] +  W[6]      * p[0] +  W[7]      * p[1] + (W[8] - 1) * p[2]),
 		};
 
 		//bring w' back to [0,24) and save
@@ -711,7 +711,7 @@ namespace xtal {
 		const bool uni = true;
 		for(size_t j = 0; j < 3; j++) {
 			ss << pre;
-			for(size_t i = 0; i < 3; i++) ss << std::setw(3) << (int)m[3*j+i];
+			for(size_t i = 0; i < 3; i++) ss << std::setw(3) << static_cast<int>(m[3*j+i]);
 			ss << " | " << detail::get24th(t[j], uni) << '\n';
 		}
 		return ss.str();

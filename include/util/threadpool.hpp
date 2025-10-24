@@ -36,7 +36,7 @@ class ThreadPool {
 		struct TaskQueue {
 			private:
 				std::queue< std::function<void(const size_t)> > tasks;//queue of work items (argument-less / return-less functions to be executed)
-				unsigned int                                    count;//counter for number of incomplete tasks (including tasks have been popped but not run)
+				size_t                                          count;//counter for number of incomplete tasks (including tasks have been popped but not run)
 				mutable std::condition_variable                 cCv  ;//condition variable for queue completing
 				mutable std::mutex                              qMut ;//mutex to handle concurrent access to tasks
 				mutable std::mutex                              iMut ;//mutex for condition variable and access to count
@@ -65,7 +65,7 @@ class ThreadPool {
 				//@brief: get the size of the queue
 				//@return: size of the queue
 				//@note: only counts pending tasks (that haven't been started), not incomplete tasks running
-				unsigned int size() const;
+				size_t size() const;
 
 				//@brief: wait for the queue to be empty and all running tasks to finish
 				//@param timeout: duration to wait for queue to complete
@@ -106,7 +106,7 @@ class ThreadPool {
 
 		//@brief: get number of items in the queue
 		//@return: number of items
-		unsigned int items() const {return tQue.size();}
+		size_t items() const {return tQue.size();}
 
 		//@brief: clear out any unfinished (and unstarted) work items in the queue
 		void clear() {tQue.clear();}
@@ -130,16 +130,16 @@ class ThreadPool {
 //@brief: construct a thread pool
 //@param threadCount: number of worker threads in pool (optional)
 ThreadPool::ThreadPool(const size_t threadCount) : live(true) {
-	std::function<void(const size_t)> func = [this](const size_t i)->void{//every thread will run the same function:
-		std::function<void(const size_t)> workItem;//the thread does work of type void()
-		while(live) {//keep looking for work as long as the pool is live
-			if(tQue.process(i)) {//try to do some work and check if the queue is empty (no work is available)
-				std::unique_lock<std::mutex> lock(wMut);//lock condition variable mutex
-				if(live && tQue.empty()) wCv.wait(lock);//wait for a work item to arrive (if one hasn't arrived meanwhile)
+	for(size_t i = 0; i < threadCount; i++) {
+		pool.emplace_back([this, i] {
+			while(live) {
+				if(tQue.process(i)) {
+					std::unique_lock<std::mutex> lock(wMut);
+					if(live && tQue.empty()) wCv.wait(lock);
+				}
 			}
-		}
-	};
-	for(unsigned int i = 0; i < threadCount; i++) pool.emplace_back(std::bind(func,i));//loop over threads constructing
+		});
+	}//loop over threads constructing
 }
 
 //@brief: clean up thread pool (waits for all tasks to finish as written)
@@ -167,9 +167,7 @@ void ThreadPool::schedule(const std::function<void(const size_t)>& task) {
 //@brief: add a work item to the queue
 //@param task: item to add to the queue
 void ThreadPool::TaskQueue::push(const std::function<void(const size_t)>& task) {
-	std::unique_lock<std::mutex> tLock(qMut, std::defer_lock);//build lock around queue mutex but don't acquire yet
-	std::unique_lock<std::mutex> iLock(iMut, std::defer_lock);//build lock around count mutex but don't acquire yet
-	std::lock(tLock, iLock);//simultaneously lock qMut and iMut (TODO: replace with std::scoped_lock(qMut, iMut) in c++17)
+	std::scoped_lock lock(qMut, iMut);
 	tasks.push(task);//add task to queue
 	++count;//increment count of items in queue
 }
@@ -196,9 +194,7 @@ bool ThreadPool::TaskQueue::process(const size_t i) {
 
 //@brief: remove all unprocessed tasks from the queue (task that are already started won't be stopped)
 void ThreadPool::TaskQueue::clear() {
-	std::unique_lock<std::mutex> tLock(qMut, std::defer_lock);//build lock around queue mutex but don't acquire yet
-	std::unique_lock<std::mutex> iLock(iMut, std::defer_lock);//build lock around count mutex but don't acquire yet
-	std::lock(tLock, iLock);//simultaneously lock qMut and iMut (TODO: replace with std::scoped_lock(qMut, iMut) in c++17)
+	std::scoped_lock lock(qMut, iMut);
 	while(!tasks.empty()) {
 		tasks.pop();//remove next task
 		--count;//decrement count of items in queue
@@ -217,7 +213,7 @@ bool ThreadPool::TaskQueue::empty() const {
 //@brief: get the size of the queue
 //@return: size of the queue
 //@note: only counts pending tasks (that haven't been started), not incomplete tasks running
-unsigned int ThreadPool::TaskQueue::size() const {
+size_t ThreadPool::TaskQueue::size() const {
 	std::lock_guard<std::mutex> tLock(iMut);//lock count mutex
 	return count;//return if there are pending tasks
 }
