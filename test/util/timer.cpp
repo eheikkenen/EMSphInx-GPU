@@ -52,7 +52,7 @@ int main() {
 //@brief : check if timer works
 //@return: true / false if tests pass / fail
 bool testTimer(std::ostream& os) {
-	Timer t;//build a timer
+	Timer::Timer t;//build a timer
 	std::vector<double> times(3);//build space to store timing results (3 trials)
 	for(size_t ms = 8; ms < 4096; ms *= 2) {
 		//convert from ms to fractional seconds and print info

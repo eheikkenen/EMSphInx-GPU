@@ -25,69 +25,70 @@
 #include <chrono>
 #include <ostream>
 
-struct  Timer {
-	std::chrono::high_resolution_clock::time_point tp;
-	Timer() : tp(std::chrono::high_resolution_clock::now()) {}
+namespace Timer {
+	struct Timer {
+		std::chrono::high_resolution_clock::time_point tp;
+		Timer() : tp(std::chrono::high_resolution_clock::now()) {}
 
-	//@brief      : compute time since previous call (or construction)
-	//@param reset: should the reference time be reset
-	//@return     : time in seconds
-	double poll(const bool reset = true) {
-		std::chrono::high_resolution_clock::time_point now = std::chrono::high_resolution_clock::now();
-		std::chrono::duration<double> elapsed = now - tp;
-		if(reset) set(now);
-		return elapsed.count();
-	}
-
-	//@brief    : set the reference time
-	//@param ref: reference time point
-	void set(const std::chrono::high_resolution_clock::time_point ref = std::chrono::high_resolution_clock::now()) {tp = ref;}
-
-	//@brief   : print a number of seconds formatted nicely as dy:hr:mn:sc
-	//@param s : number of seconds
-	//@param os: ostream to print to
-	static void PrintSeconds(const double s, std::ostream& os) {
-		//std::gmtime is creating a null pointer sometimes...
-		// const time_t iSec = (time_t) s;//get number of complete seconds
-		// std::tm* pTm = std::gmtime(&iSec);//format
-		uint64_t tm_sec = (uint64_t) s;
-		const uint64_t tm_year = tm_sec / 31536000ULL;
-		tm_sec -= tm_year * 31536000ULL;
-		const uint64_t tm_yday = tm_sec / 86400ULL;
-		tm_sec -= tm_yday * 86400ULL;
-		const uint64_t tm_hour = tm_sec / 3600ULL;
-		tm_sec -= tm_hour * 3600ULL;
-		const uint64_t tm_min = tm_sec / 60ULL;
-		tm_sec -= tm_min  * 60ULL;
-		std::tm t;
-		t.tm_year = (int) tm_year;
-		t.tm_yday = (int) tm_yday;
-		t.tm_hour = (int) tm_hour;
-		t.tm_min  = (int) tm_min ;
-		t.tm_sec  = (int) tm_sec ;
-		std::tm* pTm = &t;
-		if       (pTm->tm_yday > 0) {
-			os << pTm->tm_yday << ':';
-			if(pTm->tm_hour < 10) os << '0';
-			os << pTm->tm_hour << ':'; 
-			if(pTm->tm_min  < 10) os << '0';
-			os << pTm->tm_min  << ':'; 
-			if(pTm->tm_sec  < 10) os << '0';
-			os << pTm->tm_sec;
-		} else if(pTm->tm_hour > 0) {
-			os << pTm->tm_hour << ':'; 
-			if(pTm->tm_min  < 10) os << '0';
-			os << pTm->tm_min  << ':'; 
-			if(pTm->tm_sec  < 10) os << '0';
-			os << pTm->tm_sec;
-		} else if(pTm->tm_min  > 0) {
-			os << pTm->tm_min  << ':'; 
-			if(pTm->tm_sec  < 10) os << '0';
-			os << pTm->tm_sec;
-		} else {
-			os << pTm->tm_sec  << 's';
+		//@brief      : compute time since previous call (or construction)
+		//@param reset: should the reference time be reset
+		//@return     : time in seconds
+		double poll(const bool reset = true) {
+			auto now = std::chrono::high_resolution_clock::now();
+			std::chrono::duration<double> elapsed = now - tp;
+			if(reset) set(now);
+			return elapsed.count();
 		}
-	}
-};
 
-#endif//_TIMER_HPP_
+		//@brief    : set the reference time
+		//@param ref: reference time point
+		void set(const std::chrono::high_resolution_clock::time_point ref = std::chrono::high_resolution_clock::now()) {tp = ref;}
+
+		//@brief   : print a number of seconds formatted nicely as dy:hr:mn:sc
+		//@param s : number of seconds
+		//@param os: ostream to print to
+		static void PrintSeconds(const double s, std::ostream& os) {
+			//std::gmtime is creating a null pointer sometimes...
+			// const time_t iSec = (time_t) s;//get number of complete seconds
+			// std::tm* pTm = std::gmtime(&iSec);//format
+			uint64_t tm_sec = (uint64_t) s;
+			constexpr uint64_t year_s = 31536000ULL;
+			constexpr uint64_t day_s = 86400ULL;
+			constexpr uint64_t hour_s = 3600ULL;
+			constexpr uint64_t min_s = 60ULL;
+
+			const auto tm_year = tm_sec / year_s;
+			tm_sec -= tm_year * year_s;
+			const auto tm_yday = tm_sec / day_s;
+			tm_sec -= tm_yday * day_s;
+			const auto tm_hour = tm_sec / hour_s;
+			tm_sec -= tm_hour * hour_s;
+			const auto tm_min = tm_sec / min_s;
+			tm_sec -= tm_min  * min_s;
+
+			if (tm_yday > 0) {
+				os << tm_yday << ':';
+				if(tm_hour < 10) os << '0';
+				os << tm_hour << ':';
+				if(tm_min  < 10) os << '0';
+				os << tm_min  << ':';
+				if(tm_sec  < 10) os << '0';
+				os << tm_sec;
+			} else if(tm_hour > 0) {
+				os << tm_hour << ':';
+				if(tm_min  < 10) os << '0';
+				os << tm_min  << ':';
+				if(tm_sec  < 10) os << '0';
+				os << tm_sec;
+			} else if(tm_min  > 0) {
+				os << tm_min  << ':';
+				if(tm_sec  < 10) os << '0';
+				os << tm_sec;
+			} else {
+				os << tm_sec  << 's';
+			}
+		}
+	};
+}
+
+#endif//TIMER_TIMER_HPP_

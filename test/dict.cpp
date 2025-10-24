@@ -244,7 +244,7 @@ int main(int argc, char *argv[]) {
 	////////////////////////////////////////////////////////////////////////
 
 	//parallel index
-	Timer t;
+	Timer::Timer t;
 	size_t batches = dict.numPat() / batchSize;//how many batches are needed
 	if(batches * batchSize < dict.numPat()) ++batches;//extra batch for leftovers
 	for(size_t i = 0; i < batches; i++) {//loop over batches

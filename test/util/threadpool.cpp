@@ -96,7 +96,7 @@ bool testThreadPool(std::ostream& os) {
 	//make a slow function to burn time
 	os << "checking speedup\n";
 	auto funcWait = [&](const size_t tid) {std::this_thread::sleep_for(std::chrono::milliseconds(100));};//sleep for 0.1s
-	Timer t;
+	Timer::Timer t;
 	for(size_t i = 0; i < 10; i++) {//10 * 0.1 = 1s of work per thread
 		for(size_t j = 0; j < pool.size(); j++) pool.schedule(funcWait);
 	}

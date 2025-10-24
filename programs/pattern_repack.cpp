@@ -143,7 +143,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	//attempt to open pattern file (handles format via extension)
-	Timer t;
+	Timer::Timer t;
 	std::shared_ptr<emsphinx::ebsd::PatternFile> pats = emsphinx::ebsd::PatternFile::Read(inputFile);
 	if(emsphinx::ImageSource::Bits::UNK == pats->pixelType()) {
 		std::cout << "unknown pixel type\n";

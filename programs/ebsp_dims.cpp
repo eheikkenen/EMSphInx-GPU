@@ -49,7 +49,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	//get some pattern info
-	Timer t;
+	Timer::Timer t;
 	emsphinx::ebsd::OxfordPatternFile pats(argv[1]);
 
 	std::cout << "found " << pats.numPat() << " patterns in " << argv[1] << ":\n";

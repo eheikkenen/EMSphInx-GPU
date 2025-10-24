@@ -65,7 +65,7 @@ int main(int argc, char *argv[]) {
 	if(bw > 313) throw std::runtime_error("bandwidth too large");
 
 	//read master pattern(s) and compute their SHT
-	Timer t;
+	Timer::Timer t;
 	emsphinx::MasterPattern<double> mp1(masterFile1);//read master pattern
 	emsphinx::MasterPattern<double> mp2(masterFile2);//read master pattern
 	std::cout << t.poll() << "s to read master patterns" << std::endl;
