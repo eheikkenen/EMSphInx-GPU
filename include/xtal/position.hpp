@@ -38,6 +38,7 @@
 #include <limits>
 #include <string>
 #include <vector>
+#include <cstdint>
 
 namespace xtal {
 	//bitmasks for wyckoff position string formatting

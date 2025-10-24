@@ -149,7 +149,7 @@ try {
 	time_t tmStart = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 
 	//queue parallel indexing
-	Timer t;
+	Timer::Timer t;
 	size_t batches = idxData.pat->numPat() / nml.batchSize;//how many batches are needed
 	if(batches * nml.batchSize < idxData.pat->numPat()) ++batches;//extra batch for leftovers
 	for(size_t i = 0; i < batches; i++) {//loop over batches
@@ -169,9 +169,9 @@ try {
 
 		//print update
 		std::cout << '\r';
-		Timer::PrintSeconds(elapsed  , std::cout);
+		Timer::Timer::PrintSeconds(elapsed  , std::cout);
 		std::cout << " elapsed, " << std::fixed << std::setprecision(1) << percent * 100          << "% complete, ";
-		Timer::PrintSeconds(remaining, std::cout);
+		Timer::Timer::PrintSeconds(remaining, std::cout);
 		std::cout << " remaining   ";
 		std::cout.flush();
 	}

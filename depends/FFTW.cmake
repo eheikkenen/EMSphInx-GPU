@@ -102,6 +102,7 @@ if(EMSPHINX_BUILD_FFTW) # download + build fftw
 	# build float fftw if needed
 	if(${EMSPHINX_FFTW_F})
 		ExternalProject_add(${FFTW_NAME_F} PREFIX ${FFTW_NAME_F} URL ${FFTW_URL} DOWNLOAD_NAME ${FFTW_SAVE}
+			DOWNLOAD_EXTRACT_TIMESTAMP true
 			CMAKE_ARGS ${FFTW_OPTIONS} ${FFTW_SIMD} -DCMAKE_INSTALL_PREFIX=${FFTW_BUILD_DIR_F}/install -DENABLE_FLOAT=ON # agruments for ccmake
 			BUILD_COMMAND ${CMAKE_COMMAND} --build . --parallel ${NCORES}
 		)
@@ -117,6 +118,7 @@ if(EMSPHINX_BUILD_FFTW) # download + build fftw
 	# build double fftw if needed
 	if(${EMSPHINX_FFTW_D})
 		ExternalProject_add(${FFTW_NAME_D} PREFIX ${FFTW_NAME_D} URL ${FFTW_URL} DOWNLOAD_NAME ${FFTW_SAVE}
+			DOWNLOAD_EXTRACT_TIMESTAMP true
 			CMAKE_ARGS ${FFTW_OPTIONS} ${FFTW_SIMD} -DCMAKE_INSTALL_PREFIX=${FFTW_BUILD_DIR_D}/install # agruments for ccmake
 			BUILD_COMMAND ${CMAKE_COMMAND} --build . --parallel ${NCORES}
 		)
@@ -132,6 +134,7 @@ if(EMSPHINX_BUILD_FFTW) # download + build fftw
 	# build long double fftw if needed
 	if(${EMSPHINX_FFTW_L})
 		ExternalProject_add(${FFTW_NAME_L} PREFIX ${FFTW_NAME_L} URL ${FFTW_URL} DOWNLOAD_NAME ${FFTW_SAVE}
+			DOWNLOAD_EXTRACT_TIMESTAMP true
 			CMAKE_ARGS ${FFTW_OPTIONS} -DCMAKE_INSTALL_PREFIX=${FFTW_BUILD_DIR_L}/install -DENABLE_LONG_DOUBLE=ON # agruments for ccmake
 			BUILD_COMMAND ${CMAKE_COMMAND} --build . --parallel ${NCORES}
 		)

@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "fftw3.h"
+#include <cstdint>
 
 //preprocessor macros to use fftw float, double, and/or long
 //these can be hard coded here if needed but should be define by cmake

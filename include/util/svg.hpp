@@ -37,6 +37,7 @@
 
 #include <vector>
 #include <sstream>
+#include <cstdint>
 
 namespace svg {
 	struct Element;//an slement of an svg
