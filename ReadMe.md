@@ -37,6 +37,26 @@ Run cmake and build, if you would like to build the GUIs you can optionally set 
 
 FFTW can compile SIMD instructions on some platforms even if they are not available on the current hardware. If you encounter illegal instructions at runtime try compiling with SIMD disabled (-DEMSPHINX_FFTW_SIMD=OFF). AVX2 instructions are disabled by default but can be enabled with EMSPHINX_FFTW_AVX2.
 
+## Runtime Environment Variables
+The command-line tools support optional runtime toggles through environment variables.
+
+- `EMSPHINX_USE_CUFFT` (default: `1` when built with cuFFT support): set `0` to force FFTW fallback.
+- `EMSPHINX_GPU_COMPUTE` (default: `0`): set `1` to enable GPU cross-correlation assembly.
+- `EMSPHINX_GPU_BACKPROJECT` (default: `0`): set `1` to enable GPU backprojection (requires CUDA-enabled Kokkos build).
+- `EMSPHINX_PROFILE_STAGES` (default: `0`): set `1` to print stage timing summary.
+- `EMSPHINX_BATCH_SCALE` (default: `1`): scales automatic `batchsize=0` estimate.
+- `EMSPHINX_PRECOMP_FM` (default: `1`): set `0` to disable fm precompute cache.
+- `EMSPHINX_GPU_NORM_FAST` (default: `1`): set `0` to disable fast normalized-correlation GPU path.
+- `EMSPHINX_GPU_TPB` (default: `128`): CUDA thread-block size for spectrum kernels (`32` to `1024`).
+- `EMSPHINX_GPU_DEBUG` (default: `0`): set `1` to print GPU path debug messages.
+- `EMSPHINX_GPU_GN_PRE` (default: `0`): set `1` to enable experimental `gn` precompute GPU path.
+- `EMSPHINX_MIXED_SHT` (default: `0`): set `1` to enable mixed-precision SHT path.
+- `XDG_DATA_HOME` (optional): overrides FFTW wisdom location (helpful if `~/.local/share/fftw*.wisdom` is corrupted).
+
+Example:
+
+`XDG_DATA_HOME=/tmp/emsphinx_xdg EMSPHINX_GPU_COMPUTE=1 /path/to/IndexEBSD your_input.nml`
+
 ## Documentation
 
 Detailed documentation is available for the EMSphInxEBSD GUI program on [readthedocs](https://emsphinx.readthedocs.io/en/latest/). The functionality of the commandline programs is mostly equivlanet to the GUI and instruction are printed by running the program with no arguments.
