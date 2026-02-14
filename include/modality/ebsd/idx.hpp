@@ -90,6 +90,49 @@ namespace emsphinx {
 			Kokkos::View<Real**>    imQual;//[map][pixel]
 			Kokkos::View<uint8_t**> phase ;//[map][pixel]
 		};
+
+		template <
+			typename DIdxView, typename DMskView, typename DQuView, typename DMtView, typename DIqView, typename DPhView,
+			typename GQuView, typename GMtView, typename GIqView, typename GPhView
+		>
+		struct ApplyResultsFunctor {
+			DIdxView dIdxView;
+			DMskView dMskView;
+			DQuView  dQuView ;
+			DMtView  dMtView ;
+			DIqView  dIqView ;
+			DPhView  dPhView ;
+			GQuView  gQuView ;
+			GMtView  gMtView ;
+			GIqView  gIqView ;
+			GPhView  gPhView ;
+			size_t omNView;
+
+			KOKKOS_INLINE_FUNCTION void operator()(const size_t k) const {
+				const size_t i = dIdxView(k);
+				const char mask = dMskView(k);
+				if(0x00 == mask) return;
+				if(0x01 & mask) {
+					for(size_t j = 0; j < omNView; ++j) {
+						gQuView(j, i, 0) = dQuView(k, j, 0);
+						gQuView(j, i, 1) = dQuView(k, j, 1);
+						gQuView(j, i, 2) = dQuView(k, j, 2);
+						gQuView(j, i, 3) = dQuView(k, j, 3);
+						gMtView(j, i)    = dMtView(k, j);
+						gIqView(j, i)    = dIqView(k, j);
+						gPhView(j, i)    = static_cast<uint8_t>(dPhView(k, j));
+					}
+				}
+				else if(0x02 & mask) {
+					gQuView(0, i, 0) = dQuView(k, 0, 0);
+					gQuView(0, i, 1) = dQuView(k, 0, 1);
+					gQuView(0, i, 2) = dQuView(k, 0, 2);
+					gQuView(0, i, 3) = dQuView(k, 0, 3);
+					gMtView(0, i)    = dMtView(k, 0);
+					gIqView(0, i)    = dIqView(k, 0);
+				}
+			}
+		};
 #endif
 		
 		template <typename Real>
@@ -596,30 +639,14 @@ namespace emsphinx {
 						auto gMt = devMaps->metric;
 						auto gIq = devMaps->imQual;
 						auto gPh = devMaps->phase;
-						Kokkos::parallel_for("emsphinx_apply_results", Kokkos::RangePolicy<>(0, indices.size()), KOKKOS_LAMBDA(const size_t k) {
-							const size_t i = dIdx(k);
-							const char mask = dMsk(k);
-							if(0x00 == mask) return;
-							if(0x01 & mask) {
-								for(size_t j = 0; j < omN; ++j) {
-									gQu(j, i, 0) = dQu(k, j, 0);
-									gQu(j, i, 1) = dQu(k, j, 1);
-									gQu(j, i, 2) = dQu(k, j, 2);
-									gQu(j, i, 3) = dQu(k, j, 3);
-									gMt(j, i)    = dMt(k, j);
-									gIq(j, i)    = dIq(k, j);
-									gPh(j, i)    = static_cast<uint8_t>(dPh(k, j));
-								}
-							}
-							else if(0x02 & mask) {
-								gQu(0, i, 0) = dQu(k, 0, 0);
-								gQu(0, i, 1) = dQu(k, 0, 1);
-								gQu(0, i, 2) = dQu(k, 0, 2);
-								gQu(0, i, 3) = dQu(k, 0, 3);
-								gMt(0, i)    = dMt(k, 0);
-								gIq(0, i)    = dIq(k, 0);
-							}
-						});
+						Kokkos::parallel_for(
+							"emsphinx_apply_results",
+							Kokkos::RangePolicy<>(0, indices.size()),
+							ApplyResultsFunctor<
+								decltype(dIdx), decltype(dMsk), decltype(dQu), decltype(dMt), decltype(dIq), decltype(dPh),
+								decltype(gQu), decltype(gMt), decltype(gIq), decltype(gPh)
+							>{dIdx, dMsk, dQu, dMt, dIq, dPh, gQu, gMt, gIq, gPh, omN}
+						);
 						Kokkos::fence();
 						for(const size_t i : indices) if(0x00 != msk[i]) ++ctr;
 						return;

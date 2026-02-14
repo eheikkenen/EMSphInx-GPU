@@ -88,7 +88,8 @@ if(EMSPHINX_BUILD_FFTW) # download + build fftw
 			set(FFTW_SIMD -DENABLE_SSE=ON -DENABLE_SSE2=ON -DENABLE_AVX=ON -DENABLE_AVX2=OFF) # flags to enable SIMD instructions for fftw
 		endif()
 	else()
-		set(FFTW_SIMD "") # flags to enable SIMD instructions for fftw
+		# Disable FFTW SIMD explicitly; leaving these unset allows FFTW to auto-enable AVX/AVX2.
+		set(FFTW_SIMD -DENABLE_SSE=OFF -DENABLE_SSE2=OFF -DENABLE_AVX=OFF -DENABLE_AVX2=OFF)
 	endif()
 
 	# location to install builds
@@ -189,7 +190,14 @@ else(EMSPHINX_BUILD_FFTW) # use existing fftw builds
 	endif()
 
 	# find the header
-	find_file(FFTW_HEADER fftw.h "fftw header")
-	get_filename_component(FFTW_INCLUDE ${FFTW_HEADER} DIRECTORY)
+	find_path(FFTW_INCLUDE fftw3.h
+		HINTS
+			${CMAKE_PREFIX_PATH}
+			$ENV{FFTW_ROOT}
+		PATH_SUFFIXES include
+	)
+	if(NOT FFTW_INCLUDE)
+		message(FATAL_ERROR "failed to find fftw3.h (set CMAKE_PREFIX_PATH or FFTW_ROOT to an FFTW install)")
+	endif()
 	include_directories(${FFTW_INCLUDE})
 endif(EMSPHINX_BUILD_FFTW)

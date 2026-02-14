@@ -331,6 +331,33 @@ namespace fft {
 				return is.good();
 			}
 
+		//@brief: RAII signal handler scope for wisdom import
+		struct SigIllGuard {
+			using Handler = void(*)(int);
+			Handler prev;
+			explicit SigIllGuard(Handler handler) : prev(std::signal(SIGILL, handler)) {}
+			~SigIllGuard() {std::signal(SIGILL, prev);}
+		};
+
+		//@brief            : guarded wisdom import helper
+		//@param fileName   : wisdom file path
+		//@param importFn   : FFTW import function pointer
+		//@param sigIllHandler: SIGILL handler for SIMD mismatch
+		//@param throwOnFail: true to throw on import failure, false to warn and continue
+		//@return           : true on successful import
+		template <typename ImportFn>
+		bool importWisdomFile(const std::string& fileName, ImportFn importFn, SigIllGuard::Handler sigIllHandler, const bool throwOnFail) {
+			if(!fileExists(fileName)) return false;
+			SigIllGuard guard(sigIllHandler);
+			const bool imported = importFn(fileName.c_str());
+			if(imported) return true;
+
+			const std::string msg = "failed to read wisdom from " + fileName + ", try deleting wisdom file";
+			if(throwOnFail) throw std::runtime_error(msg);
+			std::cerr << "warning: " << msg << ", ignoring wisdom file\n";
+			return false;
+		}
+
 #ifdef EMSPHINX_USE_CUFFT
 			//@brief: check if cuFFT acceleration is enabled by environment
 			inline bool cufftRequested() {
@@ -738,34 +765,19 @@ namespace fft {
 	#ifdef EM_USE_F
 		template <> void Wisdom<     float >::read() {
 			const std::string fileName = getSharedDataDir() + "fftwf.wisdom";
-			if(fileExists(fileName)) { //only try if the file exists
-				signal(SIGILL, &Wisdom<     float >::IllegalInstructionHandler);//switch to custom illegal instruction handler
-				const bool imported = fftwf_import_wisdom_from_filename(fileName.c_str());//try to read wisdom
-				signal(SIGILL, SIG_DFL);//switch back to default illegal instruction handler
-				if(!imported) throw std::runtime_error("failed to read wisdom from " + fileName + ", try deleting wisdom file");
-			}
+			importWisdomFile(fileName, fftwf_import_wisdom_from_filename, &Wisdom<     float >::IllegalInstructionHandler, false);
 		}
 	#endif
 	#ifdef EM_USE_D
 		template <> void Wisdom<     double>::read() {
 			const std::string fileName = getSharedDataDir() + "fftw.wisdom";
-			if(fileExists(fileName)) { //only try if the file exists
-				signal(SIGILL, &Wisdom<     double>::IllegalInstructionHandler);//switch to custom illegal instruction handler
-				const bool imported = fftw_import_wisdom_from_filename (fileName.c_str());//try to read wisdom
-				signal(SIGILL, SIG_DFL);//switch back to default illegal instruction handler
-				if(!imported) throw std::runtime_error("failed to read wisdom from " + fileName + ", try deleting wisdom file");
-			}
+			importWisdomFile(fileName, fftw_import_wisdom_from_filename , &Wisdom<     double>::IllegalInstructionHandler, false);
 		}
 	#endif
 	#ifdef EM_USE_L
 		template <> void Wisdom<long double>::read() {
 			const std::string fileName = getSharedDataDir() + "fftwl.wisdom";
-			if(fileExists(fileName)) { //only try if the file exists
-				signal(SIGILL, &Wisdom<long double>::IllegalInstructionHandler);//switch to custom illegal instruction handler
-				const bool imported = fftwl_import_wisdom_from_filename(fileName.c_str());//try to read wisdom
-				signal(SIGILL, SIG_DFL);//switch back to default illegal instruction handler
-				if(!imported) throw std::runtime_error("failed to read wisdom from " + fileName + ", try deleting wisdom file");
-			}
+			importWisdomFile(fileName, fftwl_import_wisdom_from_filename, &Wisdom<long double>::IllegalInstructionHandler, false);
 		}
 	#endif
 
@@ -798,10 +810,7 @@ namespace fft {
 	//@param fn: file to import wisdom from
 	template <typename Real> void loadWisdom(char const * fn) {
 		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
-		signal(SIGILL, &detail::Wisdom<     float >::IllegalInstructionHandler);//switch to custom illegal instruction handler
-		const bool imported = fftwf_import_wisdom_from_filename(fn);//try to read wisdom
-		signal(SIGILL, SIG_DFL);//switch back to default illegal instruction handler
-		if(!imported) throw std::runtime_error("failed to read wisdom from " + std::string(fn) + ", try deleting wisdom file");
+		detail::importWisdomFile(std::string(fn), fftwf_import_wisdom_from_filename, &detail::Wisdom<     float >::IllegalInstructionHandler, true);
 	}
 
 	//@brief   : export FFT wisdom
@@ -817,10 +826,7 @@ namespace fft {
 	//@param fn: file to import wisdom from
 	template <typename Real> void loadWisdom(char const * fn) {
 		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
-		signal(SIGILL, &detail::Wisdom<     double>::IllegalInstructionHandler);//switch to custom illegal instruction handler
-		const bool imported = fftw_import_wisdom_from_filename (fn);//try to read wisdom
-		signal(SIGILL, SIG_DFL);//switch back to default illegal instruction handler
-		if(!imported) throw std::runtime_error("failed to read wisdom from " + std::string(fn) + ", try deleting wisdom file");
+		detail::importWisdomFile(std::string(fn), fftw_import_wisdom_from_filename , &detail::Wisdom<     double>::IllegalInstructionHandler, true);
 	}
 
 	//@brief   : export FFT wisdom
@@ -837,10 +843,7 @@ namespace fft {
 	//@param fn: file to import wisdom from
 	template <typename Real> void loadWisdom(char const * fn) {
 		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
-		signal(SIGILL, &detail::Wisdom<long double>::IllegalInstructionHandler);//switch to custom illegal instruction handler
-		const bool imported = fftwl_import_wisdom_from_filename(fn);//try to read wisdom
-		signal(SIGILL, SIG_DFL);//switch back to default illegal instruction handler
-		if(!imported) throw std::runtime_error("failed to read wisdom from " + std::string(fn) + ", try deleting wisdom file");
+		detail::importWisdomFile(std::string(fn), fftwl_import_wisdom_from_filename, &detail::Wisdom<long double>::IllegalInstructionHandler, true);
 	}
 
 	//@brief   : export FFT wisdom

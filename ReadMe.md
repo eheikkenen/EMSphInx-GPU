@@ -35,6 +35,9 @@ Run cmake and build, if you would like to build the GUIs you can optionally set 
 
 > make -j
 
+For CUDA/Kokkos builds, you can explicitly select GPU architecture with `-DEMSPHINX_KOKKOS_CUDA_ARCH=<arch>` and optionally override the pinned Kokkos tag with `-DEMSPHINX_KOKKOS_GIT_TAG=<tag>`.
+On RTX 4090 (compute capability 8.9), use `-DEMSPHINX_KOKKOS_CUDA_ARCH=ADA89` to avoid architecture mismatch warnings.
+
 FFTW can compile SIMD instructions on some platforms even if they are not available on the current hardware. If you encounter illegal instructions at runtime try compiling with SIMD disabled (-DEMSPHINX_FFTW_SIMD=OFF). AVX2 instructions are disabled by default but can be enabled with EMSPHINX_FFTW_AVX2.
 
 ## Runtime Environment Variables
@@ -51,7 +54,9 @@ The command-line tools support optional runtime toggles through environment vari
 - `EMSPHINX_GPU_DEBUG` (default: `0`): set `1` to print GPU path debug messages.
 - `EMSPHINX_GPU_GN_PRE` (default: `0`): set `1` to enable experimental `gn` precompute GPU path.
 - `EMSPHINX_MIXED_SHT` (default: `0`): set `1` to enable mixed-precision SHT path.
+- `EMSPHINX_OMP_AFFINITY_DEFAULTS` (default: `1`): set `0` to disable EMSphInx defaults for `OMP_PROC_BIND` and `OMP_PLACES`.
 - `XDG_DATA_HOME` (optional): overrides FFTW wisdom location (helpful if `~/.local/share/fftw*.wisdom` is corrupted).
+- `OMP_PROC_BIND` / `OMP_PLACES` (optional): OpenMP affinity controls. If unset, EMSphInx tools default to `OMP_PROC_BIND=spread` and `OMP_PLACES=threads` (unless `EMSPHINX_OMP_AFFINITY_DEFAULTS=0`).
 
 Example:
 
