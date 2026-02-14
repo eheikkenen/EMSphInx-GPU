@@ -39,6 +39,9 @@
 #include <type_traits>
 #include <vector>
 #include <array>
+#include <cstdlib>
+#include <string>
+#include <chrono>
 
 #include "idx/base.hpp"
 #include "idx/master.hpp"
@@ -66,6 +69,20 @@ namespace emsphinx {
 	//@brief: abstract indexer base class
 	template <typename Real>	
 	struct Indexer {
+		using Clock = std::chrono::steady_clock;
+
+		struct StageStats {
+			bool     enabled     = false;
+			uint64_t harmCalls   = 0;
+			uint64_t corrCalls   = 0;
+			uint64_t refineCalls = 0;
+			double   processSec  = 0;
+			double   unprojSec   = 0;
+			double   shtSec      = 0;
+			double   corrSec     = 0;
+			double   refineSec   = 0;
+		};
+
 		//storage values values
 		const size_t                                                    mBw ;//bandwidth to use for indexing
 		const size_t                                                    dim ;//side length of square legendre grid for spherical harmonic transformer
@@ -77,11 +94,18 @@ namespace emsphinx {
 		std::vector<Real>                                               wrk ;//space to hold processed image
 		std::vector<Real>                                               sph ;//space to hold image back projected onto sphere
 		std::vector< std::complex<Real> >                               gln ;//space to hold SHT of image begin indexed
+		StageStats                                                      stageStats;
 
 		//calculators
 		std::unique_ptr< ImageProcessor<Real> >                         prc ;//image processor
 		std::unique_ptr< BackProjector <Real> >                         prj ;//back projector
 		square::DiscreteSHT<Real>                                       sht ;//spherical harmonic transform calculator
+		bool                                                            useMixedSht;//use float SHT analyze with cast to double harmonics
+#if defined(EM_USE_F)
+		square::DiscreteSHT<float>                                      shtF;//optional float spherical harmonic transformer
+		std::vector<float>                                              sphF;//float copy of spherical grid for mixed precision SHT
+		std::vector< std::complex<float> >                             glnF;//float harmonic coefficients
+#endif
 		std::vector< std::unique_ptr< sphere::PhaseCorrelator<Real> > > xc  ;//spherical correlator (for each phase)
 
 		//@brief        : construct an indexer
@@ -118,6 +142,10 @@ namespace emsphinx {
 		//@brief : get a copy of the stored image processor
 		//@return: unique pointer to copy of current processor
 		std::unique_ptr<Indexer> clone() const {return std::unique_ptr<Indexer>(new Indexer(mBw, std::move(prc->clone()), std::move(prj->clone()), xc));}
+
+		//@brief : read profiling statistics for this worker-local indexer
+		//@return: stage profiling statistics
+		const StageStats& getStageStats() const {return stageStats;}
 
 		protected:
 
@@ -161,19 +189,36 @@ namespace emsphinx {
 	//@param backPrj: back projector
 	//@param corr   : cross correlator
 	template <typename Real>
-	Indexer<Real>::Indexer(const size_t bw, std::unique_ptr< ImageProcessor<Real> > imPrc, std::unique_ptr< BackProjector<Real> > backPrj, const std::vector< std::unique_ptr< sphere::PhaseCorrelator<Real> > >& corrs) :
-		mBw (bw                                       ),//save bandwidth
-		dim (mBw + (mBw % 2 == 0 ? 3 : 2)             ),//compute smallest odd dimension for bandwidth
-		quNp(backPrj->northPoleQuat()                 ),//get back projection rotation
-		wrk (imPrc->numPix()                          ),//allocate space for image processing
-		sph (dim * dim * 2                            ),//allocate space for back projection
-		gln (mBw  * mBw                               ),//allocate space for SHT of a single pattern
-		prc (std::move(imPrc)                         ),//copy image processor
-		prj (std::move(backPrj)                       ),//copy back projector
-		sht (dim, dim - 2, square::Layout::Legendre   ) //build spherical harmonic transformer
-		{
-			pSym.reserve(corrs.size());
-			xc  .reserve(corrs.size());
+		Indexer<Real>::Indexer(const size_t bw, std::unique_ptr< ImageProcessor<Real> > imPrc, std::unique_ptr< BackProjector<Real> > backPrj, const std::vector< std::unique_ptr< sphere::PhaseCorrelator<Real> > >& corrs) :
+			mBw (bw                                       ),//save bandwidth
+			dim (mBw + (mBw % 2 == 0 ? 3 : 2)             ),//compute smallest odd dimension for bandwidth
+			quNp(backPrj->northPoleQuat()                 ),//get back projection rotation
+			wrk (imPrc->numPix()                          ),//allocate space for image processing
+			sph (dim * dim * 2                            ),//allocate space for back projection
+			gln (mBw  * mBw                               ),//allocate space for SHT of a single pattern
+			stageStats(),
+			prc (std::move(imPrc)                         ),//copy image processor
+			prj (std::move(backPrj)                       ),//copy back projector
+			sht (dim, dim - 2, square::Layout::Legendre   ),//build spherical harmonic transformer
+			useMixedSht(false                              )
+#if defined(EM_USE_F)
+		, shtF(dim, dim - 2, square::Layout::Legendre )
+		, sphF(dim * dim * 2                           )
+		, glnF(mBw * mBw                               )
+#endif
+			{
+#if defined(EM_USE_F)
+				if constexpr(std::is_same<Real, double>::value) {
+					const char* env = std::getenv("EMSPHINX_MIXED_SHT");
+					useMixedSht = nullptr != env && std::string(env) == "1";
+				}
+#endif
+				{
+					const char* env = std::getenv("EMSPHINX_PROFILE_STAGES");
+					stageStats.enabled = nullptr != env && std::string(env) == "1";
+				}
+				pSym.reserve(corrs.size());
+				xc  .reserve(corrs.size());
 			for(const std::unique_ptr< sphere::PhaseCorrelator<Real> >& ptr : corrs) {
 				pSym.push_back( std::vector< xtal::Quat<Real> >() );//place holder for psuedosymmetric equivalents
 				xc  .push_back(ptr->clone());
@@ -193,7 +238,23 @@ namespace emsphinx {
 		const double k = 1E-8;//scaling factor on my laptop (should be a good enough estimate for all modern computers)
 		const double tPat = scl * k;//estimate time per pattern per thread
 		const double pps = 1.0 / tPat;//number of patterns that can be indexed in 1 second on 1 thread
-		size_t batchSize = std::max<size_t>(1, (size_t) (pps * 0.61803398874989484820458683436564));//start with a batch that takes ~1/golden ratio seconds (that way it won't sync with updates which could make early time estimates inaccurate)
+
+		//optional global scaling knob, useful for faster GPU-backed paths
+		double batchScale = 1.0;
+		if(const char* env = std::getenv("EMSPHINX_BATCH_SCALE")) {
+			const double v = std::atof(env);
+			if(std::isfinite(v) && v > 0) batchScale = v;
+		}
+
+		//GPU compute path is much faster per pattern than the CPU-era heuristic above.
+		//Bias auto-batch upward so batchsize=0 doesn't default to tiny jobs.
+		if(1.0 == batchScale) {
+			const char* env = std::getenv("EMSPHINX_GPU_COMPUTE");
+			if(nullptr != env && std::string(env) == "1") batchScale = 16.0;
+		}
+
+		size_t batchSize = std::max<size_t>(1, (size_t) (pps * 0.61803398874989484820458683436564 * batchScale));//start with a batch that takes ~1/golden ratio seconds (that way it won't sync with updates which could make early time estimates inaccurate)
+		if(batchScale > 1.0) batchSize = std::max<size_t>(batchSize, 32);
 
 		//next make sure that we don't have unused threads for small numbers of patterns
 		const size_t numBatch = (size_t) std::ceil(double(np) / batchSize);//total number of batches
@@ -310,10 +371,50 @@ namespace emsphinx {
 	template <typename Real>
 	template <typename Pix>
 	Real Indexer<Real>::computeHarmonics(Pix* im) {
-		Real iq;		
+		Real iq;
+		if(!stageStats.enabled) {
+			prc->process(im, wrk.data());
+			sum2 = prj->unproject(wrk.data(), sph.data(), &iq);
+#if defined(EM_USE_F)
+			if(useMixedSht) {
+				std::transform(sph.cbegin(), sph.cend(), sphF.begin(), [](const Real& v){return static_cast<float>(v);});
+				shtF.analyze(sphF.data(), glnF.data(), mBw, mBw);
+				std::transform(glnF.cbegin(), glnF.cend(), gln.begin(), [](const std::complex<float>& v){
+					return std::complex<Real>(Real(v.real()), Real(v.imag()));
+				});
+				return iq;
+			}
+#endif
+			sht.analyze(sph.data(), gln.data(), mBw, mBw);//compute SHT of function in sph
+			return iq;
+		}
+
+		const auto t0 = Clock::now();
 		prc->process(im, wrk.data());
+		const auto t1 = Clock::now();
 		sum2 = prj->unproject(wrk.data(), sph.data(), &iq);
+		const auto t2 = Clock::now();
+#if defined(EM_USE_F)
+		if(useMixedSht) {
+			std::transform(sph.cbegin(), sph.cend(), sphF.begin(), [](const Real& v){return static_cast<float>(v);});
+			shtF.analyze(sphF.data(), glnF.data(), mBw, mBw);
+			std::transform(glnF.cbegin(), glnF.cend(), gln.begin(), [](const std::complex<float>& v){
+				return std::complex<Real>(Real(v.real()), Real(v.imag()));
+			});
+			const auto t3 = Clock::now();
+			stageStats.harmCalls++;
+			stageStats.processSec += std::chrono::duration<double>(t1 - t0).count();
+			stageStats.unprojSec  += std::chrono::duration<double>(t2 - t1).count();
+			stageStats.shtSec     += std::chrono::duration<double>(t3 - t2).count();
+			return iq;
+		}
+#endif
 		sht.analyze(sph.data(), gln.data(), mBw, mBw);//compute SHT of function in sph
+		const auto t3 = Clock::now();
+		stageStats.harmCalls++;
+		stageStats.processSec += std::chrono::duration<double>(t1 - t0).count();
+		stageStats.unprojSec  += std::chrono::duration<double>(t2 - t1).count();
+		stageStats.shtSec     += std::chrono::duration<double>(t3 - t2).count();
 		return iq;
 	}
 
@@ -325,7 +426,15 @@ namespace emsphinx {
 	template <typename Real>
 	Result<Real> Indexer<Real>::correlate(const size_t p, std::complex<Real> const * gln, const bool ref) {
 		Result<Real> r;
-		r.corr  = xc[p]->correlate(Indexer<Real>::gln.data(), r.qu, ref);
+		if(!stageStats.enabled) {
+			r.corr  = xc[p]->correlate(Indexer<Real>::gln.data(), r.qu, ref);
+		} else {
+			const auto t0 = Clock::now();
+			r.corr  = xc[p]->correlate(Indexer<Real>::gln.data(), r.qu, ref);
+			const auto t1 = Clock::now();
+			stageStats.corrCalls++;
+			stageStats.corrSec += std::chrono::duration<double>(t1 - t0).count();
+		}
 		r.phase = (int)p;
 		return r;
 	}
@@ -339,7 +448,15 @@ namespace emsphinx {
 	Result<Real> Indexer<Real>::refine(const size_t p, std::complex<Real> const * gln, Real const * const eu) {
 		Result<Real> r;
 		std::copy(eu, eu+3, r.qu);
-		r.corr  = xc[p]->refinePeak(gln, r.qu);
+		if(!stageStats.enabled) {
+			r.corr  = xc[p]->refinePeak(gln, r.qu);
+		} else {
+			const auto t0 = Clock::now();
+			r.corr  = xc[p]->refinePeak(gln, r.qu);
+			const auto t1 = Clock::now();
+			stageStats.refineCalls++;
+			stageStats.refineSec += std::chrono::duration<double>(t1 - t0).count();
+		}
 		r.phase = (int)p;
 		return r;
 	}
@@ -347,4 +464,3 @@ namespace emsphinx {
 }
 
 #endif//_SPHERE_INDEXER_H_
-
