@@ -33,8 +33,10 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include "xtal/diagram.hpp"
+#include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
+	ex_init(argc, argv);
 	if(2 == argc) {//make a diagram from a master pattern file
 		std::string fileName(argv[1]);
 		emsphinx::MasterPattern<double> mp(fileName);//read master pattern
@@ -97,5 +99,6 @@ int main(int argc, char *argv[]) {
 		}
 	}
 
+	ex_finalize();
 	return 0;
 }

@@ -38,6 +38,7 @@
 ////////////////////////////////////////////////////////////////////////
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 namespace emsphinx {
 
@@ -82,6 +83,9 @@ namespace emsphinx {
 
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	//select output stream
 	std::ostream& os = std::cout;
 
@@ -90,6 +94,7 @@ int main() {
 	                  && emsphinx::wigner::runTests<double>(os);
 
 	//return result
+	ex_finalize();
 	return passed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 

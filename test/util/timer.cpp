@@ -33,13 +33,19 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 //@brief : check if timer works
 //@return: true / false if tests pass / fail
 bool testTimer(std::ostream& os);
 
 int main() {
-	return testTimer(std::cout) ? EXIT_SUCCESS : EXIT_FAILURE;
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
+	bool pass = testTimer(std::cout);
+	ex_finalize();
+	return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 #include <thread>

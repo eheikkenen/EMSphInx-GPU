@@ -34,6 +34,8 @@
 
 #include <iomanip>
 #include <atomic>
+#include <cstdlib>
+#include <string>
 
 #include "util/threadpool.hpp"
 #include "util/timer.hpp"
@@ -44,8 +46,10 @@
 #include "modality/ebsd/nml.hpp"
 
 #include "modality/ebsd/idx.hpp"
+#include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
+	ex_init(argc, argv);
 
 try {
 
@@ -60,6 +64,7 @@ try {
 		std::cout << "useage: ";
 		std::cout << "\tindex using a nml file : " << argv[0] << " input.nml\n";
 		std::cout << "\tgenerate a template nml: " << argv[0] << " -t\n";
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
 
@@ -70,6 +75,7 @@ try {
 		emsphinx::ebsd::Namelist nml;
 		nml.defaults();
 		os << nml.to_string();
+		ex_finalize();
 		return EXIT_SUCCESS;
 	}
 
@@ -84,113 +90,167 @@ try {
 		}
 	}
 
-	////////////////////////////////////////////////////////////////////////
-	//                    Read Inputs / Build Indexers                    //
-	////////////////////////////////////////////////////////////////////////
+	{
+		////////////////////////////////////////////////////////////////////////
+		//                    Read Inputs / Build Indexers                    //
+		////////////////////////////////////////////////////////////////////////
 
-	emsphinx::ebsd::IndexingData<Real> idxData(nml);
+		emsphinx::ebsd::IndexingData<Real> idxData(nml);
 
-	////////////////////////////////////////////////////////////////////////
-	//                             Print Info                             //
-	////////////////////////////////////////////////////////////////////////
+		////////////////////////////////////////////////////////////////////////
+		//                             Print Info                             //
+		////////////////////////////////////////////////////////////////////////
 
-	//lets print some information before indexing gets started
-	std::cout << '\n' << std::boolalpha;
-	std::cout << "Running program \"" << argv[0] << "\"\n";
-	std::cout << "\tCompiled From        : " << __FILE__ << '\n';
-	std::cout << "\tGit Branch           : " << emsphinx::GitBranch << '\n';
-	std::cout << "\tCommit Hash          : " << emsphinx::GitHash << '\n';
-	std::cout << "\tVersion String       : " << emsphinx::Version << '\n';
-	std::cout << '\n';
-	std::cout << "Geometry\n";
-	std::cout << "\tSample Tilt          : " << idxData.phases.front().getSig() << " degrees\n";
-	std::cout << "\tScintillator Distance: " << idxData.geom.sDst << " microns\n";
-	std::cout << "\tCamera Tilt          : " << idxData.geom.dTlt << " degrees\n";
-	std::cout << "\tCamera               : " << nml.patDims[0] << " x " << nml.patDims[1] << " with " << idxData.geom.pX << " micron pixels\n";
-	std::cout << "\tPattern Center       : " << idxData.geom.cX << ", " << idxData.geom.cY << " fractional pixels\n";
-	std::cout << "\tCircular Mask        : " << idxData.geom.circ << "\n";
-	std::cout << "\tVertical Flip        : " << idxData.geom.flip << "\n";
-	std::cout << "\n";
-	std::cout << "Indexing patterns from \"" << nml.patFile;
-	if(!nml.patName.empty()) std::cout << ":/" << nml.patName;
-	std::cout << "\"\n";
-	std::cout << "\tScan Dimensions      : " << nml.scanDims[0] << " x " << nml.scanDims[1] << " pixels\n";
-	std::cout << "\tScan Resolution      : " << nml.scanSteps[0] << " x " << nml.scanSteps[1]  << " microns\n";
-	std::cout << "\tPattern bitdepth     : " << idxData.pat->pixBytes() * 8 << '\n';
-	std::cout << "\tTotal Patterns       : " << idxData.pat->numPat() << '\n';
-	std::cout << "\tAHE grid points      : " << nml.nRegions << '\n';
-	std::cout << "\n";
-	std::cout << "Against master pattern" << (idxData.phases.size() > 1 ? "s" : "") << ":\n";
-	for(size_t i = 0; i < nml.masterFiles.size(); i++) {
-		std::cout << "\tFile Name            : " << nml.masterFiles[i] << '\n';
-		std::cout << "\tPoint Group          : " << idxData.phases[i].pointGroup().name() << '\n';
-		std::cout << "\tZ Rotational Symmetry: " << static_cast<int>(idxData.phases[i].pointGroup().zRot()) << '\n';
-		std::cout << "\tEquatorial Mirror    : " << (idxData.phases[i].pointGroup().zMirror() ? "yes" : "no") << '\n';
-	}
-	std::cout << "\n";
-	std::cout << "Indexing with\n";
-	std::cout << "\tBandwidth            : " << nml.bw << '\n';
-	std::cout << "\tSide Length          : " << fft::fastSize(uint32_t(2 * nml.bw - 1)) << '\n';
-	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
-	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
-	std::cout << "\tBatch Size           : " << nml.batchSize << '\n';
-	std::cout.flush();
-
-	// const std::pair<size_t, size_t> scaleSize = idxData.indexers.front()->rescaledSize();
-	// std::cout << "\tPatterns Resized To  : " << scaleSize.first << 'x' << scaleSize.second << '\n';
-	std::cout << std::endl;
-
-	////////////////////////////////////////////////////////////////////////
-	//                            Do Indexing                             //
-	////////////////////////////////////////////////////////////////////////
-
-	//build thread pool and get start time
-	ThreadPool pool(idxData.threadCount);//pool
-	time_t tmStart = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-
-	//queue parallel indexing
-	Timer::Timer t;
-	size_t batches = idxData.pat->numPat() / nml.batchSize;//how many batches are needed
-	if(batches * nml.batchSize < idxData.pat->numPat()) ++batches;//extra batch for leftovers
-	for(size_t i = 0; i < batches; i++) {//loop over batches
-		const size_t start = i * nml.batchSize;//first pattern
-		const size_t end = std::min(start + nml.batchSize, idxData.pat->numPat());//last pattern
-		pool.schedule([&](size_t i){ idxData.workItem(i); });//queue indexing
-	}
-
-	//wait for indexing to complete
-	const std::chrono::milliseconds uptFreq(1000);//milliseconds between updates
-	while(!pool.waitAll(uptFreq)) {
-		//get the time elapsed since we started (without resetting the reference point)
-		const double elapsed = t.poll(false);
-		const double percent = double(idxData.idxCtr) / idxData.numIdx;
-		const double rate = elapsed / percent;//estimate seconds per %
-		const double remaining = rate * (1.0 - percent);//estimate seconds left
-
-		//print update
-		std::cout << '\r';
-		Timer::Timer::PrintSeconds(elapsed  , std::cout);
-		std::cout << " elapsed, " << std::fixed << std::setprecision(1) << percent * 100          << "% complete, ";
-		Timer::Timer::PrintSeconds(remaining, std::cout);
-		std::cout << " remaining   ";
+		//lets print some information before indexing gets started
+		std::cout << '\n' << std::boolalpha;
+		std::cout << "Running program \"" << argv[0] << "\"\n";
+		std::cout << "\tCompiled From        : " << __FILE__ << '\n';
+		std::cout << "\tGit Branch           : " << emsphinx::GitBranch << '\n';
+		std::cout << "\tCommit Hash          : " << emsphinx::GitHash << '\n';
+		std::cout << "\tVersion String       : " << emsphinx::Version << '\n';
+#if defined(EMSPHINX_USE_KOKKOS)
+		std::cout << "\tKokkos Exec Space    : " << Kokkos::DefaultExecutionSpace::name() << '\n';
+#endif
+#if defined(EMSPHINX_USE_CUFFT)
+		std::cout << "\tFFT Backend          : FFTW + optional cuFFT (set `EMSPHINX_USE_CUFFT=0` to disable)\n";
+#else
+		std::cout << "\tFFT Backend          : FFTW\n";
+#endif
+		std::cout << '\n';
+		std::cout << "Geometry\n";
+		std::cout << "\tSample Tilt          : " << idxData.phases.front().getSig() << " degrees\n";
+		std::cout << "\tScintillator Distance: " << idxData.geom.sDst << " microns\n";
+		std::cout << "\tCamera Tilt          : " << idxData.geom.dTlt << " degrees\n";
+		std::cout << "\tCamera               : " << nml.patDims[0] << " x " << nml.patDims[1] << " with " << idxData.geom.pX << " micron pixels\n";
+		std::cout << "\tPattern Center       : " << idxData.geom.cX << ", " << idxData.geom.cY << " fractional pixels\n";
+		std::cout << "\tCircular Mask        : " << idxData.geom.circ << "\n";
+		std::cout << "\tVertical Flip        : " << idxData.geom.flip << "\n";
+		std::cout << "\n";
+		std::cout << "Indexing patterns from \"" << nml.patFile;
+		if(!nml.patName.empty()) std::cout << ":/" << nml.patName;
+		std::cout << "\"\n";
+		std::cout << "\tScan Dimensions      : " << nml.scanDims[0] << " x " << nml.scanDims[1] << " pixels\n";
+		std::cout << "\tScan Resolution      : " << nml.scanSteps[0] << " x " << nml.scanSteps[1]  << " microns\n";
+		std::cout << "\tPattern bitdepth     : " << idxData.pat->pixBytes() * 8 << '\n';
+		std::cout << "\tTotal Patterns       : " << idxData.pat->numPat() << '\n';
+		std::cout << "\tPatterns Processed   : " << idxData.numPatWork << '\n';
+		std::cout << "\tAHE grid points      : " << nml.nRegions << '\n';
+		std::cout << "\n";
+		std::cout << "Against master pattern" << (idxData.phases.size() > 1 ? "s" : "") << ":\n";
+		for(size_t i = 0; i < nml.masterFiles.size(); i++) {
+			std::cout << "\tFile Name            : " << nml.masterFiles[i] << '\n';
+			std::cout << "\tPoint Group          : " << idxData.phases[i].pointGroup().name() << '\n';
+			std::cout << "\tZ Rotational Symmetry: " << static_cast<int>(idxData.phases[i].pointGroup().zRot()) << '\n';
+			std::cout << "\tEquatorial Mirror    : " << (idxData.phases[i].pointGroup().zMirror() ? "yes" : "no") << '\n';
+		}
+		std::cout << "\n";
+		std::cout << "Indexing with\n";
+		std::cout << "\tBandwidth            : " << nml.bw << '\n';
+		std::cout << "\tSide Length          : " << fft::fastSize(uint32_t(2 * nml.bw - 1)) << '\n';
+		std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
+		std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
+		std::cout << "\tBatch Size           : " << nml.batchSize << '\n';
 		std::cout.flush();
+
+		// const std::pair<size_t, size_t> scaleSize = idxData.indexers.front()->rescaledSize();
+		// std::cout << "\tPatterns Resized To  : " << scaleSize.first << 'x' << scaleSize.second << '\n';
+		std::cout << std::endl;
+
+		////////////////////////////////////////////////////////////////////////
+		//                            Do Indexing                             //
+		////////////////////////////////////////////////////////////////////////
+
+		//build thread pool and get start time
+		ThreadPool pool(idxData.threadCount);//pool
+		time_t tmStart = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+
+		//queue parallel indexing
+		Timer::Timer t;
+		size_t batches = idxData.numPatWork / nml.batchSize;//how many batches are needed
+		if(batches * nml.batchSize < idxData.numPatWork) ++batches;//extra batch for leftovers
+		for(size_t i = 0; i < batches; i++) {//loop over batches
+			pool.schedule([&](size_t i){ idxData.workItem(i); });//queue indexing
+		}
+
+		//wait for indexing to complete
+		const std::chrono::milliseconds uptFreq(1000);//milliseconds between updates
+		while(!pool.waitAll(uptFreq)) {
+			//get the time elapsed since we started (without resetting the reference point)
+			const double elapsed = t.poll(false);
+			const double percent = double(idxData.idxCtr) / idxData.numIdx;
+			const double rate = elapsed / percent;//estimate seconds per %
+			const double remaining = rate * (1.0 - percent);//estimate seconds left
+
+			//print update
+			std::cout << '\r';
+			Timer::Timer::PrintSeconds(elapsed  , std::cout);
+			std::cout << " elapsed, " << std::fixed << std::setprecision(1) << percent * 100          << "% complete, ";
+			Timer::Timer::PrintSeconds(remaining, std::cout);
+			std::cout << " remaining   ";
+			std::cout.flush();
+		}
+
+			const double total = t.poll();
+			time_t tmEnd = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+			std::cout << '\n' << total << "s to index (" << double(idxData.numIdx) / total << " pat/s)\n";
+
+			//optional hot-stage profiling summary (enable with EMSPHINX_PROFILE_STAGES=1)
+			{
+				const char* env = std::getenv("EMSPHINX_PROFILE_STAGES");
+				const bool prof = nullptr != env && std::string(env) == "1";
+				if(prof) {
+					uint64_t harmCalls = 0;
+					uint64_t corrCalls = 0;
+					uint64_t refineCalls = 0;
+					double processSec = 0;
+					double unprojSec = 0;
+					double shtSec = 0;
+					double corrSec = 0;
+					double refineSec = 0;
+					for(const auto& idx : idxData.indexers) {
+						const auto& st = idx->getStageStats();
+						harmCalls   += st.harmCalls;
+						corrCalls   += st.corrCalls;
+						refineCalls += st.refineCalls;
+						processSec  += st.processSec;
+						unprojSec   += st.unprojSec;
+						shtSec      += st.shtSec;
+						corrSec     += st.corrSec;
+						refineSec   += st.refineSec;
+					}
+					const double staged = processSec + unprojSec + shtSec + corrSec + refineSec;
+					std::cout << "Stage Profile (sum over worker threads)\n";
+					std::cout << "\tcomputeHarmonics calls : " << harmCalls << '\n';
+					std::cout << "\tcorrelate calls        : " << corrCalls << '\n';
+					std::cout << "\trefine calls           : " << refineCalls << '\n';
+					std::cout << "\tprocess sec            : " << processSec << '\n';
+					std::cout << "\tunproject sec          : " << unprojSec << '\n';
+					std::cout << "\tSHT sec                : " << shtSec << '\n';
+					std::cout << "\tcorrelate sec          : " << corrSec << '\n';
+					std::cout << "\trefine sec             : " << refineSec << '\n';
+					std::cout << "\ttotal staged sec       : " << staged << '\n';
+					if(staged > 0) {
+						std::cout << "\tSHT share              : " << (100.0 * shtSec / staged) << "%\n";
+						std::cout << "\tunproject+process share: " << (100.0 * (processSec + unprojSec) / staged) << "%\n";
+						std::cout << "\tcorrelate+refine share : " << (100.0 * (corrSec + refineSec) / staged) << "%\n";
+					}
+				}
+			}
+
+			////////////////////////////////////////////////////////////////////////
+			//                            Save Outputs                            //
+			////////////////////////////////////////////////////////////////////////
+
+		idxData.save(tmStart, tmEnd, total);
 	}
-
-	const double total = t.poll();
-	time_t tmEnd = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-	std::cout << '\n' << total << "s to index (" << double(idxData.numIdx) / total << " pat/s)\n";
-
-	////////////////////////////////////////////////////////////////////////
-	//                            Save Outputs                            //
-	////////////////////////////////////////////////////////////////////////
-
-	idxData.save(tmStart, tmEnd, total);
 
 	//done
+	ex_finalize();
 	return 0;
 
 } catch (std::exception& e) {
 	std::cout << e.what() << '\n';
+	ex_finalize();
 	return EXIT_FAILURE;
 }
 

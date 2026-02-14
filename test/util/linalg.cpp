@@ -34,18 +34,22 @@
 
 #include <iostream>
 #include <complex>
+#include "portability/runtime.hpp"
 
 //@brief : test real valued linalg functions
 //@return: true / false if tests pass / fail
 template <typename Real> bool testLinAlg(std::ostream& os);
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	std::ostream& os = std::cout;
 	try {
 		os << "testing         float  \n";
-		if(!testLinAlg<              float   >(os)) return EXIT_FAILURE;
+		if(!testLinAlg<              float   >(os)) {ex_finalize(); return EXIT_FAILURE;}
 		os << "testing         double \n";
-		if(!testLinAlg<              double  >(os)) return EXIT_FAILURE;
+		if(!testLinAlg<              double  >(os)) {ex_finalize(); return EXIT_FAILURE;}
 	/*this doesn't currently pass (and isn't needed for EMSphInx)
 		os << "testing complex<float >\n";
 		if(!testLinAlg< std::complex<float > >(os)) return EXIT_FAILURE;
@@ -54,8 +58,10 @@ int main() {
 	*/
 	} catch (std::exception& e) {
 		os << "caught: " << e.what() << '\n';
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
+	ex_finalize();
 	return EXIT_SUCCESS;
 }
 

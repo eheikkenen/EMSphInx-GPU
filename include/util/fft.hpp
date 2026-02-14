@@ -36,11 +36,22 @@
 #define _FFTW_WRAP_
 
 #include <complex>
+#include <memory>
 #include <type_traits>
 #include <vector>
 
 #include "fftw3.h"
 #include <cstdint>
+#ifdef EMSPHINX_USE_CUFFT
+#include <cuda_runtime_api.h>
+#include <cufft.h>
+#include <thrust/device_ptr.h>
+#include <thrust/execution_policy.h>
+#include <thrust/extrema.h>
+#include <thrust/functional.h>
+#include <thrust/gather.h>
+#include <thrust/transform.h>
+#endif
 
 //preprocessor macros to use fftw float, double, and/or long
 //these can be hard coded here if needed but should be define by cmake
@@ -165,6 +176,9 @@ namespace fft {
 	template <typename Real> struct SepRealFFT3D {
 		const int vN, vH;//full and halfcomplex sizes
 		detail::Plan<Real> pX, pY, pZ;//planes for transforms along x, y, and z axis
+#ifdef EMSPHINX_USE_CUFFT
+		std::shared_ptr<void> gpuState;//optional cuFFT backend state (double specialization)
+#endif
 
 		//@brief      : construct the FFT plans
 		//@param n    : side length of 3D FFT
@@ -224,6 +238,7 @@ namespace fft {
 #include <set>
 #include <algorithm>
 #include <csignal>
+#include <cstdlib>
 
 #include "sysnames.hpp"
 
@@ -311,10 +326,413 @@ namespace fft {
 		//@brief: helper function to check if a file exists
 		//@param name: name of file to look for
 		//@return: true/false if file does/doesn't exist
-		bool fileExists(std::string name) {
-			std::ifstream is(name);
-			return is.good();
-		}
+			bool fileExists(std::string name) {
+				std::ifstream is(name);
+				return is.good();
+			}
+
+#ifdef EMSPHINX_USE_CUFFT
+			//@brief: check if cuFFT acceleration is enabled by environment
+			inline bool cufftRequested() {
+				const char* env = std::getenv("EMSPHINX_USE_CUFFT");
+				return nullptr == env || std::string(env) != "0";
+			}
+
+			//@brief    : convert a cuFFT status code to readable text
+			//@param err: cuFFT status code
+			//@return   : status string
+			inline const char* cufftStatusStr(const cufftResult err) {
+				switch(err) {
+					case CUFFT_SUCCESS:              return "CUFFT_SUCCESS";
+					case CUFFT_INVALID_PLAN:         return "CUFFT_INVALID_PLAN";
+					case CUFFT_ALLOC_FAILED:         return "CUFFT_ALLOC_FAILED";
+					case CUFFT_INVALID_TYPE:         return "CUFFT_INVALID_TYPE";
+					case CUFFT_INVALID_VALUE:        return "CUFFT_INVALID_VALUE";
+					case CUFFT_INTERNAL_ERROR:       return "CUFFT_INTERNAL_ERROR";
+					case CUFFT_EXEC_FAILED:          return "CUFFT_EXEC_FAILED";
+					case CUFFT_SETUP_FAILED:         return "CUFFT_SETUP_FAILED";
+					case CUFFT_INVALID_SIZE:         return "CUFFT_INVALID_SIZE";
+					case CUFFT_UNALIGNED_DATA:       return "CUFFT_UNALIGNED_DATA";
+					case CUFFT_INCOMPLETE_PARAMETER_LIST: return "CUFFT_INCOMPLETE_PARAMETER_LIST";
+					case CUFFT_INVALID_DEVICE:       return "CUFFT_INVALID_DEVICE";
+					case CUFFT_PARSE_ERROR:          return "CUFFT_PARSE_ERROR";
+					case CUFFT_NO_WORKSPACE:         return "CUFFT_NO_WORKSPACE";
+					case CUFFT_NOT_IMPLEMENTED:      return "CUFFT_NOT_IMPLEMENTED";
+					case CUFFT_LICENSE_ERROR:        return "CUFFT_LICENSE_ERROR";
+					case CUFFT_NOT_SUPPORTED:        return "CUFFT_NOT_SUPPORTED";
+				}
+				return "CUFFT_UNKNOWN_ERROR";
+			}
+
+			//@brief    : print one-time fallback warning
+			//@param msg: warning message
+			inline void warnCufftFallback(const std::string& msg) {
+				static std::once_flag once;
+				std::call_once(once, [&msg]() {
+					std::cerr << "warning: cuFFT disabled, falling back to FFTW (" << msg << ")\n";
+				});
+			}
+
+			//@brief: optional cuFFT state for SepRealFFT3D<double>
+			struct CufftSepRealFFT3DDoubleState {
+				int vN = 0;
+				int vH = 0;
+				size_t realCount = 0;
+				cufftHandle pX = 0;
+				cufftHandle pY = 0;
+				cufftHandle pZ = 0;
+				cudaStream_t stream = nullptr;
+				double* dReal = nullptr;
+				cufftDoubleComplex* dSpec = nullptr;
+				size_t* dGatherIdx = nullptr;
+				double* dGatherVal = nullptr;
+				size_t gatherCap = 0;
+				bool ready = false;
+				std::mutex mtx;
+
+				CufftSepRealFFT3DDoubleState(const int n, const int h) : vN(n), vH(h) {
+					if(!cufftRequested()) return;
+
+					int devCount = 0;
+					const cudaError_t devErr = cudaGetDeviceCount(&devCount);
+					if(cudaSuccess != devErr || devCount <= 0) {
+						warnCufftFallback(cudaSuccess == devErr ? "no CUDA devices" : cudaGetErrorString(devErr));
+						return;
+					}
+
+					const size_t specCount = size_t(vN) * vN * vH;
+					realCount = size_t(vN) * vN * vH;
+					if(cudaSuccess != cudaMalloc((void**)&dSpec, specCount * sizeof(cufftDoubleComplex))) {
+						warnCufftFallback("cudaMalloc failed for cuFFT spectra buffer");
+						cleanup();
+						return;
+					}
+					if(cudaSuccess != cudaMalloc((void**)&dReal, realCount * sizeof(double))) {
+						warnCufftFallback("cudaMalloc failed for cuFFT real buffer");
+						cleanup();
+						return;
+					}
+
+					const int rank = 1;
+					int nn[1] = {vN};
+					int howmany = vN;
+					int istride = vN * vH;
+					int idist = vH;
+					int ostride = 1;
+					int odist = vN;
+					// cuFFT advanced strides require explicit embed arrays; nullptr can ignore stride settings.
+					int inembedZ[1] = {vN};
+					int onembedZ[1] = {vN};
+					cufftResult res = cufftPlanMany(&pZ, rank, nn, inembedZ, istride, idist, onembedZ, ostride, odist, CUFFT_Z2Z, howmany);
+					if(CUFFT_SUCCESS != res) {
+						warnCufftFallback(std::string("cufftPlanMany(Z) failed: ") + cufftStatusStr(res));
+						cleanup();
+						return;
+					}
+
+					howmany = vH;
+					istride = vN;
+					idist = 1;
+					ostride = vH;
+					odist = vN * vH;
+					int inembedY[1] = {vN};
+					int onembedY[1] = {vN};
+					res = cufftPlanMany(&pY, rank, nn, inembedY, istride, idist, onembedY, ostride, odist, CUFFT_Z2Z, howmany);
+					if(CUFFT_SUCCESS != res) {
+						warnCufftFallback(std::string("cufftPlanMany(Y) failed: ") + cufftStatusStr(res));
+						cleanup();
+						return;
+					}
+
+					howmany = vN * vH;
+					istride = 1;
+					idist = vH;
+					ostride = 1;
+					odist = vN;
+					// For C2R, cuFFT needs explicit packed-complex input extent.
+					int inembedX[1] = {vH};
+					int onembedX[1] = {vN};
+					res = cufftPlanMany(&pX, rank, nn, inembedX, istride, idist, onembedX, ostride, odist, CUFFT_Z2D, howmany);
+					if(CUFFT_SUCCESS != res) {
+						warnCufftFallback(std::string("cufftPlanMany(X) failed: ") + cufftStatusStr(res));
+						cleanup();
+						return;
+					}
+
+					if(cudaSuccess != cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) {
+						warnCufftFallback("cudaStreamCreateWithFlags failed for cuFFT backend");
+						cleanup();
+						return;
+					}
+					if(CUFFT_SUCCESS != cufftSetStream(pZ, stream) ||
+					   CUFFT_SUCCESS != cufftSetStream(pY, stream) ||
+					   CUFFT_SUCCESS != cufftSetStream(pX, stream)) {
+						warnCufftFallback("cufftSetStream failed for cuFFT backend");
+						cleanup();
+						return;
+					}
+
+					ready = true;
+				}
+
+				~CufftSepRealFFT3DDoubleState() {cleanup();}
+
+				//@brief        : run inverse transform on cuFFT backend
+				//@param spectra: host spectra input
+				//@param signal : host signal output
+				//@param dx     : yz plane stride
+				//@param copyOut: true/false to copy/not copy output back to host
+				//@return       : true if cuFFT execution succeeded
+				bool inverse(std::complex<double>* spectra, double* signal, const size_t dx, const bool copyOut = true) {
+					if(!ready) return false;
+					std::lock_guard<std::mutex> lock(mtx);
+
+					const size_t specCount = size_t(vN) * vN * vH;
+					if(cudaSuccess != cudaMemcpyAsync(dSpec, (cufftDoubleComplex*)spectra, specCount * sizeof(cufftDoubleComplex), cudaMemcpyHostToDevice, stream)) {
+						warnCufftFallback("cudaMemcpy(H2D) failed in cuFFT execution");
+						ready = false;
+						cleanup();
+						return false;
+					}
+					return runInverseLocked(signal, dx, copyOut);
+				}
+
+				//@brief      : run inverse transform using spectra that is already present in dSpec
+				//@param signal: host signal output
+				//@param dx    : yz plane stride
+				//@param copyOut: true/false to copy/not copy output back to host
+				//@return     : true if cuFFT execution succeeded
+				bool inverseDevice(double* signal, const size_t dx, const bool copyOut = true) {
+					if(!ready) return false;
+					std::lock_guard<std::mutex> lock(mtx);
+					return runInverseLocked(signal, dx, copyOut);
+				}
+
+					private:
+					bool runInverseLocked(double* signal, const size_t dx, const bool copyOut) {
+						const int delta = (int)dx;
+						for(int i = 0; i < vH; i += delta) {
+							cufftResult res = cufftExecZ2Z(pZ, dSpec + i, (cufftDoubleComplex*)dReal, CUFFT_INVERSE);
+							if(CUFFT_SUCCESS != res) {
+								warnCufftFallback(std::string("cufftExecZ2Z(Z) failed: ") + cufftStatusStr(res));
+								ready = false;
+								cleanup();
+								return false;
+							}
+							res = cufftExecZ2Z(pY, (cufftDoubleComplex*)dReal, dSpec + i, CUFFT_INVERSE);
+							if(CUFFT_SUCCESS != res) {
+								warnCufftFallback(std::string("cufftExecZ2Z(Y) failed: ") + cufftStatusStr(res));
+								ready = false;
+								cleanup();
+								return false;
+							}
+						}
+						cufftResult res = cufftExecZ2D(pX, dSpec, dReal);
+						if(CUFFT_SUCCESS != res) {
+							warnCufftFallback(
+								std::string("cufftExecZ2D(X) failed: ") + cufftStatusStr(res) +
+								" (vN=" + std::to_string(vN) +
+								", vH=" + std::to_string(vH) + ")"
+							);
+							ready = false;
+							cleanup();
+							return false;
+						}
+
+						if(copyOut) {
+							if(nullptr == signal) {
+								warnCufftFallback("cuFFT copyOut requested with null host buffer");
+								ready = false;
+								cleanup();
+								return false;
+							}
+							if(cudaSuccess != cudaMemcpyAsync(signal, dReal, realCount * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+								warnCufftFallback("cudaMemcpy(D2H) failed in cuFFT execution");
+								ready = false;
+								cleanup();
+								return false;
+							}
+							if(cudaSuccess != cudaStreamSynchronize(stream)) {
+								warnCufftFallback("cudaStreamSynchronize failed after cuFFT copyOut");
+								ready = false;
+								cleanup();
+								return false;
+							}
+						}
+
+						return true;
+					}
+
+					public:
+					//@brief      : copy current real-space result from device to host
+					//@param signal: host destination (size realCount)
+					//@return     : true if copy succeeded
+					bool copyToHost(double* signal) {
+						if(!ready || nullptr == signal) return false;
+						std::lock_guard<std::mutex> lock(mtx);
+						if(cudaSuccess != cudaMemcpyAsync(signal, dReal, realCount * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+							warnCufftFallback("cudaMemcpy(D2H) failed while syncing xc");
+							ready = false;
+							cleanup();
+							return false;
+						}
+						if(cudaSuccess != cudaStreamSynchronize(stream)) {
+							warnCufftFallback("cudaStreamSynchronize failed while syncing xc");
+							ready = false;
+							cleanup();
+							return false;
+						}
+						return true;
+					}
+
+				//@brief     : gather a set of scalar elements from current device xc buffer
+				//@param idx : linear indices in [0, realCount)
+				//@param n   : number of elements
+				//@param out : host output buffer of length n
+				//@return    : true if gather succeeded
+				bool gather(const size_t* idx, const size_t n, double* out) {
+					if(!ready || nullptr == idx || nullptr == out) return false;
+					std::lock_guard<std::mutex> lock(mtx);
+
+					for(size_t i = 0; i < n; ++i) {
+						if(idx[i] >= realCount) {
+							warnCufftFallback("device gather index out of range");
+							ready = false;
+							cleanup();
+							return false;
+						}
+					}
+
+					if(!ensureGatherCapacity(n)) return false;
+					if(cudaSuccess != cudaMemcpyAsync(dGatherIdx, idx, n * sizeof(size_t), cudaMemcpyHostToDevice, stream)) {
+						warnCufftFallback("cudaMemcpy(H2D) failed while uploading gather indices");
+						ready = false;
+						cleanup();
+						return false;
+					}
+
+					thrust::device_ptr<size_t> idxBegin(dGatherIdx);
+					thrust::device_ptr<size_t> idxEnd  (dGatherIdx + n);
+					thrust::device_ptr<double> srcBegin(dReal);
+					thrust::device_ptr<double> dstBegin(dGatherVal);
+					thrust::gather(thrust::cuda::par.on(stream), idxBegin, idxEnd, srcBegin, dstBegin);
+
+					if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal, n * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+						warnCufftFallback("cudaMemcpy(D2H) failed while gathering xc");
+						ready = false;
+						cleanup();
+						return false;
+					}
+					if(cudaSuccess != cudaStreamSynchronize(stream)) {
+						warnCufftFallback("cudaStreamSynchronize failed while gathering xc");
+						ready = false;
+						cleanup();
+						return false;
+					}
+					return true;
+				}
+
+				//@brief   : scale xc in-place and find max element
+				//@param scale: device pointer to multiplicative scale values (length realCount)
+				//@param idx  : location to write linear index of max
+				//@param val  : location to write max value
+				//@return     : true if scaling and max search succeeded
+				bool scaleAndMax(const double* scale, size_t& idx, double& val) {
+					if(!ready || 0 == realCount || nullptr == scale) return false;
+					std::lock_guard<std::mutex> lock(mtx);
+
+					thrust::device_ptr<double> dataBegin(dReal);
+					thrust::device_ptr<double> dataEnd  (dReal + realCount);
+					thrust::device_ptr<const double> sclBegin(scale);
+					thrust::transform(thrust::cuda::par.on(stream), dataBegin, dataEnd, sclBegin, dataBegin, thrust::multiplies<double>());
+
+					auto iter = thrust::max_element(thrust::cuda::par.on(stream), dataBegin, dataEnd);
+					idx = size_t(iter - dataBegin);
+					if(cudaSuccess != cudaMemcpyAsync(&val, dReal + idx, sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+						warnCufftFallback("cudaMemcpy(D2H) failed while reading scaled xc peak");
+						ready = false;
+						cleanup();
+						return false;
+					}
+					if(cudaSuccess != cudaStreamSynchronize(stream)) {
+						warnCufftFallback("cudaStreamSynchronize failed while reading scaled xc peak");
+						ready = false;
+						cleanup();
+						return false;
+					}
+					return true;
+				}
+
+				//@brief   : find max element in current device xc buffer
+				//@param idx: location to write linear index of max
+				//@param val: location to write max value
+				//@return   : true if max search succeeded
+					bool maxIndex(size_t& idx, double& val) {
+						if(!ready || 0 == realCount) return false;
+						std::lock_guard<std::mutex> lock(mtx);
+						thrust::device_ptr<double> begin(dReal);
+						thrust::device_ptr<double> end(dReal + realCount);
+					auto iter = thrust::max_element(thrust::cuda::par.on(stream), begin, end);
+					idx = size_t(iter - begin);
+					if(cudaSuccess != cudaMemcpyAsync(&val, dReal + idx, sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+						warnCufftFallback("cudaMemcpy(D2H) failed while reading xc peak");
+						ready = false;
+						cleanup();
+						return false;
+					}
+					if(cudaSuccess != cudaStreamSynchronize(stream)) {
+						warnCufftFallback("cudaStreamSynchronize failed while reading xc peak");
+						ready = false;
+						cleanup();
+						return false;
+					}
+						return true;
+					}
+
+						private:
+						bool ensureGatherCapacity(const size_t n) {
+							if(n <= gatherCap) return true;
+							if(nullptr != dGatherIdx) cudaFree(dGatherIdx);
+							if(nullptr != dGatherVal) cudaFree(dGatherVal);
+							dGatherIdx = nullptr;
+							dGatherVal = nullptr;
+							gatherCap = 0;
+							if(cudaSuccess != cudaMalloc((void**)&dGatherIdx, n * sizeof(size_t))) {
+								warnCufftFallback("cudaMalloc failed for gather index buffer");
+								ready = false;
+								cleanup();
+								return false;
+							}
+							if(cudaSuccess != cudaMalloc((void**)&dGatherVal, n * sizeof(double))) {
+								warnCufftFallback("cudaMalloc failed for gather value buffer");
+								ready = false;
+								cleanup();
+								return false;
+							}
+							gatherCap = n;
+							return true;
+						}
+
+						void cleanup() {
+							if(nullptr != stream) cudaStreamSynchronize(stream);
+							if(0 != pX) cufftDestroy(pX);
+							if(0 != pY) cufftDestroy(pY);
+							if(0 != pZ) cufftDestroy(pZ);
+							pX = pY = pZ = 0;
+							if(nullptr != stream) cudaStreamDestroy(stream);
+							stream = nullptr;
+							if(nullptr != dReal) cudaFree(dReal);
+							if(nullptr != dSpec) cudaFree(dSpec);
+							if(nullptr != dGatherIdx) cudaFree(dGatherIdx);
+							if(nullptr != dGatherVal) cudaFree(dGatherVal);
+							dReal = nullptr;
+							dSpec = nullptr;
+							dGatherIdx = nullptr;
+							dGatherVal = nullptr;
+							gatherCap = 0;
+						}
+			};
+#endif
 
 		//@brief: import existing wisdom from a file
 	#ifdef EM_USE_F
@@ -629,6 +1047,9 @@ namespace fft {
 		pZ.p = fftw_plan_many_dft     (rank, nn, howmany, in , inembed, istride, idist, out         , oenembed, ostride, odist  , sign, flags);//1st: transform down z for all y at a single x (into output array)
 		pX.p = fftw_plan_many_dft_c2r (rank, nn, howmany, in , inembed, 1      , idist, work1.data(), oenembed, ostride, odist  ,       flags);//3rd: transform down x for all y at a single z (into output array)
 		pY.p = fftw_plan_many_dft     (rank, nn, vH     , out, inembed, vN     , 1    , in          , oenembed, vH     , vN * vH, sign, flags);//2nd: transform down y for all z at a single x (into original 3d input from output)
+#ifdef EMSPHINX_USE_CUFFT
+		gpuState = std::make_shared<detail::CufftSepRealFFT3DDoubleState>(vN, vH);
+#endif
 	}
 #endif
 #ifdef EM_USE_L
@@ -670,6 +1091,12 @@ namespace fft {
 #endif
 #ifdef EM_USE_D
 	template <> void SepRealFFT3D<     double>::inverse(std::complex<     double>* spectra,      double* signal, const size_t dx) const {
+#ifdef EMSPHINX_USE_CUFFT
+		if(gpuState) {
+			auto st = std::static_pointer_cast<detail::CufftSepRealFFT3DDoubleState>(gpuState);
+			if(st && st->inverse(spectra, signal, dx)) return;
+		}
+#endif
 		const int delta = (int)dx;
 		for(int i = 0; i < vH; i+= delta) {//loop over yz planes doing 2d transforms
 			fftw_execute_dft (pZ.p, (fftw_complex *)spectra + i, (fftw_complex *)signal     );

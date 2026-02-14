@@ -20,6 +20,7 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 namespace color {
 	//@brief    : test color space conversions for 2 and 3 way self consistency, e.g. for 2 way make sure rgb2hsv, hvs2rgb gives back the input
@@ -35,8 +36,13 @@ namespace color {
 }
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	std::ostream& os = std::cout;
-	return color::testRots<float>(os) && color::testRots<double>(os) ? EXIT_SUCCESS : EXIT_FAILURE;
+	bool pass = color::testRots<float>(os) && color::testRots<double>(os);
+	ex_finalize();
+	return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 #include <vector>

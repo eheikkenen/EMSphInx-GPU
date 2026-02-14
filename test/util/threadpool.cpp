@@ -33,13 +33,19 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 //@brief : check if thead pool works
 //@return: true / false if tests pass / fail
 bool testThreadPool(std::ostream& os);
 
 int main() {
-	return testThreadPool(std::cout) ? EXIT_SUCCESS : EXIT_FAILURE;
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
+	bool pass = testThreadPool(std::cout);
+	ex_finalize();
+	return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 #include "util/threadpool.hpp"

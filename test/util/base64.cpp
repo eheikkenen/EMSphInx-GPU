@@ -33,16 +33,23 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 //@brief : check if base64 encode/decode is self consistent
 //@return: true / false if tests pass / fail
 bool testBase64(std::ostream& os);
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	try {
-		return testBase64(std::cout) ? EXIT_SUCCESS : EXIT_FAILURE;
+		bool pass = testBase64(std::cout);
+		ex_finalize();
+		return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 	} catch(std::exception& e) {
 		std::cout << "caught: " << e.what();
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
 }

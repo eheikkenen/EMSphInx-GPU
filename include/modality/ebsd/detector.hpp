@@ -171,9 +171,20 @@ namespace emsphinx {
 		struct BackProjector : public emsphinx::BackProjector<Real> {
 			struct Constants;//helper struct to hold read only constants
 			const std::shared_ptr<const Constants> pLut;//read only values (can be shared across threads)
+			const size_t                           sphN;//number of spherical grid points (north + south hemisphere)
 			std::vector<Real>                      rPat;//space for pattern as real
 			fft::vector<Real>                      sWrk;//work space for pattern rescaler
 			std::vector<Real>                      iVal;//space for intermediate interpolation result
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+			bool                    useGpuUnproject;//run interpolation/normalization on GPU
+			Kokkos::View<size_t*[4]> dIptInds       ;//interpolation source indices [point][4]
+			Kokkos::View<Real  *[4]> dIptWgts       ;//interpolation source weights [point][4]
+			Kokkos::View<size_t*>    dIptOut        ;//output spherical indices [point]
+			Kokkos::View<Real*>      dIptOmg        ;//solid angle weights [point]
+			Kokkos::View<Real*>      dPat           ;//rescaled detector pattern [pixel]
+			Kokkos::View<Real*>      dIVal          ;//interpolated values [point]
+			Kokkos::View<Real*>      dSph           ;//back-projected spherical signal [pixel]
+#endif
 
 			//@brief    : construct a back projector
 			//@param geo: detector geometry to back project from
@@ -181,6 +192,10 @@ namespace emsphinx {
 			//@param fct: additional scale factor for detector resizing
 			//@param qu : quaternion to rotate detector location by
 			BackProjector(Geometry<Real> geo, const size_t dim, const Real fct, Real const * const qu = NULL);
+
+			//@brief   : copy constructor
+			//@param rhs: source back projector
+			BackProjector(const BackProjector& rhs);
 
 			//@brief    : unproject a pattern from the detector to a square grid
 			//@param pat: pattern to back project to unit sphere
@@ -196,6 +211,11 @@ namespace emsphinx {
 			//@brief    : build a mask of spherical pixels covered by the detector
 			//@param sph: location to write mask
 			void mask(Real * const sph);
+
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+			//@brief: initialize GPU buffers for interpolation and normalization
+			void initGpuViews();
+#endif
 		};
 
 		//helper struct to hold read only constants needed by BackProjector (for sharing across threads)
@@ -226,12 +246,18 @@ namespace emsphinx {
 #include <cmath>
 #include <stdexcept>
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 
 #include "constants.hpp"
 #include "sht/square_sht.hpp"
 #include "sht/sht_xcorr.hpp"
 #include "xtal/rotations.hpp"
 #include "xtal/quaternion.hpp"
+
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+#include <Kokkos_Core.hpp>
+#endif
 
 namespace emsphinx {
 
@@ -573,27 +599,136 @@ namespace emsphinx {
 		//@param dim: side length of square legendre grid to back project onto
 		//@param fct: additional scale factor for detector resizing
 		//@param qu : quaternion to rotate detector location by
-		template <typename Real>
-		BackProjector<Real>::BackProjector(Geometry<Real> geo, const size_t dim, const Real fct, Real const * const qu) :
-			pLut(std::make_shared<const Constants>(geo, dim, fct, qu)),
-			rPat(std::max(geo.w * geo.h, pLut->sclr.wOut * pLut->sclr.hOut)),
-			sWrk(pLut->sclr.allocateWork()),
-			iVal(pLut->iPts.size()) {}
+			template <typename Real>
+			BackProjector<Real>::BackProjector(Geometry<Real> geo, const size_t dim, const Real fct, Real const * const qu) :
+				pLut(std::make_shared<const Constants>(geo, dim, fct, qu)),
+				sphN(dim * dim * 2),
+				rPat(std::max(geo.w * geo.h, pLut->sclr.wOut * pLut->sclr.hOut)),
+				sWrk(pLut->sclr.allocateWork()),
+				iVal(pLut->iPts.size())
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				, useGpuUnproject(false)
+#endif
+			{
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				initGpuViews();
+#endif
+			}
 
-		//@brief    : unproject a pattern from the detector to a square grid
-		//@param pat: pattern to back project to unit sphere
-		//@param sph: location to write back projected pattern
-		//@return   : sqrt(integral of pat^2) (properly weighted on the sphere), 0 if sum == false
-		//@param iq : location to write pattern image quality (NULL to skip computation)
-		template <typename Real>
-		Real BackProjector<Real>::unproject(Real * const pat, Real * const sph, Real * const iq) {
-			//rescale pattern
-			Real vIq = pLut->sclr.scale(pat, rPat.data(), sWrk.data(), true, 0, NULL != iq);//rescale
-			if(NULL != iq) *iq = vIq;//save iq value if needed
+			//@brief   : copy constructor
+			//@param rhs: source back projector
+			template <typename Real>
+			BackProjector<Real>::BackProjector(const BackProjector<Real>& rhs) :
+				pLut(rhs.pLut),
+				sphN(rhs.sphN),
+				rPat(rhs.rPat.size()),
+				sWrk(pLut->sclr.allocateWork()),
+				iVal(rhs.iVal.size())
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				, useGpuUnproject(false)
+#endif
+			{
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				initGpuViews();
+#endif
+			}
 
-			//interpolate pattern intensities and compute weighted mean
-			image::BiPix<Real> const * const pIpt = pLut->iPts.data();
-			for(size_t i = 0; i < pLut->iPts.size(); i++) iVal[i] = pIpt[i].interpolate(rPat.data());//determine interpolated values
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+			//@brief: initialize GPU buffers for interpolation and normalization
+			template <typename Real>
+			void BackProjector<Real>::initGpuViews() {
+				const char* env = std::getenv("EMSPHINX_GPU_BACKPROJECT");
+				useGpuUnproject = nullptr != env && std::string(env) == "1";
+				if(!useGpuUnproject) return;
+
+				const size_t nIpt = pLut->iPts.size();
+				dIptInds = Kokkos::View<size_t*[4]>("emsphinx_bp_inds", nIpt);
+				dIptWgts = Kokkos::View<Real  *[4]>("emsphinx_bp_wgts", nIpt);
+				dIptOut  = Kokkos::View<size_t*>   ("emsphinx_bp_out" , nIpt);
+				dIptOmg  = Kokkos::View<Real*>     ("emsphinx_bp_omg" , nIpt);
+				dPat     = Kokkos::View<Real*>     ("emsphinx_bp_pat" , rPat.size());
+				dIVal    = Kokkos::View<Real*>     ("emsphinx_bp_ival", nIpt);
+				dSph     = Kokkos::View<Real*>     ("emsphinx_bp_sph" , sphN);
+
+				auto hInds = Kokkos::create_mirror_view(dIptInds);
+				auto hWgts = Kokkos::create_mirror_view(dIptWgts);
+				auto hOut  = Kokkos::create_mirror_view(dIptOut );
+				auto hOmg  = Kokkos::create_mirror_view(dIptOmg );
+				for(size_t i = 0; i < nIpt; i++) {
+					hOut(i) = pLut->iPts[i].idx;
+					hOmg(i) = pLut->omeg[i];
+					for(size_t j = 0; j < 4; j++) {
+						hInds(i, j) = pLut->iPts[i].inds[j];
+						hWgts(i, j) = pLut->iPts[i].wgts[j];
+					}
+				}
+				Kokkos::deep_copy(dIptInds, hInds);
+				Kokkos::deep_copy(dIptWgts, hWgts);
+				Kokkos::deep_copy(dIptOut , hOut );
+				Kokkos::deep_copy(dIptOmg , hOmg );
+			}
+#endif
+
+			//@brief    : unproject a pattern from the detector to a square grid
+			//@param pat: pattern to back project to unit sphere
+			//@param sph: location to write back projected pattern
+			//@return   : sqrt(integral of pat^2) (properly weighted on the sphere), 0 if sum == false
+			//@param iq : location to write pattern image quality (NULL to skip computation)
+			template <typename Real>
+			Real BackProjector<Real>::unproject(Real * const pat, Real * const sph, Real * const iq) {
+				//rescale pattern
+				Real vIq = pLut->sclr.scale(pat, rPat.data(), sWrk.data(), true, 0, NULL != iq);//rescale
+				if(NULL != iq) *iq = vIq;//save iq value if needed
+
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				if(useGpuUnproject) {
+					const size_t nIpt = pLut->iPts.size();
+					Kokkos::View<Real*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> > hPat(rPat.data(), rPat.size());
+					Kokkos::deep_copy(dPat, hPat);
+
+					Kokkos::parallel_for("emsphinx_bp_interp", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i) {
+						Real v = 0;
+						for(size_t j = 0; j < 4; j++) v += dPat(dIptInds(i, j)) * dIptWgts(i, j);
+						dIVal(i) = v;
+					});
+
+					Real sum = 0;
+					Kokkos::parallel_reduce("emsphinx_bp_mean", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i, Real& lsum) {
+						lsum += dIVal(i) * dIptOmg(i);
+					}, sum);
+					const Real mean = sum / pLut->omgW;
+
+					Real stdev = 0;
+					Kokkos::parallel_reduce("emsphinx_bp_stdev", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i, Real& lsum) {
+						const Real dv = dIVal(i) - mean;
+						lsum += dv * dv * dIptOmg(i);
+					}, stdev);
+					stdev = std::sqrt(stdev / pLut->omgW);
+
+					if(Real(0) == stdev) {//the back projected image had no contrast
+						Kokkos::parallel_for("emsphinx_bp_fill1", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i) {
+							dSph(dIptOut(i)) = Real(1);
+						});
+						Kokkos::View<Real*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> > hSph(sph, sphN);
+						Kokkos::deep_copy(hSph, dSph);
+						return 0;
+					}
+
+					const Real invStdev = Real(1) / stdev;
+					Kokkos::parallel_for("emsphinx_bp_norm", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i) {
+						dSph(dIptOut(i)) = (dIVal(i) - mean) * invStdev;
+					});
+					Kokkos::View<Real*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> > hSph(sph, sphN);
+					Kokkos::deep_copy(hSph, dSph);
+
+					static const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
+					return var;
+				}
+#endif
+
+				//interpolate pattern intensities and compute weighted mean
+				image::BiPix<Real> const * const pIpt = pLut->iPts.data();
+				for(size_t i = 0; i < pLut->iPts.size(); i++) iVal[i] = pIpt[i].interpolate(rPat.data());//determine interpolated values
 			const Real mean = std::inner_product(iVal.cbegin(), iVal.cend(), pLut->omeg.cbegin(), Real(0)) / pLut->omgW;//compute weighted average
 
 			//make mean zero and compute weighted standard deviation

@@ -37,8 +37,10 @@
 
 #include "modality/ebsd/pattern.hpp"
 #include "util/timer.hpp"
+#include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
+	ex_init(argc, argv);
 	const bool binToFloat = false;//should binned values be converted up to a float or kept as their current type
 
 	//sanity check argument count
@@ -102,5 +104,6 @@ int main(int argc, char *argv[]) {
 		std::cout << "\n";
 	}
 
+	ex_finalize();
 	return EXIT_SUCCESS;
 }

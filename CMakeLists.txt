@@ -34,6 +34,10 @@
 
 cmake_minimum_required(VERSION 3.14) # for FetchContent_MakeAvailable (could fall back to 3.12 with alternate pattern but it is now deprecated)
 project(EMSphInx)
+
+if(EMSPHINX_ENABLE_KOKKOS AND Kokkos_ENABLE_CUDA)
+  set(CMAKE_CUDA_HOST_COMPILER "g++-12")
+endif()
 # cmake_minimum_required(VERSION 3.12) # 3.12 for the parallel option for cmake --build
 
 set(CMAKE_CXX_STANDARD 17) # apparently you still need to explicitly request 2011 conformance in 2019...
@@ -47,6 +51,7 @@ option(EMSPHINX_FFTW_F       "enable float templates by linking against fftw_f" 
 option(EMSPHINX_FFTW_D       "enable double templates by linking against fftw"                                          ON )
 option(EMSPHINX_FFTW_L       "enable long double templates by linking against fftw_l"                                   OFF)
 option(EMSPHINX_BUILD_FFTW   "fetch and build FFTW instead of using an existing system installation"                    ON )
+option(EMSPHINX_USE_CUFFT    "enable optional cuFFT acceleration for FFT stages (with FFTW fallback at runtime)"       ON )
 option(EMSPHINX_FFTW_SIMD    "should SSE/SSE2/AVX instructions be enabled for fftw build (faster run, slower compiler)" ON )
 option(EMSPHINX_FFTW_AVX2    "should AVX2 instructions be enabled for fftw build (not supported on all processors)    " OFF)
 option(EMSPHINX_BUILD_HDF5   "fetch and build HDF5 instead of using an existing system installation"               ON )
@@ -164,9 +169,26 @@ include_directories(${SHTfile_BINARY_DIR})
 # compiled dependencies
 include(${CMAKE_CURRENT_LIST_DIR}/depends/FFTW.cmake) # build or find existing FFTW
 include(${CMAKE_CURRENT_LIST_DIR}/depends/HDF5.cmake) # build or find existing HDF5
+include(${CMAKE_CURRENT_LIST_DIR}/depends/Kokkos.cmake) # build or find existing Kokkos
 
 if(EMSPHINX_BUILD_GUIS)
 	include(${CMAKE_CURRENT_LIST_DIR}/depends/wxWidgets.cmake) # build or find existing HDF5
+endif()
+
+# optional cuFFT backend (used by util/fft.hpp for large inverse FFTs)
+set(EMSPHINX_CUFFT_LIBRARIES "")
+if(EMSPHINX_USE_CUFFT)
+	find_path(EMSPHINX_CUDA_RUNTIME_INCLUDE cuda_runtime_api.h)
+	find_library(EMSPHINX_CUFFT_LIBRARY cufft)
+	find_library(EMSPHINX_CUDART_LIBRARY cudart)
+	if(EMSPHINX_CUDA_RUNTIME_INCLUDE AND EMSPHINX_CUFFT_LIBRARY AND EMSPHINX_CUDART_LIBRARY)
+		include_directories(${EMSPHINX_CUDA_RUNTIME_INCLUDE})
+		add_definitions(-DEMSPHINX_USE_CUFFT)
+		list(APPEND EMSPHINX_CUFFT_LIBRARIES ${EMSPHINX_CUFFT_LIBRARY} ${EMSPHINX_CUDART_LIBRARY})
+		message(STATUS "cuFFT acceleration enabled")
+	else()
+		message(WARNING "EMSPHINX_USE_CUFFT=ON but cuFFT/cudart headers or libraries were not found. Building without cuFFT.")
+	endif()
 endif()
 
 # png support, for now I've included these files directly due to download issues on some versions of cmake (if libcurl doesn't support https)

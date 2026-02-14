@@ -35,8 +35,10 @@
 #include <iostream>
 
 #include "util/fft.hpp"//for ffts in DiscreteSHT
+#include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
+	ex_init(argc, argv);
 	//parse arguments (file names / bandwidth)
 	typedef double Real;
 	if(2 != argc) {
@@ -68,5 +70,6 @@ int main(int argc, char *argv[]) {
 	}
 	std::cout << '\n';
 
+	ex_finalize();
 	return 0;
 }

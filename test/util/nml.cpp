@@ -33,6 +33,7 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 namespace nml {
 	//@brief : check if timer works
@@ -41,10 +42,16 @@ namespace nml {
 }
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	try {
-		return nml::testNML(std::cout) ? EXIT_SUCCESS : EXIT_FAILURE;
+		bool pass = nml::testNML(std::cout);
+		ex_finalize();
+		return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 	} catch(std::exception& e) {
 		std::cout << "caught: " << e.what();
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
 }

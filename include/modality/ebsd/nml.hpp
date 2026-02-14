@@ -251,7 +251,7 @@ namespace emsphinx {
 				if(h5Scn) scanName = nml.getString("scanname");
 				if(!readScanFile()) throw std::runtime_error("failed to read scan dimensions from " + scanFile);
 				pctr[0] = pctr[1] = pctr[2] = thetac = NAN;
-			} catch (std::runtime_error&) {
+			} catch (const std::exception&) {
 				//if we didn't get a file name check for scan dimensions
 				std::vector<double> dims = nml.getDoubles("scandims");
 				if(3 != dims.size() && 4 != dims.size()) throw std::runtime_error("expected a filename or dimensions + resolution for 'scandims' in namelist");

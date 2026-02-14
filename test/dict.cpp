@@ -146,8 +146,10 @@ std::ostream& writeInstructions(std::ostream& os, char* name) {
 #include "util/timer.hpp"
 #include "util/nml.hpp"
 #include "idx/indexer.hpp"
+#include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
+	ex_init(argc, argv);
 	////////////////////////////////////////////////////////////////////////
 	//                          Parse Arguments                           //
 	////////////////////////////////////////////////////////////////////////
@@ -155,6 +157,7 @@ int main(int argc, char *argv[]) {
 	//check argument count
 	if(2 != argc) {
 		writeInstructions(std::cout, argv[0]);
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
 
@@ -163,6 +166,7 @@ int main(int argc, char *argv[]) {
 	if(0 == nmlName.compare("-t")) {
 		std::ofstream os(std::string(argv[0]) + ".nml");//create programname.nml
 		writeDictNml(os);//write template to nml file
+		ex_finalize();
 		return EXIT_SUCCESS;
 	}
 
@@ -276,6 +280,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	std::cout << t.poll() << '\n';
+	ex_finalize();
 	return 0;
 }
 

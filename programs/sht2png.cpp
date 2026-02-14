@@ -39,6 +39,7 @@
 #include "idx/master.hpp"
 #include "sht_file.hpp"
 #include "util/image.hpp"//bilinear interpolation
+#include "portability/runtime.hpp"
 
 #define MINIZ_NO_STDIO
 #define MINIZ_NO_TIME
@@ -66,6 +67,7 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 }
 
 int main(int argc, char *argv[]) {
+	ex_init(argc, argv);
 	try {
 		//sanity check argument count
 		//this should be adjusted in the future to allow batch conversion since there is a good amount of overhead in building the transformer
@@ -74,6 +76,7 @@ int main(int argc, char *argv[]) {
 			std::cout << "\tinputFile - spherical harmonics file to read (*.sht)\n";
 			std::cout << "\tsqLegOut  - location to write square legendre image (*.png)\n";
 			std::cout << "\tsterOut   - optional location to write stereographic image (*.png)\n";
+			ex_finalize();
 			return EXIT_FAILURE;
 		}
 
@@ -277,5 +280,6 @@ int main(int argc, char *argv[]) {
 		std::cout << e.what() << '\n';
 	}
 
+	ex_finalize();
 	return EXIT_SUCCESS;
 }

@@ -38,6 +38,7 @@
 
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 namespace xtal {
 	//@brief   : test if the Hermann-Maguin name class works
@@ -73,7 +74,12 @@ namespace xtal {
 }
 
 int main() {
-	return xtal::testHM(std::cout) ? EXIT_SUCCESS : EXIT_FAILURE;
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
+	bool pass = xtal::testHM(std::cout);
+	ex_finalize();
+	return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 #include <vector>

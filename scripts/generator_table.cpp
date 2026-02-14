@@ -227,8 +227,12 @@ const std::vector<std::string> generators = {
 #include <set>
 #include <iostream>
 #include <iomanip>
+#include "portability/runtime.hpp"
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	//space to hold the possible 4 character generator substrings e.g. "hDDD"
 	std::set<std::string> lib;
 	lib.insert("    ");//empty space
@@ -326,4 +330,5 @@ int main() {
 		std::cout << "0x" << std::setw(16) << lut[i] << ',';
 	}
 	std::cout << "\n};\n";
+	ex_finalize();
 }

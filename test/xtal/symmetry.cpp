@@ -38,6 +38,7 @@
 ////////////////////////////////////////////////////////////////////////
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 namespace xtal {
 
@@ -73,6 +74,9 @@ namespace xtal {
 }
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	//select output stream
 	std::ostream& os = std::cout;
 
@@ -81,6 +85,7 @@ int main() {
 	                  && xtal::runTests<double>(os);
 
 	//return result
+	ex_finalize();
 	return passed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 

@@ -39,6 +39,7 @@
 #include "modality/ebsd/pattern.hpp"
 #include "util/timer.hpp"
 #include "H5Cpp.h"
+#include "portability/runtime.hpp"
 
 //@brief    : in place bin a pattern (binned pattern will be converted to floats and summed)
 //@param in : raw buffer holding pattern (of pixel type T)
@@ -113,6 +114,7 @@ void flipPat(char*buf, const size_t w, const size_t h, const size_t b) {
 }
 
 int main(int argc, char *argv[]) {
+	ex_init(argc, argv);
 	const bool binToFloat = false;//should binned values be converted up to a float or kept as their current type
 	const bool flip = true;//should binned values be converted up to a float or kept as their current type
 
@@ -292,5 +294,6 @@ int main(int argc, char *argv[]) {
 		}
 	}
 	std::cout << t.poll() << "s to repack patterns\n";
+	ex_finalize();
 	return EXIT_SUCCESS;
 }

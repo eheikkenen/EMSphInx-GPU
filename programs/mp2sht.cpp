@@ -36,8 +36,10 @@
 
 #include "idx/master.hpp"
 #include "sht_file.hpp"
+#include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
+	ex_init(argc, argv);
 
 	//sanity check argument count
 	//this should be adjusted in the future to allow batch conversion since there is a good amount of overhead in building the transformer
@@ -45,6 +47,7 @@ int main(int argc, char *argv[]) {
 		std::cout << "usage: " << argv[0] << " inputFile outputFile\n";
 		std::cout << "\tinputFile  - master pattern to read (*.h5)\n";
 		std::cout << "\toutputFile - spherical hamrnoics file to write (*.spx)\n";
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
 
@@ -129,11 +132,14 @@ int main(int argc, char *argv[]) {
 		std::ofstream os(argv[2], std::ios::out | std::ios::binary);
 		shtFile.write(os);
 
+		ex_finalize();
 		return EXIT_SUCCESS;
 	} catch (std::exception& e) {
 		std::cout << e.what() << '\n';
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
+	ex_finalize();
 	return EXIT_SUCCESS;
 
 }

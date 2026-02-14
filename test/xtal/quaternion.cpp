@@ -37,6 +37,7 @@
 //@note : currently no test for quat::less
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 namespace xtal {
 	//@brief : quaternion unit tests
@@ -45,8 +46,13 @@ namespace xtal {
 }
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	std::ostream& os = std::cout;
-	return xtal::testQuats<float>(os) && xtal::testQuats<double>(os) ? EXIT_SUCCESS : EXIT_FAILURE;
+	bool pass = xtal::testQuats<float>(os) && xtal::testQuats<double>(os);
+	ex_finalize();
+	return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 #include <limits>

@@ -34,6 +34,7 @@
 
 #include <set>
 #include <iostream>
+#include "portability/runtime.hpp"
 
 //@brief  : compute the base 2 log of a number
 //@param v: integer to compute base 2 log of
@@ -49,6 +50,9 @@ uint32_t log2(uint32_t v) {
 }
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	//specify the largest number we're interested and compute its base 2 log
 	const uint32_t lb = 25 ;//lower bound on meaningful bandwidths
 	const uint32_t ub = 2000;//upper bound on fft sizes
@@ -84,5 +88,6 @@ int main() {
 		}
 	}
 
+	ex_finalize();
 	return 0;
 }

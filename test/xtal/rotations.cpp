@@ -20,6 +20,7 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 namespace xtal {
 	//@brief    : test rotation conversions for 2 and 3 way self consistency, e.g. for 2 way make sure eu2ro, ro2eu give back the input
@@ -35,8 +36,13 @@ namespace xtal {
 }
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	std::ostream& os = std::cout;
-	return xtal::testRots<float>(os) && xtal::testRots<double>(os) ? EXIT_SUCCESS : EXIT_FAILURE;
+	bool pass = xtal::testRots<float>(os) && xtal::testRots<double>(os);
+	ex_finalize();
+	return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 #include <vector>

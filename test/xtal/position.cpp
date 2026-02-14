@@ -37,6 +37,7 @@
 ////////////////////////////////////////////////////////////////////////
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 namespace xtal {
 	//@brief   : run all general position and generator unit tests
@@ -59,7 +60,12 @@ namespace xtal {
 
 
 int main() {
-	return xtal::runTests(std::cout) ? EXIT_SUCCESS : EXIT_FAILURE;
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
+	bool pass = xtal::runTests(std::cout);
+	ex_finalize();
+	return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 

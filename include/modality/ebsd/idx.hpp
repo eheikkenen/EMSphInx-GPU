@@ -63,6 +63,7 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 }
 
 #include <atomic>
+#include <mutex>
 #include <vector>
 #include <functional>
 
@@ -74,10 +75,22 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 #include "modality/ebsd/imprc.hpp"
 #include "modality/ebsd/detector.hpp"
 #include "idx/indexer.hpp"
+#include "portability/device.hpp"
+#include "portability/exec.hpp"
 
 namespace emsphinx {
 
 	namespace ebsd {
+
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+		template <typename Real>
+		struct DeviceOrientationMaps {
+			Kokkos::View<Real***>   qu    ;//[map][pixel][wxyz]
+			Kokkos::View<Real**>    metric;//[map][pixel]
+			Kokkos::View<Real**>    imQual;//[map][pixel]
+			Kokkos::View<uint8_t**> phase ;//[map][pixel]
+		};
+#endif
 		
 		template <typename Real>
 		struct IndexingData {
@@ -86,6 +99,9 @@ namespace emsphinx {
 			//@param nml : namelist to initailze with
 			//@param pIpf: location to write ipf colorsnamelist to initailze with
 			void initialize(Namelist& nml, char * pIpf);
+
+			//@brief: pull orientation map updates back from device to host buffers
+			void syncDeviceToHost();
 
 		public:
 
@@ -104,15 +120,23 @@ namespace emsphinx {
 			std::function<void(size_t)>                               workItem   ;//indexing work item
 			Namelist                                                  namelist   ;
 
-			size_t                                                    numIdx     ;//number of point to index
-			std::atomic<uint64_t>                                     idxCtr     ;//indexed pattern counter
-			size_t                                                    threadCount;//number of worker threads
-			std::vector< char >                                       ipfBuf     ;//ipf map
+				size_t                                                    numIdx     ;//number of point to index
+				size_t                                                    numPatWork ;//number of patterns to pull from file after ROI truncation
+				std::atomic<uint64_t>                                     idxCtr     ;//indexed pattern counter
+				size_t                                                    threadCount;//number of worker threads
+				bool                                                      liveIpf    ;//true for live UI coloring, false for deferred map coloring
+				std::vector< char >                                       ipfBuf     ;//ipf map
 
-			//@brief  : save results 
-			//@param s: start time
-			//@param e: end time
-			//@param t: total time in s
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				bool                                                      useDeviceApply;//apply map updates on GPU
+				std::mutex                                                deviceApplyMtx;//serialize Kokkos launches from worker threads
+				DeviceOrientationMaps<Real>                               devMaps       ;//device staging for orientation maps
+#endif
+
+				//@brief  : save results 
+				//@param s: start time
+				//@param e: end time
+				//@param t: total time in s
 			void save(time_t& s, time_t& e, double t);
 		};
 
@@ -121,21 +145,28 @@ namespace emsphinx {
 		//@param pat: patterns to index
 		//@param idx: indexers
 		//@param buf: location to extract patterns for each thread
-		//@param cnt: batch size in # of patterns
-		//@param msk: indexing bitmask (0x01 to index, 0x02 to refine, 0x03 for both)
-		//@param ctr: completed pattern counter
-		//@param ipf: location to write ipf map
-		template <typename TPix, typename Real>
-		std::function<void(size_t)> ebsdWorkItem(
-			std::vector<xtal::OrientationMap<Real> >                 & om ,//map is shared (each pixel is accessed by only 1 thread)
-			std::shared_ptr<PatternFile>                               pat,//patterns are shared (thread safe)
-			std::vector< std::unique_ptr< emsphinx::Indexer<Real> > >& idx,//1 indexer per thread
-			std::vector<                  std::vector< char >  >     & buf,//1 buffer per thread
-			const size_t                                               cnt,//1 buffer per thread
-			char const * const                                         msk,//indexing bitmask
-			std::atomic<uint64_t>&                                     ctr,//counter for indexed pattern count
-			char       * const                                         ipf //ipf map
-			);
+			//@param cnt: batch size in # of patterns
+			//@param msk: indexing bitmask (0x01 to index, 0x02 to refine, 0x03 for both)
+			//@param ctr: completed pattern counter
+			//@param ipf: location to write ipf map
+			//@param liv: true to update IPF in worker loop, false to defer color map generation
+			template <typename TPix, typename Real>
+			std::function<void(size_t)> ebsdWorkItem(
+				std::vector<xtal::OrientationMap<Real> >                 & om ,//map is shared (each pixel is accessed by only 1 thread)
+				std::shared_ptr<PatternFile>                               pat,//patterns are shared (thread safe)
+				std::vector< std::unique_ptr< emsphinx::Indexer<Real> > >& idx,//1 indexer per thread
+				std::vector<                  std::vector< char >  >     & buf,//1 buffer per thread
+				const size_t                                               cnt,//1 buffer per thread
+				char const * const                                         msk,//indexing bitmask
+				std::atomic<uint64_t>&                                     ctr,//counter for indexed pattern count
+				char       * const                                         ipf,//ipf map
+				const bool                                                 liv//live ipf map updates in worker
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				, const bool                                               useDevApply,//apply map updates on device
+				DeviceOrientationMaps<Real>* const                         devMaps,//device map buffers
+				std::mutex* const                                          devMtx //device launch lock
+#endif
+				);
 
 
 		//@brief: helper to compute image quality in parallel
@@ -172,9 +203,13 @@ namespace emsphinx {
 		//@param nml : namelist to initailze with
 		//@param pIpf: location to write ipf colorsnamelist to initailze with
 		template <typename Real>
-		void IndexingData<Real>::initialize(Namelist& nml, char * pIpf) {
-			namelist = nml;
-			nml.writeFileHeader();//save meta data up front
+			void IndexingData<Real>::initialize(Namelist& nml, char * pIpf) {
+				namelist = nml;
+				nml.writeFileHeader();//save meta data up front
+				liveIpf = NULL != pIpf;
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				useDeviceApply = false;
+#endif
 
 			//read master patterns
 			for(const std::string& file : nml.masterFiles) {
@@ -213,6 +248,8 @@ namespace emsphinx {
 					if(v == 1) v = 3;
 				}
 			}
+			numPatWork = std::min(pat->numPat(), idxMask.size());
+			while(numPatWork > 0 && 0 == idxMask[numPatWork - 1]) --numPatWork;
 
 			//read tilt from master pattern monte carlo data and build geometry
 			geom.sampleTilt(phases.front().getSig());
@@ -295,29 +332,102 @@ namespace emsphinx {
 			indexers.push_back(std::move(idx));//move original indexer onto 
 			for(size_t i = 1; i < threadCount; i++) indexers.push_back( std::move(indexers.front()->clone()) );//duplicate n-1 times
 
-			//build thread work item
-			idxCtr.store(0);
-			patBufs.assign(threadCount, std::vector<char>(nml.batchSize * pat->imBytes()));
-			if(NULL == pIpf) {
-				ipfBuf.resize(nml.scanDims[0] * nml.scanDims[1] * 3);
-				pIpf = ipfBuf.data();
-			}
-			switch(pat->pixelType()) {//templated lambda functions don't exist yet so we'll need to select the appropriate type here
-				case PatternFile::Bits::U8 : workItem = ebsdWorkItem<uint8_t , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf); break;
-				case PatternFile::Bits::U16: workItem = ebsdWorkItem<uint16_t, Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf); break;
-				case PatternFile::Bits::F32: workItem = ebsdWorkItem<float   , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf); break;
-				case PatternFile::Bits::UNK: throw std::runtime_error("unsupported pattern pixel type");
-			}
-		}
+				//build thread work item
+				idxCtr.store(0);
+				patBufs.assign(threadCount, std::vector<char>(nml.batchSize * pat->imBytes()));
+				if(liveIpf && NULL == pIpf) {
+					ipfBuf.resize(nml.scanDims[0] * nml.scanDims[1] * 3);
+					pIpf = ipfBuf.data();
+				}
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				//keep map updates on device and synchronize once before saving
+				//when live IPF rendering isn't required.
+				if(!liveIpf) {
+					const size_t numMap = om.size();
+					const size_t numPix = om.front().qu.size();
+					devMaps.qu     = Kokkos::View<Real***  >("emsphinx_qu"    , numMap, numPix, 4);
+					devMaps.metric = Kokkos::View<Real**   >("emsphinx_metric", numMap, numPix   );
+					devMaps.imQual = Kokkos::View<Real**   >("emsphinx_imqual", numMap, numPix   );
+					devMaps.phase  = Kokkos::View<uint8_t**>("emsphinx_phase" , numMap, numPix   );
 
-		//@brief  : save results 
-		//@param s: start time
-		//@param e: end time
-		//@param t: total time in s
-		template <typename Real>
-		void IndexingData<Real>::save(time_t& s, time_t& e, double t) {
-			//reopen HDF output
-			H5::H5File file(namelist.opath + namelist.dataFile, H5F_ACC_RDWR);//we made the file earlier
+					auto hQu  = Kokkos::create_mirror_view(devMaps.qu    );
+					auto hMet = Kokkos::create_mirror_view(devMaps.metric);
+					auto hIq  = Kokkos::create_mirror_view(devMaps.imQual);
+					auto hPhs = Kokkos::create_mirror_view(devMaps.phase );
+					for(size_t j = 0; j < numMap; ++j) {
+						for(size_t i = 0; i < numPix; ++i) {
+							hQu(j, i, 0) = om[j].qu[i].w;
+							hQu(j, i, 1) = om[j].qu[i].x;
+							hQu(j, i, 2) = om[j].qu[i].y;
+							hQu(j, i, 3) = om[j].qu[i].z;
+							hMet(j, i)   = om[j].metric[i];
+							hIq (j, i)   = om[j].imQual[i];
+							hPhs(j, i)   = static_cast<uint8_t>(om[j].phase[i]);
+						}
+					}
+					Kokkos::deep_copy(devMaps.qu    , hQu );
+					Kokkos::deep_copy(devMaps.metric, hMet);
+					Kokkos::deep_copy(devMaps.imQual, hIq );
+					Kokkos::deep_copy(devMaps.phase , hPhs);
+					useDeviceApply = true;
+				}
+#endif
+				switch(pat->pixelType()) {//templated lambda functions don't exist yet so we'll need to select the appropriate type here
+					case PatternFile::Bits::U8 : workItem = ebsdWorkItem<uint8_t , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+					, useDeviceApply, &devMaps, &deviceApplyMtx
+#endif
+					); break;
+					case PatternFile::Bits::U16: workItem = ebsdWorkItem<uint16_t, Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+					, useDeviceApply, &devMaps, &deviceApplyMtx
+#endif
+					); break;
+					case PatternFile::Bits::F32: workItem = ebsdWorkItem<float   , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+					, useDeviceApply, &devMaps, &deviceApplyMtx
+#endif
+					); break;
+					case PatternFile::Bits::UNK: throw std::runtime_error("unsupported pattern pixel type");
+				}
+			}
+
+			template <typename Real>
+			void IndexingData<Real>::syncDeviceToHost() {
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				if(!useDeviceApply) return;
+				auto hQu  = Kokkos::create_mirror_view(devMaps.qu    );
+				auto hMet = Kokkos::create_mirror_view(devMaps.metric);
+				auto hIq  = Kokkos::create_mirror_view(devMaps.imQual);
+				auto hPhs = Kokkos::create_mirror_view(devMaps.phase );
+				Kokkos::deep_copy(hQu , devMaps.qu    );
+				Kokkos::deep_copy(hMet, devMaps.metric);
+				Kokkos::deep_copy(hIq , devMaps.imQual);
+				Kokkos::deep_copy(hPhs, devMaps.phase );
+				for(size_t j = 0; j < om.size(); ++j) {
+					for(size_t i = 0; i < om[j].qu.size(); ++i) {
+						om[j].qu[i].w   = hQu(j, i, 0);
+						om[j].qu[i].x   = hQu(j, i, 1);
+						om[j].qu[i].y   = hQu(j, i, 2);
+						om[j].qu[i].z   = hQu(j, i, 3);
+						om[j].metric[i] = hMet(j, i);
+						om[j].imQual[i] = hIq (j, i);
+						om[j].phase[i]  = hPhs(j, i);
+					}
+				}
+#endif
+			}
+
+			//@brief  : save results 
+			//@param s: start time
+			//@param e: end time
+			//@param t: total time in s
+			template <typename Real>
+			void IndexingData<Real>::save(time_t& s, time_t& e, double t) {
+				syncDeviceToHost();
+
+				//reopen HDF output
+				H5::H5File file(namelist.opath + namelist.dataFile, H5F_ACC_RDWR);//we made the file earlier
 			{//write indexing start / stop times
 				std::stringstream ss;
 				ss << std::put_time(std::localtime(&s), "%a %b %d %Y %T");
@@ -378,44 +488,160 @@ namespace emsphinx {
 		//@param msk: indexing bitmask (0x01 to index, 0x02 to refine, 0x03 for both)
 		//@param ctr: completed pattern counter
 		//@param ipf: location to write ipf map
-		template <typename TPix, typename Real>
-		std::function<void(size_t)> ebsdWorkItem(
-			std::vector<xtal::OrientationMap<Real> >                 & om ,//map is shared (each pixel is accessed by only 1 thread)
-			std::shared_ptr<PatternFile>                               pat,//patterns are shared (thread safe)
-			std::vector< std::unique_ptr< emsphinx::Indexer<Real> > >& idx,//1 indexer per thread
-			std::vector<                  std::vector< char >  >     & buf,//1 buffer per thread
-			const size_t                                               cnt,//1 buffer per thread
-			char const * const                                         msk,//indexing bitmask
-			std::atomic<uint64_t>&                                     ctr,//counter for indexed pattern count
-			char       * const                                         ipf //ipf map
-			)  {
-			//@brief      : index a batch of pattern
-			//@param count: maximum number of patterns to index
-			//@param id   : id of current thread
-			return [&om,pat,&idx,&buf,cnt,msk,&ctr,ipf](const size_t id){//work function
-				//choose IPF reference direction and hsl function
-				Real n[3] = {0, 0, 1}, nx[3], rgb[3];
-				std::function<void(Real const*const, Real*const)> h2r = xtal::sph2rgb<Real>;
+			template <typename TPix, typename Real>
+			std::function<void(size_t)> ebsdWorkItem(
+				std::vector<xtal::OrientationMap<Real> >                 & om ,//map is shared (each pixel is accessed by only 1 thread)
+				std::shared_ptr<PatternFile>                               pat,//patterns are shared (thread safe)
+				std::vector< std::unique_ptr< emsphinx::Indexer<Real> > >& idx,//1 indexer per thread
+				std::vector<                  std::vector< char >  >     & buf,//1 buffer per thread
+				const size_t                                               cnt,//1 buffer per thread
+				char const * const                                         msk,//indexing bitmask
+				std::atomic<uint64_t>&                                     ctr,//counter for indexed pattern count
+				char       * const                                         ipf,//ipf map
+				const bool                                                 liv//live ipf map updates in worker
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				, const bool                                               useDevApply,//apply map updates on device
+				DeviceOrientationMaps<Real>* const                         devMaps,//device map buffers
+				std::mutex* const                                          devMtx //device launch lock
+#endif
+				)  {
+				return [&om,pat,&idx,&buf,cnt,msk,&ctr,ipf,liv
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+				,useDevApply,devMaps,devMtx
+#endif
+				](const size_t id){//work function
+					//extract patterns and get pointer to first pattern
+					const std::vector<size_t> indices = pat->extract(buf[id].data(), cnt);
+					const size_t bytes = pat->imBytes();
+					char const * ptr = buf[id].data();
+					const size_t omN = om.size();
+					std::vector< emsphinx::Result<Real> > batchRes(indices.size() * omN);
+					for(emsphinx::Result<Real>& r : batchRes) {
+						r.corr = r.iq = Real(0);
+						r.phase = -1;
+						std::fill(r.qu, r.qu+4, Real(0));
+					}
 
-				//extract patterns and get pointer to first pattern
-				const std::vector<size_t> indices = pat->extract(buf[id].data(), cnt);
-				const size_t bytes = pat->imBytes();
-				char const * ptr = buf[id].data();
-
-				//loop over patterns indexing
-				std::vector< emsphinx::Result<Real> > res(om.size());//we need a result for each map
-				for(const size_t i : indices) {//loop over indices to index (may not be contiguous or in order)
-					if(0x00 != msk[i]) {//do we need to index and/or refine this point?
-						if(0x01 & msk[i]) {//reindexing requested
-							const bool ref = 0x02 & msk[i];//should we refine?
-							try {
-								idx[id]->indexImage((TPix*)ptr, res.data(), res.size(), ref);//index pattern
-								for(size_t j = 0; j < res.size(); j++) {
-									std::copy(res[j].qu, res[j].qu+4, om[j].qu[i].data());//save orientation
-									om[j].metric[i] =               res[j].corr ;//save cross correlation
-									om[j].imQual[i] =               res[j].iq   ;//image quality
-									om[j].phase [i] = (uint_fast8_t)res[j].phase;//save phase
+					//indexing/refinement stage stays on host (FFTW-based code path)
+					for(size_t k = 0; k < indices.size(); ++k) {
+						const size_t i = indices[k];
+						const char mask = msk[i];
+						emsphinx::Result<Real>* const res = batchRes.data() + k * omN;
+						if(0x00 != mask) {
+							if(0x01 & mask) {
+								const bool ref = 0x02 & mask;//should we refine?
+								try {
+									idx[id]->indexImage((TPix*)ptr, res, omN, ref);
+								} catch (std::exception&) {
+									for(size_t j = 0; j < omN; ++j) {
+										res[j].qu[0] = 1;
+										res[j].qu[1] = res[j].qu[2] = res[j].qu[3] = 0;
+										res[j].corr = 0;
+										res[j].iq   = 0;
+										res[j].phase = -1;
+									}
 								}
+							} else if(0x02 & mask) {
+								try {
+									res[0].phase = om[0].phase[i];
+									std::copy(om[0].qu[i].data(), om[0].qu[i].data()+4, res[0].qu);//copy original orientation
+									idx[id]->refineImage((TPix*)ptr, res[0]);//refine orientation using pattern
+								} catch (std::exception&) {
+									//don't let one exception stop everything
+								}
+							}
+						}
+						ptr += bytes;
+					}
+
+					//map-update stage on GPU when possible and live IPF rendering isn't needed
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+					if(useDevApply && !liv && nullptr != devMaps) {
+						std::lock_guard<std::mutex> guard(*devMtx);
+						Kokkos::View<size_t*> dIdx("emsphinx_idx", indices.size());
+						Kokkos::View<char*>   dMsk("emsphinx_msk", indices.size());
+						Kokkos::View<Real***> dQu ("emsphinx_qu" , indices.size(), omN, 4);
+						Kokkos::View<Real**>  dMt ("emsphinx_mt" , indices.size(), omN   );
+						Kokkos::View<Real**>  dIq ("emsphinx_iq" , indices.size(), omN   );
+						Kokkos::View<int**>   dPh ("emsphinx_ph" , indices.size(), omN   );
+
+						auto hIdx = Kokkos::create_mirror_view(dIdx);
+						auto hMsk = Kokkos::create_mirror_view(dMsk);
+						auto hQu  = Kokkos::create_mirror_view(dQu );
+						auto hMt  = Kokkos::create_mirror_view(dMt );
+						auto hIq  = Kokkos::create_mirror_view(dIq );
+						auto hPh  = Kokkos::create_mirror_view(dPh );
+						for(size_t k = 0; k < indices.size(); ++k) {
+							hIdx(k) = indices[k];
+							hMsk(k) = msk[indices[k]];
+							const emsphinx::Result<Real>* const res = batchRes.data() + k * omN;
+							for(size_t j = 0; j < omN; ++j) {
+								hQu(k, j, 0) = res[j].qu[0];
+								hQu(k, j, 1) = res[j].qu[1];
+								hQu(k, j, 2) = res[j].qu[2];
+								hQu(k, j, 3) = res[j].qu[3];
+								hMt(k, j)    = res[j].corr ;
+								hIq(k, j)    = res[j].iq   ;
+								hPh(k, j)    = res[j].phase;
+							}
+						}
+						Kokkos::deep_copy(dIdx, hIdx);
+						Kokkos::deep_copy(dMsk, hMsk);
+						Kokkos::deep_copy(dQu , hQu );
+						Kokkos::deep_copy(dMt , hMt );
+						Kokkos::deep_copy(dIq , hIq );
+						Kokkos::deep_copy(dPh , hPh );
+
+						auto gQu = devMaps->qu;
+						auto gMt = devMaps->metric;
+						auto gIq = devMaps->imQual;
+						auto gPh = devMaps->phase;
+						Kokkos::parallel_for("emsphinx_apply_results", Kokkos::RangePolicy<>(0, indices.size()), KOKKOS_LAMBDA(const size_t k) {
+							const size_t i = dIdx(k);
+							const char mask = dMsk(k);
+							if(0x00 == mask) return;
+							if(0x01 & mask) {
+								for(size_t j = 0; j < omN; ++j) {
+									gQu(j, i, 0) = dQu(k, j, 0);
+									gQu(j, i, 1) = dQu(k, j, 1);
+									gQu(j, i, 2) = dQu(k, j, 2);
+									gQu(j, i, 3) = dQu(k, j, 3);
+									gMt(j, i)    = dMt(k, j);
+									gIq(j, i)    = dIq(k, j);
+									gPh(j, i)    = static_cast<uint8_t>(dPh(k, j));
+								}
+							}
+							else if(0x02 & mask) {
+								gQu(0, i, 0) = dQu(k, 0, 0);
+								gQu(0, i, 1) = dQu(k, 0, 1);
+								gQu(0, i, 2) = dQu(k, 0, 2);
+								gQu(0, i, 3) = dQu(k, 0, 3);
+								gMt(0, i)    = dMt(k, 0);
+								gIq(0, i)    = dIq(k, 0);
+							}
+						});
+						Kokkos::fence();
+						for(const size_t i : indices) if(0x00 != msk[i]) ++ctr;
+						return;
+					}
+#endif
+
+					//host fallback: also handles live IPF updates
+					Real n[3] = {0, 0, 1}, nx[3], rgb[3];
+					std::function<void(Real const*const, Real*const)> h2r = xtal::sph2rgb<Real>;
+					for(size_t k = 0; k < indices.size(); ++k) {
+						const size_t i = indices[k];
+						const char mask = msk[i];
+						if(0x00 == mask) continue;
+						emsphinx::Result<Real>* const res = batchRes.data() + k * omN;
+						if(0x01 & mask) {
+							for(size_t j = 0; j < omN; ++j) {
+								std::copy(res[j].qu, res[j].qu+4, om[j].qu[i].data());
+								om[j].metric[i] =               res[j].corr ;
+								om[j].imQual[i] =               res[j].iq   ;
+								om[j].phase [i] = (uint_fast8_t)res[j].phase;
+							}
+							if(liv && nullptr != ipf) {
 								std::fill(ipf + 3 * i, ipf + 3 * i + 3, 0);
 								xtal::quat::rotateVector(res[0].qu, n, nx);
 								if (-1 == res[0].phase) {
@@ -424,36 +650,16 @@ namespace emsphinx {
 									om[0].phsList[res[0].phase].pg.ipfColor(nx, rgb, h2r);
 								}
 								std::transform(rgb, rgb+3, ipf + 3 * i, [](const Real& v){return (char) std::round(v * 255);});
-							} catch (std::exception&) {// e) {
-								// std::cout << i << ": " << e.what() << '\n';//don't let one exception stop everything
-								for(size_t j = 0; j < res.size(); j++) {
-									om[j].qu[i].w = 1;
-									om[j].qu[i].x = om[j].qu[i].y = om[j].qu[i].z = 0;
-									om[j].metric[i] = 0;
-									om[j].imQual[i] = 0;
-									om[j].phase [i] = (uint_fast8_t)-1;
-								}
-								std::fill(ipf + 3 * i, ipf + 3 * i + 3, 0);
 							}
-						} else if(0x02 & msk[i]) {//only refinement requested
-							try {
-								//this currently only uses a single result but it could be modified
-								res[0].phase = om[0].phase[i];
-								std::copy(om[0].qu[i].data(), om[0].qu[i].data()+4, res[0].qu);//copy original orientation
-								idx[id]->refineImage((TPix*)ptr, res[0]);//refine orientation using pattern
-								std::copy(res[0].qu, res[0].qu+4, om[0].qu[i].data());//save orientation
-								om[0].metric[i] = res[0].corr ;//save cross correlation
-								om[0].imQual[i] = res[0].iq   ;//image quality
-							} catch (std::exception&) {// e) {
-								// std::cout << i << ": " << e.what() << '\n';//don't let one exception stop everything
-							}
+						} else if(0x02 & mask) {
+							std::copy(res[0].qu, res[0].qu+4, om[0].qu[i].data());
+							om[0].metric[i] = res[0].corr;
+							om[0].imQual[i] = res[0].iq  ;
 						}
-						ctr++;//increment indexed pattern count
+						++ctr;
 					}
-					ptr += bytes;//move to next pattern
-				}
-			};
-		}
+				};
+			}
 
 		//@brief    : set the pattern file and start computing (non-blocking)
 		//@param pat: pattern file to set
@@ -515,4 +721,3 @@ namespace emsphinx {
 
 
 #endif//_EBSD_IDX_H_
-

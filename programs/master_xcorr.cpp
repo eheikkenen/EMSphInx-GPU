@@ -37,8 +37,10 @@
 #include "sht/sht_xcorr.hpp"
 #include "xtal/diagram.hpp"
 #include "constants.hpp"
+#include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
+	ex_init(argc, argv);
 	//parse arguments (file names / bandwidth)
 	if(4 != argc && 5 != argc) {
 		std::cout << "usage: " << argv[0] << "scanFile bandWidth cutoff masterFile1 [masterFile2]\n";
@@ -48,6 +50,7 @@ int main(int argc, char *argv[]) {
 		std::cout << "\tmasterFile1: name of first master pattern file (e.g. Ni.h5)\n";
 		std::cout << "\tmasterFile2: name of second master pattern file (e.g. Ni.h5)\n";
 		std::cout << "\nnote: only symmetry of first pattern will be used for to improve calculation speed\n";
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
 	const uint16_t bw = (uint16_t)std::strtoul(argv[1], NULL, 0);
@@ -175,6 +178,7 @@ int main(int argc, char *argv[]) {
 	std::cout << t.poll() << "s to extract and sort " << maxima.size() << " local maxima\n";
 	if(maxima.empty()) {
 		std::cout << "no local maxima found in autocorrelation\n";
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
 
@@ -278,6 +282,7 @@ int main(int argc, char *argv[]) {
 
 	//save updated diagram
 	diag.getHemi().write("pseudo.svg");
+	ex_finalize();
 	return 0;
 	//build a weighted histogram of misorientation angles
 

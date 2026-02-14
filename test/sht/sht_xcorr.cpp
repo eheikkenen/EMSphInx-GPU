@@ -41,6 +41,7 @@
 //!!!!!!!!
 
 #include <iostream>
+#include "portability/runtime.hpp"
 
 namespace emsphinx {
 
@@ -75,10 +76,16 @@ namespace emsphinx {
 
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	try {
-		return emsphinx::sphere::runTests<double>(std::cout) ? EXIT_SUCCESS : EXIT_FAILURE;
+		bool pass = emsphinx::sphere::runTests<double>(std::cout);
+		ex_finalize();
+		return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 	} catch(std::exception& e) {
 		std::cout << "caught: " << e.what() << '\n';
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
 }

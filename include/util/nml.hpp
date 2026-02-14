@@ -39,6 +39,7 @@
 #include <istream>
 #include <vector>
 #include <map>
+#include <type_traits>
 
 #define NML_USE_H5
 #ifdef NML_USE_H5
@@ -98,33 +99,94 @@ namespace nml {
 			//@brief    : attempt to parse a bool from a list of namelist parameters
 			//@param nm : key to search for
 			//@return   : parsed bool (throws if not found)
-			bool        getBool  (std::string nm) { at(nm).setUsed(); return std::get<bool>(at(nm)[0]);}
+			bool        getBool  (std::string nm) {
+				Value& v = at(nm);
+				v.setUsed();
+				try {
+					return std::get<bool>(v[0]);
+				} catch (...) {
+					throw std::runtime_error("key `" + nm + "` is not a bool");
+				}
+			}
 
 			//@brief    : attempt to parse a int from a list of namelist parameters
 			//@param nm : key to search for
 			//@return   : parsed int (throws if not found)
-			int         getInt   (std::string nm) { at(nm).setUsed(); return std::get<int>(at(nm)[0]);}
+			int         getInt   (std::string nm) {
+				Value& v = at(nm);
+				v.setUsed();
+				try {
+					if(std::holds_alternative<int>(v[0])) return std::get<int>(v[0]);
+					if(std::holds_alternative<double>(v[0])) {
+						const double dv = std::get<double>(v[0]);
+						const int iv = static_cast<int>(dv);
+						if(static_cast<double>(iv) == dv) return iv;
+					}
+					throw std::runtime_error("key `" + nm + "` is not an int");
+				} catch (...) {
+					throw std::runtime_error("key `" + nm + "` is not an int");
+				}
+			}
 
 			//@brief    : attempt to parse a double from a list of namelist parameters
 			//@param nm : key to search for
 			//@return   : parsed double (throws if not found)
-			double      getDouble(std::string nm) { at(nm).setUsed(); return std::get<double>(at(nm)[0]);}
+			double      getDouble(std::string nm) {
+				Value& v = at(nm);
+				v.setUsed();
+				try {
+					if(std::holds_alternative<double>(v[0])) return std::get<double>(v[0]);
+					if(std::holds_alternative<int>(v[0])) return static_cast<double>(std::get<int>(v[0]));
+					throw std::runtime_error("key `" + nm + "` is not a double");
+				} catch (...) {
+					throw std::runtime_error("key `" + nm + "` is not a double");
+				}
+			}
 
 			//@brief    : attempt to parse a string from a list of namelist parameters
 			//@param nm : key to search for
 			//@return   : parsed string (throws if not found)
-			std::string getString(std::string nm) { at(nm).setUsed(); return std::get<std::string>(at(nm)[0]);}
+			std::string getString(std::string nm) {
+				Value& v = at(nm);
+				v.setUsed();
+				try {
+					return std::get<std::string>(v[0]);
+				} catch (...) {
+					throw std::runtime_error("key `" + nm + "` is not a string");
+				}
+			}
 
 			//@brief    : attempt to parse a list fo bool from a list of namelist parameters
 			//@param nm : key to search for
 			//@return   : parsed bools (throws if not found)
-						template<typename T>
+			template<typename T>
 			std::vector<T> getValues(std::string nm) {
 				std::vector<T> ret;
 				Value& key = at(nm);
 				key.setUsed();
 				for(const auto& v : key) {
-					ret.push_back(std::get<T>(v));
+					if constexpr(std::is_same_v<T, double>) {
+						if(std::holds_alternative<double>(v)) {
+							ret.push_back(std::get<double>(v));
+						} else if(std::holds_alternative<int>(v)) {
+							ret.push_back(static_cast<double>(std::get<int>(v)));
+						} else {
+							throw std::runtime_error("key `" + nm + "` contains a non-numeric value");
+						}
+					} else if constexpr(std::is_same_v<T, int>) {
+						if(std::holds_alternative<int>(v)) {
+							ret.push_back(std::get<int>(v));
+						} else if(std::holds_alternative<double>(v)) {
+							const double dv = std::get<double>(v);
+							const int iv = static_cast<int>(dv);
+							if(static_cast<double>(iv) != dv) throw std::runtime_error("key `" + nm + "` contains a non-integral numeric value");
+							ret.push_back(iv);
+						} else {
+							throw std::runtime_error("key `" + nm + "` contains a non-numeric value");
+						}
+					} else {
+						ret.push_back(std::get<T>(v));
+					}
 				}
 				return ret;
 			}

@@ -132,11 +132,12 @@ class ThreadPool {
 ThreadPool::ThreadPool(const size_t threadCount) : live(true) {
 	for(size_t i = 0; i < threadCount; i++) {
 		pool.emplace_back([this, i] {
-			while(live) {
-				if(tQue.process(i)) {
-					std::unique_lock<std::mutex> lock(wMut);
-					if(live && tQue.empty()) wCv.wait(lock);
-				}
+			while(true) {
+				//try to process immediately; only wait if no work is currently queued.
+				if(!tQue.process(i)) continue;
+				std::unique_lock<std::mutex> lock(wMut);
+				wCv.wait(lock, [this](){return !live || !tQue.empty();});
+				if(!live && tQue.empty()) break;
 			}
 		});
 	}//loop over threads constructing

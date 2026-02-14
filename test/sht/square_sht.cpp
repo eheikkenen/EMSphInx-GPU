@@ -38,6 +38,7 @@
 
 #include <iostream>
 #include "sht/square_sht.hpp"
+#include "portability/runtime.hpp"
 
 namespace emsphinx {
 
@@ -60,14 +61,20 @@ namespace emsphinx {
 }
 
 int main() {
+	int argc = 0;
+	char** argv = nullptr;
+	ex_init(argc, argv);
 	//select location to write output
 	std::ostream& os = std::cout;
 
 	//do tests
 	try {
-		return emsphinx::square::testSHT(os) ? EXIT_SUCCESS : EXIT_FAILURE;
+		bool pass = emsphinx::square::testSHT(os);
+		ex_finalize();
+		return pass ? EXIT_SUCCESS : EXIT_FAILURE;
 	} catch(std::exception& e) {
 		os << "caught: " << e.what() << '\n';
+		ex_finalize();
 		return EXIT_FAILURE;
 	}
 }
