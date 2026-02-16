@@ -43,24 +43,39 @@ FFTW can compile SIMD instructions on some platforms even if they are not availa
 ## Runtime Environment Variables
 The command-line tools support optional runtime toggles through environment variables.
 
+Recommended everyday GPU run:
+
+`EMSPHINX_USE_CUFFT=1 EMSPHINX_GPU_COMPUTE=1 EMSPHINX_GPU_BACKPROJECT=0 /path/to/IndexEBSD your_input.nml`
+
+To avoid long command lines, use:
+
+`scripts/run_indexebsd_gpu.sh your_input.nml`
+
+That launcher keeps stable GPU defaults and still lets you override/debug with options (`--profile`, `--debug`, `--fftw`, `--backproject`) or explicit environment variables.
+
+Common run controls:
+
 - `EMSPHINX_USE_CUFFT` (default: `1` when built with cuFFT support): set `0` to force FFTW fallback.
 - `EMSPHINX_GPU_COMPUTE` (default: `0`): set `1` to enable GPU cross-correlation assembly.
 - `EMSPHINX_GPU_BACKPROJECT` (default: `0`): set `1` to enable GPU backprojection (requires CUDA-enabled Kokkos build).
-- `EMSPHINX_PROFILE_STAGES` (default: `0`): set `1` to print stage timing summary.
-- `EMSPHINX_BATCH_SCALE` (default: `1`): scales automatic `batchsize=0` estimate.
-- `EMSPHINX_PRECOMP_FM` (default: `1`): set `0` to disable fm precompute cache.
 - `EMSPHINX_GPU_NORM_FAST` (default: `1`): set `0` to disable fast normalized-correlation GPU path.
-- `EMSPHINX_GPU_TPB` (default: `128`): CUDA thread-block size for spectrum kernels (`32` to `1024`).
-- `EMSPHINX_GPU_DEBUG` (default: `0`): set `1` to print GPU path debug messages.
-- `EMSPHINX_GPU_GN_PRE` (default: `0`): set `1` to enable experimental `gn` precompute GPU path.
+- `EMSPHINX_PROFILE_STAGES` (default: `0`): set `1` to print stage timing summary.
+
+Advanced/perf-debug controls:
+
+- `EMSPHINX_GPU_GN_PRE` (default: `1`): set `0` to disable fused shared-memory `gn` spectrum path.
+- `EMSPHINX_CUFFT_FULL3D` (default: `1`): set `0` to disable full 3D inverse and use separable inverse.
+- `EMSPHINX_GPU_TPB` (default: `256`): CUDA thread-block size for spectrum kernels (`32` to `1024`, multiple of 32).
+- `EMSPHINX_PRECOMP_FM` (default: `1`): set `0` to disable fm precompute cache.
+- `EMSPHINX_BATCH_SCALE` (default: `1`): scales automatic `batchsize=0` estimate.
 - `EMSPHINX_MIXED_SHT` (default: `0`): set `1` to enable mixed-precision SHT path.
+- `EMSPHINX_GPU_DEBUG` (default: `0`): set `1` to print GPU path debug messages.
+
+Runtime/environment controls:
+
 - `EMSPHINX_OMP_AFFINITY_DEFAULTS` (default: `1`): set `0` to disable EMSphInx defaults for `OMP_PROC_BIND` and `OMP_PLACES`.
 - `XDG_DATA_HOME` (optional): overrides FFTW wisdom location (helpful if `~/.local/share/fftw*.wisdom` is corrupted).
 - `OMP_PROC_BIND` / `OMP_PLACES` (optional): OpenMP affinity controls. If unset, EMSphInx tools default to `OMP_PROC_BIND=spread` and `OMP_PLACES=threads` (unless `EMSPHINX_OMP_AFFINITY_DEFAULTS=0`).
-
-Example:
-
-`XDG_DATA_HOME=/tmp/emsphinx_xdg EMSPHINX_GPU_COMPUTE=1 /path/to/IndexEBSD your_input.nml`
 
 ## Documentation
 

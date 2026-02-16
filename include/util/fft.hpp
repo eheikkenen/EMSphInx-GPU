@@ -50,7 +50,10 @@
 #include <thrust/extrema.h>
 #include <thrust/functional.h>
 #include <thrust/gather.h>
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/iterator/transform_iterator.h>
 #include <thrust/transform.h>
+#include <cub/device/device_reduce.cuh>
 #endif
 
 //preprocessor macros to use fftw float, double, and/or long
@@ -237,6 +240,7 @@ namespace fft {
 #include <mutex>
 #include <set>
 #include <algorithm>
+#include <limits>
 #include <csignal>
 #include <cstdlib>
 
@@ -365,6 +369,109 @@ namespace fft {
 				return nullptr == env || std::string(env) != "0";
 			}
 
+			struct DeviceScaledValueTransform {
+				const double* data;
+				const double* scl;
+				__host__ __device__ double operator()(const int i) const {
+					return data[i] * scl[i];
+				}
+			};
+
+			//@brief : gather scaled/unscaled 3x3x3 neighborhood around an xc peak index
+			//@param xc   : device xc buffer [slP*slP*bwP]
+			//@param scale: optional device scale buffer (same indexing as xc), may be null
+			//@param out  : device output buffer (length 27), order k-major then n then m
+			//@param ind0 : peak index in xc linearized storage
+			//@param slP  : full cube side length
+			//@param bwP  : half-size (first dimension valid range)
+			__global__ inline void gatherNeighborhood3x3x3Kernel(
+				const double* __restrict__ xc,
+				const double* __restrict__ scale,
+				double* __restrict__ out,
+				const size_t ind0,
+				const int slP,
+				const int bwP
+			) {
+				const int t = int(blockIdx.x * blockDim.x + threadIdx.x);
+				if(t >= 27) return;
+
+				const size_t plane = size_t(slP) * size_t(slP);
+				int k = int(ind0 / plane);
+				const size_t rem = ind0 - size_t(k) * plane;
+				int n = int(rem / size_t(slP));
+				int m = int(rem % size_t(slP));
+
+				const int dk = t / 9 - 1;
+				const int dn = (t / 3) % 3 - 1;
+				const int dm = t % 3 - 1;
+
+				int ik = k + dk;
+				int in = n + dn;
+				int im = m + dm;
+				if(ik < 0) ik += slP; else if(ik >= slP) ik -= slP;
+				if(in < 0) in += slP; else if(in >= slP) in -= slP;
+				if(im < 0) im += slP; else if(im >= slP) im -= slP;
+
+				//apply glide-plane mapping for upper half of euler cube
+				if(ik >= bwP) {
+					im = im < bwP ? im + bwP - 1 : im - bwP;
+					in = in < bwP ? in + bwP - 1 : in - bwP;
+					ik = slP - ik;
+				}
+
+				const size_t idx = size_t(ik) * plane + size_t(in) * size_t(slP) + size_t(im);
+				double v = xc[idx];
+				if(nullptr != scale) v *= scale[idx];
+				out[t] = v;
+			}
+
+			//@brief : gather scaled/unscaled 3x3x3 neighborhood using argmax result stored in pair
+			//@param xc   : device xc buffer [slP*slP*bwP]
+			//@param scale: optional device scale buffer (same indexing as xc), may be null
+			//@param out  : device output buffer (length 27), order k-major then n then m
+			//@param pair : device argmax pair; pair->key is center index
+			//@param slP  : full cube side length
+			//@param bwP  : half-size (first dimension valid range)
+			__global__ inline void gatherNeighborhood3x3x3FromPairKernel(
+				const double* __restrict__ xc,
+				const double* __restrict__ scale,
+				double* __restrict__ out,
+				const cub::KeyValuePair<int, double>* __restrict__ pair,
+				const int slP,
+				const int bwP
+			) {
+				const int t = int(blockIdx.x * blockDim.x + threadIdx.x);
+				if(t >= 27) return;
+				const size_t ind0 = size_t(pair->key);
+				const size_t plane = size_t(slP) * size_t(slP);
+				int k = int(ind0 / plane);
+				const size_t rem = ind0 - size_t(k) * plane;
+				int n = int(rem / size_t(slP));
+				int m = int(rem % size_t(slP));
+
+				const int dk = t / 9 - 1;
+				const int dn = (t / 3) % 3 - 1;
+				const int dm = t % 3 - 1;
+
+				int ik = k + dk;
+				int in = n + dn;
+				int im = m + dm;
+				if(ik < 0) ik += slP; else if(ik >= slP) ik -= slP;
+				if(in < 0) in += slP; else if(in >= slP) in -= slP;
+				if(im < 0) im += slP; else if(im >= slP) im -= slP;
+
+				if(ik >= bwP) {
+					im = im < bwP ? im + bwP - 1 : im - bwP;
+					in = in < bwP ? in + bwP - 1 : in - bwP;
+					ik = slP - ik;
+				}
+
+				const size_t idx = size_t(ik) * plane + size_t(in) * size_t(slP) + size_t(im);
+				double v = xc[idx];
+				if(nullptr != scale) v *= scale[idx];
+				out[t] = v;
+			}
+
 			//@brief    : convert a cuFFT status code to readable text
 			//@param err: cuFFT status code
 			//@return   : status string
@@ -408,17 +515,24 @@ namespace fft {
 				cufftHandle pX = 0;
 				cufftHandle pY = 0;
 				cufftHandle pZ = 0;
+				cufftHandle pXYZ = 0;
 				cudaStream_t stream = nullptr;
 				double* dReal = nullptr;
 				cufftDoubleComplex* dSpec = nullptr;
 				size_t* dGatherIdx = nullptr;
 				double* dGatherVal = nullptr;
 				size_t gatherCap = 0;
+				void* dReduceTmp = nullptr;
+				size_t reduceTmpBytes = 0;
+				cub::KeyValuePair<int, double>* dReduceOut = nullptr;
+				bool enableFull3d = true;
 				bool ready = false;
 				std::mutex mtx;
 
 				CufftSepRealFFT3DDoubleState(const int n, const int h) : vN(n), vH(h) {
 					if(!cufftRequested()) return;
+					const char* full3dEnv = std::getenv("EMSPHINX_CUFFT_FULL3D");
+					enableFull3d = nullptr == full3dEnv || std::string(full3dEnv) != "0";
 
 					int devCount = 0;
 					const cudaError_t devErr = cudaGetDeviceCount(&devCount);
@@ -498,6 +612,17 @@ namespace fft {
 						cleanup();
 						return;
 					}
+					if(enableFull3d) {
+						res = cufftPlan3d(&pXYZ, vN, vN, vN, CUFFT_Z2D);
+						if(CUFFT_SUCCESS == res) {
+							if(CUFFT_SUCCESS != cufftSetStream(pXYZ, stream)) {
+								cufftDestroy(pXYZ);
+								pXYZ = 0;
+							}
+						} else {
+							pXYZ = 0;
+						}
+					}
 
 					ready = true;
 				}
@@ -538,32 +663,49 @@ namespace fft {
 					private:
 					bool runInverseLocked(double* signal, const size_t dx, const bool copyOut) {
 						const int delta = (int)dx;
-						for(int i = 0; i < vH; i += delta) {
-							cufftResult res = cufftExecZ2Z(pZ, dSpec + i, (cufftDoubleComplex*)dReal, CUFFT_INVERSE);
-							if(CUFFT_SUCCESS != res) {
-								warnCufftFallback(std::string("cufftExecZ2Z(Z) failed: ") + cufftStatusStr(res));
-								ready = false;
-								cleanup();
-								return false;
-							}
-							res = cufftExecZ2Z(pY, (cufftDoubleComplex*)dReal, dSpec + i, CUFFT_INVERSE);
-							if(CUFFT_SUCCESS != res) {
-								warnCufftFallback(std::string("cufftExecZ2Z(Y) failed: ") + cufftStatusStr(res));
-								ready = false;
-								cleanup();
-								return false;
+						bool transformed = false;
+						if(enableFull3d && 1 == delta && 0 != pXYZ) {
+							const cufftResult fullRes = cufftExecZ2D(pXYZ, dSpec, dReal);
+							if(CUFFT_SUCCESS == fullRes) {
+								transformed = true;
+							} else {
+								static std::once_flag full3dFailOnce;
+								std::call_once(full3dFailOnce, [fullRes]() {
+									std::cerr << "warning: cuFFT full 3D inverse disabled, using separable inverse (" << cufftStatusStr(fullRes) << ")\n";
+								});
+								cufftDestroy(pXYZ);
+								pXYZ = 0;
+								enableFull3d = false;
 							}
 						}
-						cufftResult res = cufftExecZ2D(pX, dSpec, dReal);
-						if(CUFFT_SUCCESS != res) {
-							warnCufftFallback(
-								std::string("cufftExecZ2D(X) failed: ") + cufftStatusStr(res) +
-								" (vN=" + std::to_string(vN) +
-								", vH=" + std::to_string(vH) + ")"
-							);
-							ready = false;
-							cleanup();
-							return false;
+						if(!transformed) {
+							for(int i = 0; i < vH; i += delta) {
+								cufftResult res = cufftExecZ2Z(pZ, dSpec + i, (cufftDoubleComplex*)dReal, CUFFT_INVERSE);
+								if(CUFFT_SUCCESS != res) {
+									warnCufftFallback(std::string("cufftExecZ2Z(Z) failed: ") + cufftStatusStr(res));
+									ready = false;
+									cleanup();
+									return false;
+								}
+								res = cufftExecZ2Z(pY, (cufftDoubleComplex*)dReal, dSpec + i, CUFFT_INVERSE);
+								if(CUFFT_SUCCESS != res) {
+									warnCufftFallback(std::string("cufftExecZ2Z(Y) failed: ") + cufftStatusStr(res));
+									ready = false;
+									cleanup();
+									return false;
+								}
+							}
+							cufftResult res = cufftExecZ2D(pX, dSpec, dReal);
+							if(CUFFT_SUCCESS != res) {
+								warnCufftFallback(
+									std::string("cufftExecZ2D(X) failed: ") + cufftStatusStr(res) +
+									" (vN=" + std::to_string(vN) +
+									", vH=" + std::to_string(vH) + ")"
+								);
+								ready = false;
+								cleanup();
+								return false;
+							}
 						}
 
 						if(copyOut) {
@@ -659,14 +801,60 @@ namespace fft {
 					return true;
 				}
 
-				//@brief   : scale xc in-place and find max element
-				//@param scale: device pointer to multiplicative scale values (length realCount)
-				//@param idx  : location to write linear index of max
-				//@param val  : location to write max value
-				//@return     : true if scaling and max search succeeded
-				bool scaleAndMax(const double* scale, size_t& idx, double& val) {
-					if(!ready || 0 == realCount || nullptr == scale) return false;
+				//@brief      : gather a scaled/unscaled 3x3x3 neighborhood around a peak index
+				//@param ind0 : peak index in current device xc buffer
+				//@param scale: optional multiplicative scale buffer (device, length realCount)
+				//@param out  : host output buffer of length 27
+				//@return     : true if gather succeeded
+				bool gatherNeighborhood(const size_t ind0, const double* scale, double* out) {
+					if(!ready || nullptr == out) return false;
+					if(ind0 >= realCount) {
+						warnCufftFallback("device neighborhood gather index out of range");
+						ready = false;
+						cleanup();
+						return false;
+					}
 					std::lock_guard<std::mutex> lock(mtx);
+
+					const size_t n = 27;
+					if(!ensureGatherCapacity(n)) return false;
+					gatherNeighborhood3x3x3Kernel<<<1, 32, 0, stream>>>(
+						dReal,
+						scale,
+						dGatherVal,
+						ind0,
+						vN,
+						vH
+					);
+					if(cudaSuccess != cudaGetLastError()) {
+						warnCufftFallback("neighborhood gather kernel launch failed");
+						ready = false;
+						cleanup();
+						return false;
+					}
+					if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal, n * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+						warnCufftFallback("cudaMemcpy(D2H) failed while gathering xc neighborhood");
+						ready = false;
+						cleanup();
+						return false;
+					}
+					if(cudaSuccess != cudaStreamSynchronize(stream)) {
+						warnCufftFallback("cudaStreamSynchronize failed while gathering xc neighborhood");
+						ready = false;
+						cleanup();
+						return false;
+					}
+					return true;
+				}
+
+					//@brief   : scale xc in-place and find max element
+					//@param scale: device pointer to multiplicative scale values (length realCount)
+					//@param idx  : location to write linear index of max
+					//@param val  : location to write max value
+					//@return     : true if scaling and max search succeeded
+					bool scaleAndMax(const double* scale, size_t& idx, double& val) {
+						if(!ready || 0 == realCount || nullptr == scale) return false;
+						std::lock_guard<std::mutex> lock(mtx);
 
 					thrust::device_ptr<double> dataBegin(dReal);
 					thrust::device_ptr<double> dataEnd  (dReal + realCount);
@@ -686,9 +874,134 @@ namespace fft {
 						ready = false;
 						cleanup();
 						return false;
+						}
+						return true;
 					}
-					return true;
-				}
+
+					//@brief   : find argmax of pointwise-scaled xc without modifying dReal
+					//@param scale: device pointer to multiplicative scale values (length realCount)
+					//@param idx  : location to write linear index of max
+					//@param val  : location to write max value
+					//@return     : true if scaled max search succeeded
+					bool maxScaledIndex(const double* scale, size_t& idx, double& val) {
+						if(!ready || 0 == realCount || nullptr == scale) return false;
+						if(realCount > size_t(std::numeric_limits<int>::max())) {
+							warnCufftFallback("scaled max reduction exceeded supported index range");
+							ready = false;
+							cleanup();
+							return false;
+						}
+						std::lock_guard<std::mutex> lock(mtx);
+						if(!ensureReduceCapacity(scale)) return false;
+
+						auto begin = thrust::make_counting_iterator<int>(0);
+						auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal, scale});
+						const cudaError_t redErr = cub::DeviceReduce::ArgMax(
+							dReduceTmp,
+							reduceTmpBytes,
+							scaledBegin,
+							dReduceOut,
+							int(realCount),
+							stream
+						);
+						if(cudaSuccess != redErr || cudaSuccess != cudaGetLastError()) {
+							warnCufftFallback("DeviceReduce::ArgMax failed while finding scaled xc peak");
+							ready = false;
+							cleanup();
+							return false;
+						}
+
+						cub::KeyValuePair<int, double> outPair;
+						if(cudaSuccess != cudaMemcpyAsync(&outPair, dReduceOut, sizeof(outPair), cudaMemcpyDeviceToHost, stream)) {
+							warnCufftFallback("cudaMemcpy(D2H) failed while reading scaled xc argmax");
+							ready = false;
+							cleanup();
+							return false;
+						}
+						if(cudaSuccess != cudaStreamSynchronize(stream)) {
+							warnCufftFallback("cudaStreamSynchronize failed while reading scaled xc peak");
+							ready = false;
+							cleanup();
+							return false;
+						}
+						idx = static_cast<size_t>(outPair.key);
+						val = outPair.value;
+						return true;
+					}
+
+					//@brief   : find argmax of pointwise-scaled xc and gather 3x3x3 neighborhood around it
+					//@param scale: device pointer to multiplicative scale values (length realCount)
+					//@param idx  : location to write linear index of max
+					//@param val  : location to write max value
+					//@param out  : host output buffer of length 27 (k-major then n then m)
+					//@return     : true if reduction+gather succeeded
+					bool maxScaledNeighborhood(const double* scale, size_t& idx, double& val, double* out) {
+						if(!ready || 0 == realCount || nullptr == scale || nullptr == out) return false;
+						if(realCount > size_t(std::numeric_limits<int>::max())) {
+							warnCufftFallback("scaled max reduction exceeded supported index range");
+							ready = false;
+							cleanup();
+							return false;
+						}
+						std::lock_guard<std::mutex> lock(mtx);
+						if(!ensureReduceCapacity(scale)) return false;
+						if(!ensureGatherCapacity(27)) return false;
+
+						auto begin = thrust::make_counting_iterator<int>(0);
+						auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal, scale});
+						const cudaError_t redErr = cub::DeviceReduce::ArgMax(
+							dReduceTmp,
+							reduceTmpBytes,
+							scaledBegin,
+							dReduceOut,
+							int(realCount),
+							stream
+						);
+						if(cudaSuccess != redErr || cudaSuccess != cudaGetLastError()) {
+							warnCufftFallback("DeviceReduce::ArgMax failed while finding scaled xc peak");
+							ready = false;
+							cleanup();
+							return false;
+						}
+
+						gatherNeighborhood3x3x3FromPairKernel<<<1, 32, 0, stream>>>(
+							dReal,
+							scale,
+							dGatherVal,
+							dReduceOut,
+							vN,
+							vH
+						);
+						if(cudaSuccess != cudaGetLastError()) {
+							warnCufftFallback("neighborhood gather kernel launch failed after scaled argmax");
+							ready = false;
+							cleanup();
+							return false;
+						}
+
+						cub::KeyValuePair<int, double> outPair;
+						if(cudaSuccess != cudaMemcpyAsync(&outPair, dReduceOut, sizeof(outPair), cudaMemcpyDeviceToHost, stream)) {
+							warnCufftFallback("cudaMemcpy(D2H) failed while reading scaled xc argmax");
+							ready = false;
+							cleanup();
+							return false;
+						}
+						if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal, 27 * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+							warnCufftFallback("cudaMemcpy(D2H) failed while gathering scaled xc neighborhood");
+							ready = false;
+							cleanup();
+							return false;
+						}
+						if(cudaSuccess != cudaStreamSynchronize(stream)) {
+							warnCufftFallback("cudaStreamSynchronize failed while reading scaled xc neighborhood");
+							ready = false;
+							cleanup();
+							return false;
+						}
+						idx = static_cast<size_t>(outPair.key);
+						val = outPair.value;
+						return true;
+					}
 
 				//@brief   : find max element in current device xc buffer
 				//@param idx: location to write linear index of max
@@ -740,23 +1053,67 @@ namespace fft {
 							return true;
 						}
 
+						bool ensureReduceCapacity(const double* scale) {
+							if(nullptr == dReduceOut) {
+								if(cudaSuccess != cudaMalloc((void**)&dReduceOut, sizeof(cub::KeyValuePair<int, double>))) {
+									warnCufftFallback("cudaMalloc failed for scaled argmax output buffer");
+									ready = false;
+									cleanup();
+									return false;
+								}
+							}
+							if(nullptr != dReduceTmp && reduceTmpBytes > 0) return true;
+
+							auto begin = thrust::make_counting_iterator<int>(0);
+							auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal, scale});
+							size_t tmpBytes = 0;
+							const cudaError_t redErr = cub::DeviceReduce::ArgMax(
+								nullptr,
+								tmpBytes,
+								scaledBegin,
+								dReduceOut,
+								int(realCount),
+								stream
+							);
+							if(cudaSuccess != redErr) {
+								warnCufftFallback("failed to size scaled argmax reduction workspace");
+								ready = false;
+								cleanup();
+								return false;
+							}
+							if(cudaSuccess != cudaMalloc((void**)&dReduceTmp, tmpBytes)) {
+								warnCufftFallback("cudaMalloc failed for scaled argmax reduction workspace");
+								ready = false;
+								cleanup();
+								return false;
+							}
+							reduceTmpBytes = tmpBytes;
+							return true;
+						}
+
 						void cleanup() {
 							if(nullptr != stream) cudaStreamSynchronize(stream);
 							if(0 != pX) cufftDestroy(pX);
 							if(0 != pY) cufftDestroy(pY);
 							if(0 != pZ) cufftDestroy(pZ);
-							pX = pY = pZ = 0;
+							if(0 != pXYZ) cufftDestroy(pXYZ);
+							pX = pY = pZ = pXYZ = 0;
 							if(nullptr != stream) cudaStreamDestroy(stream);
 							stream = nullptr;
 							if(nullptr != dReal) cudaFree(dReal);
 							if(nullptr != dSpec) cudaFree(dSpec);
 							if(nullptr != dGatherIdx) cudaFree(dGatherIdx);
 							if(nullptr != dGatherVal) cudaFree(dGatherVal);
+							if(nullptr != dReduceTmp) cudaFree(dReduceTmp);
+							if(nullptr != dReduceOut) cudaFree(dReduceOut);
 							dReal = nullptr;
 							dSpec = nullptr;
 							dGatherIdx = nullptr;
 							dGatherVal = nullptr;
+							dReduceTmp = nullptr;
+							dReduceOut = nullptr;
 							gatherCap = 0;
+							reduceTmpBytes = 0;
 						}
 			};
 #endif

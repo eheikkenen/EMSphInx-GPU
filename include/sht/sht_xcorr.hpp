@@ -81,8 +81,9 @@ namespace emsphinx {
 			//@brief     : compute a subpixel maxima in the cross correlation using interpolation
 			//@param ind0: pixel to search from (should be near a local maxima)
 			//@param eu  : location to write rotation of maximum cross correlation as ZYZ euler angle
+			//@param scale: optional pointwise scale values (same linear indexing as xc)
 			//@return    : estimated cross correlation of peak
-			Real interpPeak(size_t ind0, Real * const eu);
+			Real interpPeak(size_t ind0, Real * const eu, Real const * const scale = nullptr);
 			
 			//@brief     : compute a subpixel maxima in the cross correlation by either interpolation or refinement
 			//@param flm : spherical harmonic coefficients for the first function
@@ -188,6 +189,8 @@ namespace emsphinx {
 					mutable bool                              xcDevValid;//is current xc stored on device
 					mutable bool                              xcHostValid;//is current xc stored in host xc vector
 					bool                                      gpuComputeEnabled;//experimental full device assembly path
+					bool                                      gpuGnSharedEnabled;//true to use fused shared-memory gn path for fm-pre kernel
+					int                                       gpuThreadsPerBlock;//CUDA threads-per-block for spectrum kernels
 					mutable bool                              gpuComputeReady  ;//true when device assembly buffers are initialized
 					mutable std::complex<Real> const *       gpuFlmHost      ;//host pointer currently cached in dFlm
 					mutable std::complex<Real> const *       gpuFmPreHost    ;//host pointer currently cached in dFmPre
@@ -195,7 +198,6 @@ namespace emsphinx {
 					mutable cufftDoubleComplex*              dGln            ;//device copy of gln [bw*bw]
 					mutable double*                          dWigD           ;//device copy of wigD [bw*bw*bw]
 					mutable cufftDoubleComplex*              dFmPre          ;//device copy of precomputed fm [bw*bw*bw]
-					mutable cufftDoubleComplex*              dGn             ;//device workspace for per-pattern gn [bw*bw*bw]
 #endif
 				};
 
@@ -416,43 +418,51 @@ namespace emsphinx {
 				//@brief : build half-complex cross-correlation spectra directly on device
 				//@note  : computes only non-negative (k,n,m) octant and fills symmetry-related entries
 				__global__ inline void buildSpectrumNaiveKernel(
-					const cufftDoubleComplex* flm,
-					const cufftDoubleComplex* gln,
-					const double* wigD,
-					cufftDoubleComplex* fxc,
+					const cufftDoubleComplex* __restrict__ flm,
+					const cufftDoubleComplex* __restrict__ gln,
+					const double* __restrict__ wigD,
+					cufftDoubleComplex* __restrict__ fxc,
 					const int bw,
 					const int slP,
 					const int bwP,
-					const int flmFold,
+					const int mStep,
 					const bool fMir
 				) {
 					const size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-					const size_t total = size_t(bw) * size_t(bw) * size_t(bw);
+					const int mCount = (bw + mStep - 1) / mStep;
+					const size_t total = size_t(bw) * size_t(bw) * size_t(mCount);
 					if(idx >= total) return;
 
-					const int m = int(idx % size_t(bw));
-					const int n = int((idx / size_t(bw)) % size_t(bw));
-					const int k = int(idx / (size_t(bw) * size_t(bw)));
-
-					//systemic zero from rotational symmetry
-					const bool foldZero = flmFold > 1 && (m % flmFold) != 0;
+					const int nmCount = bw * mCount;
+					const int idxI = int(idx);
+					const int m = (idxI % mCount) * mStep;
+					const int n = (idxI / mCount) % bw;
+					const int k = idxI / nmCount;
+					if(m >= bw) return;
 
 					const int start0 = max(m, max(k, n));
+					const int wigKmBase = (k * bw + m) * bw;
+					const int wigKnBase = (k * bw + n) * bw;
+					const int flmBase = m * bw;
+					const int glnBase = n * bw;
 					double vRe = 0;
 					double vIm = 0;
 					double vncRe = 0;
 					double vncIm = 0;
-					if(!foldZero) {
+					{
 						if(fMir) {
 							int start = start0;
 							if(((start + m) & 1) != 0) ++start;
 							const bool toggle = ((start + m) & 1) == 0;
-							for(int j = start; j < bw; j += 2) {
-								const double dlkm = wigD[(k * bw + m) * bw + j];
-								const double dlnk = wigD[(k * bw + n) * bw + j];
-
-								const cufftDoubleComplex f = flm[m * bw + j];
-								const cufftDoubleComplex g = gln[n * bw + j];
+							const double* pWigKm = wigD + wigKmBase + start;
+							const double* pWigKn = wigD + wigKnBase + start;
+							const cufftDoubleComplex* pFlm = flm + flmBase + start;
+							const cufftDoubleComplex* pGln = gln + glnBase + start;
+							for(int j = start; j < bw; j += 2, pWigKm += 2, pWigKn += 2, pFlm += 2, pGln += 2) {
+								const double dlkm = *pWigKm;
+								const double dlnk = *pWigKn;
+								const cufftDoubleComplex f = *pFlm;
+								const cufftDoubleComplex g = *pGln;
 								const double gnRe =  g.x * dlnk;
 								const double gnIm = -g.y * dlnk;
 								const double fmRe =  f.x * dlkm;
@@ -473,12 +483,15 @@ namespace emsphinx {
 							}
 						} else {
 							bool toggle = ((start0 + m) & 1) == 0;
-							for(int j = start0; j < bw; ++j) {
-								const double dlkm = wigD[(k * bw + m) * bw + j];
-								const double dlnk = wigD[(k * bw + n) * bw + j];
-
-								const cufftDoubleComplex f = flm[m * bw + j];
-								const cufftDoubleComplex g = gln[n * bw + j];
+							const double* pWigKm = wigD + wigKmBase + start0;
+							const double* pWigKn = wigD + wigKnBase + start0;
+							const cufftDoubleComplex* pFlm = flm + flmBase + start0;
+							const cufftDoubleComplex* pGln = gln + glnBase + start0;
+							for(int j = start0; j < bw; ++j, ++pWigKm, ++pWigKn, ++pFlm, ++pGln) {
+								const double dlkm = *pWigKm;
+								const double dlnk = *pWigKn;
+								const cufftDoubleComplex f = *pFlm;
+								const cufftDoubleComplex g = *pGln;
 								const double gnRe =  g.x * dlnk;
 								const double gnIm = -g.y * dlnk;
 								const double fmRe =  f.x * dlkm;
@@ -540,40 +553,47 @@ namespace emsphinx {
 
 				//@brief : device spectrum build that reuses precomputed fm = flm*d(j,k,m)
 				__global__ inline void buildSpectrumFmPreKernel(
-					const cufftDoubleComplex* fmPre,
-					const cufftDoubleComplex* gln,
-					const double* wigD,
-					cufftDoubleComplex* fxc,
+					const cufftDoubleComplex* __restrict__ fmPre,
+					const cufftDoubleComplex* __restrict__ gln,
+					const double* __restrict__ wigD,
+					cufftDoubleComplex* __restrict__ fxc,
 					const int bw,
 					const int slP,
 					const int bwP,
-					const int flmFold,
+					const int mStep,
 					const bool fMir
 				) {
 					const size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-					const size_t total = size_t(bw) * size_t(bw) * size_t(bw);
+					const int mCount = (bw + mStep - 1) / mStep;
+					const size_t total = size_t(bw) * size_t(bw) * size_t(mCount);
 					if(idx >= total) return;
 
-					const int m = int(idx % size_t(bw));
-					const int n = int((idx / size_t(bw)) % size_t(bw));
-					const int k = int(idx / (size_t(bw) * size_t(bw)));
-
-					const bool foldZero = flmFold > 1 && (m % flmFold) != 0;
+					const int nmCount = bw * mCount;
+					const int idxI = int(idx);
+					const int m = (idxI % mCount) * mStep;
+					const int n = (idxI / mCount) % bw;
+					const int k = idxI / nmCount;
+					if(m >= bw) return;
 					const int start0 = max(m, max(k, n));
-					const size_t fmBase = (size_t(k) * size_t(bw) + size_t(m)) * size_t(bw);
+					const int fmBase = (k * bw + m) * bw;
+					const int wigKnBase = (k * bw + n) * bw;
+					const int glnBase = n * bw;
 					double vRe = 0;
 					double vIm = 0;
 					double vncRe = 0;
 					double vncIm = 0;
-					if(!foldZero) {
+					{
 						if(fMir) {
 							int start = start0;
 							if(((start + m) & 1) != 0) ++start;
 							const bool toggle = ((start + m) & 1) == 0;
-							for(int j = start; j < bw; j += 2) {
-								const double dlnk = wigD[(k * bw + n) * bw + j];
-								const cufftDoubleComplex f = fmPre[fmBase + size_t(j)];
-								const cufftDoubleComplex g = gln[n * bw + j];
+							const double* pWigKn = wigD + wigKnBase + start;
+							const cufftDoubleComplex* pFm = fmPre + fmBase + start;
+							const cufftDoubleComplex* pGln = gln + glnBase + start;
+							for(int j = start; j < bw; j += 2, pWigKn += 2, pFm += 2, pGln += 2) {
+								const double dlnk = *pWigKn;
+								const cufftDoubleComplex f = *pFm;
+								const cufftDoubleComplex g = *pGln;
 								const double gnRe =  g.x * dlnk;
 								const double gnIm = -g.y * dlnk;
 								const double fmRe =  f.x;
@@ -594,10 +614,13 @@ namespace emsphinx {
 							}
 						} else {
 							bool toggle = ((start0 + m) & 1) == 0;
-							for(int j = start0; j < bw; ++j) {
-								const double dlnk = wigD[(k * bw + n) * bw + j];
-								const cufftDoubleComplex f = fmPre[fmBase + size_t(j)];
-								const cufftDoubleComplex g = gln[n * bw + j];
+							const double* pWigKn = wigD + wigKnBase + start0;
+							const cufftDoubleComplex* pFm = fmPre + fmBase + start0;
+							const cufftDoubleComplex* pGln = gln + glnBase + start0;
+							for(int j = start0; j < bw; ++j, ++pWigKn, ++pFm, ++pGln) {
+								const double dlnk = *pWigKn;
+								const cufftDoubleComplex f = *pFm;
+								const cufftDoubleComplex g = *pGln;
 								const double gnRe =  g.x * dlnk;
 								const double gnIm = -g.y * dlnk;
 								const double fmRe =  f.x;
@@ -657,138 +680,134 @@ namespace emsphinx {
 					}
 				}
 
-				//@brief : build gn(k,n,j)=conj(gln(n,j))*d(j,n,k) on device once per pattern
-				__global__ inline void buildGnKernel(
-					const cufftDoubleComplex* gln,
-					const double* wigD,
-					cufftDoubleComplex* gn,
-					const int bw
-				) {
-					const size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-					const size_t total = size_t(bw) * size_t(bw) * size_t(bw);
-					if(idx >= total) return;
+					//@brief : fused device spectrum build for fmPre using gn in shared memory
+					//@note  : each block handles one (k,n) pair, precomputes gn(j)=conj(gln)*d in shared memory, then sweeps m
+					__global__ inline void buildSpectrumFmPreGnSharedKernel(
+						const cufftDoubleComplex* __restrict__ fmPre,
+						const cufftDoubleComplex* __restrict__ gln,
+						const double* __restrict__ wigD,
+						cufftDoubleComplex* __restrict__ fxc,
+						const int bw,
+						const int slP,
+						const int bwP,
+						const int mStep,
+						const bool fMir
+					) {
+						extern __shared__ cufftDoubleComplex gnShared[];
+						const int n = int(blockIdx.x);
+						const int k = int(blockIdx.y);
+						if(n >= bw || k >= bw) return;
 
-					const int j = int(idx % size_t(bw));
-					const int n = int((idx / size_t(bw)) % size_t(bw));
-					const int k = int(idx / (size_t(bw) * size_t(bw)));
-					if(j < max(k, n)) {
-						gn[idx].x = 0;
-						gn[idx].y = 0;
-						return;
-					}
-
-					const cufftDoubleComplex g = gln[n * bw + j];
-					const double dlnk = wigD[(k * bw + n) * bw + j];
-					gn[idx].x =  g.x * dlnk;
-					gn[idx].y = -g.y * dlnk;
-				}
-
-				//@brief : device spectrum build reusing fmPre(k,m,j) and gn(k,n,j)
-				__global__ inline void buildSpectrumFmPreGnKernel(
-					const cufftDoubleComplex* fmPre,
-					const cufftDoubleComplex* gn,
-					cufftDoubleComplex* fxc,
-					const int bw,
-					const int slP,
-					const int bwP,
-					const int flmFold,
-					const bool fMir
-				) {
-					const size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-					const size_t total = size_t(bw) * size_t(bw) * size_t(bw);
-					if(idx >= total) return;
-
-					const int m = int(idx % size_t(bw));
-					const int n = int((idx / size_t(bw)) % size_t(bw));
-					const int k = int(idx / (size_t(bw) * size_t(bw)));
-
-					const bool foldZero = flmFold > 1 && (m % flmFold) != 0;
-					const int start0 = max(m, max(k, n));
-					const size_t fmBase = (size_t(k) * size_t(bw) + size_t(m)) * size_t(bw);
-					const size_t gnBase = (size_t(k) * size_t(bw) + size_t(n)) * size_t(bw);
-					double vRe = 0;
-					double vIm = 0;
-					double vncRe = 0;
-					double vncIm = 0;
-					if(!foldZero) {
-						if(fMir) {
-							int start = start0;
-							if(((start + m) & 1) != 0) ++start;
-							const bool toggle = ((start + m) & 1) == 0;
-							for(int j = start; j < bw; j += 2) {
-								const cufftDoubleComplex f = fmPre[fmBase + size_t(j)];
-								const cufftDoubleComplex g = gn[gnBase + size_t(j)];
-								const double rr = f.x * g.x;
-								const double ii = f.y * g.y;
-								const double ri = f.x * g.y;
-								const double ir = f.y * g.x;
-								vRe   += rr - ii;
-								vIm   += ir + ri;
-								vncRe += rr + ii;
-								vncIm += ir - ri;
+						const int maxKN = max(k, n);
+						const int wigKnBase = (k * bw + n) * bw;
+						const int glnBase = n * bw;
+						for(int j = int(threadIdx.x); j < bw; j += int(blockDim.x)) {
+							if(j < maxKN) {
+								gnShared[j].x = 0;
+								gnShared[j].y = 0;
+								continue;
 							}
-							if(!toggle) {
-								vncRe = -vncRe;
-								vncIm = -vncIm;
-							}
-						} else {
-							bool toggle = ((start0 + m) & 1) == 0;
-							for(int j = start0; j < bw; ++j) {
-								const cufftDoubleComplex f = fmPre[fmBase + size_t(j)];
-								const cufftDoubleComplex g = gn[gnBase + size_t(j)];
-								const double rr = f.x * g.x;
-								const double ii = f.y * g.y;
-								const double ri = f.x * g.y;
-								const double ir = f.y * g.x;
-								vRe += rr - ii;
-								vIm += ir + ri;
-								if(toggle) {
-									vncRe += rr + ii;
-									vncIm += ir - ri;
+							const cufftDoubleComplex g = gln[glnBase + j];
+							const double dlnk = wigD[wigKnBase + j];
+							gnShared[j].x =  g.x * dlnk;
+							gnShared[j].y = -g.y * dlnk;
+						}
+						__syncthreads();
+
+						const int mCount = (bw + mStep - 1) / mStep;
+						const size_t plane = size_t(slP) * size_t(bwP);
+						const size_t pK = size_t(k) * plane;
+						const size_t nK = size_t(slP - k) * plane;
+						const size_t rowP = size_t(n) * size_t(bwP);
+						const size_t rowN = size_t(slP - n) * size_t(bwP);
+						const bool posK  = k > 0;
+						const bool posN  = n > 0;
+						const bool posKN = posK && posN;
+
+						for(int mi = int(threadIdx.x); mi < mCount; mi += int(blockDim.x)) {
+							const int m = mi * mStep;
+							if(m >= bw) continue;
+							const int start0 = max(m, maxKN);
+							const int fmBase = (k * bw + m) * bw;
+							double vRe = 0;
+							double vIm = 0;
+							double vncRe = 0;
+							double vncIm = 0;
+							{
+								if(fMir) {
+									int start = start0;
+									if(((start + m) & 1) != 0) ++start;
+									const bool toggle = ((start + m) & 1) == 0;
+									const cufftDoubleComplex* pFm = fmPre + fmBase + start;
+									const cufftDoubleComplex* pGn = gnShared + start;
+									for(int j = start; j < bw; j += 2, pFm += 2, pGn += 2) {
+										const cufftDoubleComplex f = *pFm;
+										const cufftDoubleComplex g = *pGn;
+										const double rr = f.x * g.x;
+										const double ii = f.y * g.y;
+										const double ri = f.x * g.y;
+										const double ir = f.y * g.x;
+										vRe   += rr - ii;
+										vIm   += ir + ri;
+										vncRe += rr + ii;
+										vncIm += ir - ri;
+									}
+									if(!toggle) {
+										vncRe = -vncRe;
+										vncIm = -vncIm;
+									}
 								} else {
-									vncRe -= rr + ii;
-									vncIm -= ir - ri;
+									bool toggle = ((start0 + m) & 1) == 0;
+									const cufftDoubleComplex* pFm = fmPre + fmBase + start0;
+									const cufftDoubleComplex* pGn = gnShared + start0;
+									for(int j = start0; j < bw; ++j, ++pFm, ++pGn) {
+										const cufftDoubleComplex f = *pFm;
+										const cufftDoubleComplex g = *pGn;
+										const double rr = f.x * g.x;
+										const double ii = f.y * g.y;
+										const double ri = f.x * g.y;
+										const double ir = f.y * g.x;
+										vRe += rr - ii;
+										vIm += ir + ri;
+										if(toggle) {
+											vncRe += rr + ii;
+											vncIm += ir - ri;
+										} else {
+											vncRe -= rr + ii;
+											vncIm -= ir - ri;
+										}
+										toggle = !toggle;
+									}
 								}
-								toggle = !toggle;
+								if((k & 1) != 0) {
+									vncRe = -vncRe;
+									vncIm = -vncIm;
+								}
+							}
+
+							const bool match = ((m + n) & 1) == 0;
+							const size_t mOff = size_t(m);
+							fxc[pK + rowP + mOff].x = vRe;
+							fxc[pK + rowP + mOff].y = vIm;
+							if(posKN) {
+								fxc[nK + rowN + mOff].x = vncRe;
+								fxc[nK + rowN + mOff].y = vncIm;
+								const double s = match ? 1.0 : -1.0;
+								fxc[nK + rowP + mOff].x = s * vRe;
+								fxc[nK + rowP + mOff].y = s * vIm;
+								fxc[pK + rowN + mOff].x = s * vncRe;
+								fxc[pK + rowN + mOff].y = s * vncIm;
+							} else if(posK) {
+								const double s = match ? 1.0 : -1.0;
+								fxc[nK + rowP + mOff].x = s * vRe;
+								fxc[nK + rowP + mOff].y = s * vIm;
+							} else if(posN) {
+								const double s = match ? 1.0 : -1.0;
+								fxc[pK + rowN + mOff].x = s * vncRe;
+								fxc[pK + rowN + mOff].y = s * vncIm;
 							}
 						}
-						if((k & 1) != 0) {
-							vncRe = -vncRe;
-							vncIm = -vncIm;
-						}
 					}
-
-					const bool match = ((m + n) & 1) == 0;
-					const bool posK  = k > 0;
-					const bool posN  = n > 0;
-					const bool posKN = posK && posN;
-					const size_t plane = size_t(slP) * size_t(bwP);
-					const size_t pK = size_t(k) * plane;
-					const size_t nK = size_t(slP - k) * plane;
-					const size_t rowP = size_t(n) * size_t(bwP);
-					const size_t rowN = size_t(slP - n) * size_t(bwP);
-					const size_t mOff = size_t(m);
-
-					fxc[pK + rowP + mOff].x = vRe;
-					fxc[pK + rowP + mOff].y = vIm;
-					if(posKN) {
-						fxc[nK + rowN + mOff].x = vncRe;
-						fxc[nK + rowN + mOff].y = vncIm;
-						const double s = match ? 1.0 : -1.0;
-						fxc[nK + rowP + mOff].x = s * vRe;
-						fxc[nK + rowP + mOff].y = s * vIm;
-						fxc[pK + rowN + mOff].x = s * vncRe;
-						fxc[pK + rowN + mOff].y = s * vncIm;
-					} else if(posK) {
-						const double s = match ? 1.0 : -1.0;
-						fxc[nK + rowP + mOff].x = s * vRe;
-						fxc[nK + rowP + mOff].y = s * vIm;
-					} else if(posN) {
-						const double s = match ? 1.0 : -1.0;
-						fxc[pK + rowN + mOff].x = s * vncRe;
-						fxc[pK + rowN + mOff].y = s * vncIm;
-					}
-				}
 #endif
 			}
 
@@ -829,14 +848,15 @@ namespace emsphinx {
 			, xcDevValid(false)
 			, xcHostValid(true )
 			, gpuComputeEnabled(false)
+			, gpuGnSharedEnabled(true)
+			, gpuThreadsPerBlock(256)
 			, gpuComputeReady(false)
 			, gpuFlmHost(nullptr)
 			, gpuFmPreHost(nullptr)
-			, dFlm(nullptr)
-			, dGln(nullptr)
-			, dWigD(nullptr)
-			, dFmPre(nullptr)
-			, dGn(nullptr)
+				, dFlm(nullptr)
+				, dGln(nullptr)
+				, dWigD(nullptr)
+				, dFmPre(nullptr)
 #endif
 			{
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
@@ -844,6 +864,15 @@ namespace emsphinx {
 				const char* env = std::getenv("EMSPHINX_GPU_COMPUTE");
 				gpuComputeEnabled = nullptr != env && std::string(env) == "1";
 				if(gpuComputeEnabled) detail::logGpuDebug("Correlator constructed with GPU cross-correlation assembly enabled");
+
+				// Keep legacy env name for compatibility with existing run scripts.
+				const char* gnEnv = std::getenv("EMSPHINX_GPU_GN_PRE");
+				gpuGnSharedEnabled = nullptr == gnEnv || std::string(gnEnv) != "0";
+
+				if(const char* tpbEnv = std::getenv("EMSPHINX_GPU_TPB")) {
+					const int v = std::atoi(tpbEnv);
+					if(v >= 32 && v <= 1024 && (v % 32) == 0) gpuThreadsPerBlock = v;
+				}
 			}
 #endif
 			{
@@ -874,16 +903,17 @@ namespace emsphinx {
 			, xcDevValid(false)
 			, xcHostValid(true )
 			, gpuComputeEnabled(rhs.gpuComputeEnabled)
+			, gpuGnSharedEnabled(rhs.gpuGnSharedEnabled)
+			, gpuThreadsPerBlock(rhs.gpuThreadsPerBlock)
 			, gpuComputeReady(false)
 			, gpuFlmHost(nullptr)
 			, gpuFmPreHost(nullptr)
-			, dFlm(nullptr)
-			, dGln(nullptr)
-			, dWigD(nullptr)
-			, dFmPre(nullptr)
-			, dGn(nullptr)
+				, dFlm(nullptr)
+				, dGln(nullptr)
+				, dWigD(nullptr)
+				, dFmPre(nullptr)
 #endif
-				{}
+					{}
 
 		template <typename Real>
 		void Correlator<Real>::ensurePrecomputedFm(std::complex<Real> const * const flm, const size_t mBw) {
@@ -908,19 +938,17 @@ namespace emsphinx {
 		template <typename Real>
 		Correlator<Real>::~Correlator() {
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-			if constexpr(std::is_same<Real, double>::value) {
-				if(nullptr != dFlm) cudaFree(dFlm);
-				if(nullptr != dGln) cudaFree(dGln);
-				if(nullptr != dWigD) cudaFree(dWigD);
-				if(nullptr != dFmPre) cudaFree(dFmPre);
-				if(nullptr != dGn) cudaFree(dGn);
-				dFlm = dGln = nullptr;
-				dWigD = nullptr;
-				dFmPre = nullptr;
-				dGn = nullptr;
-				gpuComputeReady = false;
-				gpuFlmHost = nullptr;
-				gpuFmPreHost = nullptr;
+				if constexpr(std::is_same<Real, double>::value) {
+					if(nullptr != dFlm) cudaFree(dFlm);
+					if(nullptr != dGln) cudaFree(dGln);
+					if(nullptr != dWigD) cudaFree(dWigD);
+					if(nullptr != dFmPre) cudaFree(dFmPre);
+					dFlm = dGln = nullptr;
+					dWigD = nullptr;
+					dFmPre = nullptr;
+					gpuComputeReady = false;
+					gpuFlmHost = nullptr;
+					gpuFmPreHost = nullptr;
 			}
 #endif
 		}
@@ -973,7 +1001,7 @@ namespace emsphinx {
 		//@param eu  : location to write rotation of maximum cross correlation as ZYZ euler angle
 		//@return    : estimated cross correlation of peak
 		template <typename Real>
-		Real Correlator<Real>::interpPeak(size_t ind0, Real * const eu) {
+		Real Correlator<Real>::interpPeak(size_t ind0, Real * const eu, Real const * const scale) {
 			//convert from vectored index to k,n,m indices
 			size_t knm[3];
 			detail::extractInds(ind0, slP, knm);
@@ -981,6 +1009,34 @@ namespace emsphinx {
 			//compute indicies of neighborhood around peak with periodic boundary conditions
 			const size_t N = 1;//half kernel size
 			const size_t W = N * 2 + 1;//full kernel size
+			size_t inds[3][W];
+			for(size_t i = 0; i < 3; i++) {
+				inds[i][N] = knm[i];
+				for(size_t j = 0; j < N; j++) {
+					inds[i][N-1-j] = inds[i][N-j] == 0 ? slP - 1 : inds[i][N-j] - 1;
+					inds[i][N+1+j] = inds[i][N+j] + 1;
+					if(inds[i][N+1+j] == slP) inds[i][N+1+j] = 0;
+				}
+			}
+
+			for(size_t i = 0; i < W; i++) {
+				if(inds[0][i] >= bwP) {
+					inds[2][i] = inds[2][i] < bwP ? inds[2][i] + bwP - 1 : inds[2][i] - bwP;
+					inds[1][i] = inds[1][i] < bwP ? inds[1][i] + bwP - 1 : inds[1][i] - bwP;
+					inds[0][i] = slP - inds[0][i];
+				}
+			}
+
+			size_t lin[W * W * W];
+			size_t c = 0;
+			for(size_t k = 0; k < W; k++) {
+				for(size_t n = 0; n < W; n++) {
+					for(size_t m = 0; m < W; m++) {
+						lin[c++] = inds[0][k] * slP * slP + inds[1][n] * slP + inds[2][m];
+					}
+				}
+			}
+
 			Real xCorr[W][W][W];
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			bool fromDevice = false;
@@ -988,41 +1044,16 @@ namespace emsphinx {
 				if(xcDevValid) {
 					auto st = std::static_pointer_cast<fft::detail::CufftSepRealFFT3DDoubleState>(plan.gpuState);
 					if(st) {
-						size_t inds[3][W];
-						for(size_t i = 0; i < 3; i++) {
-							inds[i][N] = knm[i];
-							for(size_t j = 0; j < N; j++) {
-								inds[i][N-1-j] = inds[i][N-j] == 0 ? slP - 1 : inds[i][N-j] - 1;
-								inds[i][N+1+j] = inds[i][N+j] + 1;
-								if(inds[i][N+1+j] == slP) inds[i][N+1+j] = 0;
-							}
-						}
-
-						for(size_t i = 0; i < W; i++) {
-							if(inds[0][i] >= bwP) {
-								inds[2][i] = inds[2][i] < bwP ? inds[2][i] + bwP - 1 : inds[2][i] - bwP;
-								inds[1][i] = inds[1][i] < bwP ? inds[1][i] + bwP - 1 : inds[1][i] - bwP;
-								inds[0][i] = slP - inds[0][i];
-							}
-						}
-
-						size_t lin[W * W * W];
-						size_t c = 0;
-						for(size_t k = 0; k < W; k++) {
-							for(size_t n = 0; n < W; n++) {
-								for(size_t m = 0; m < W; m++) {
-									lin[c++] = inds[0][k] * slP * slP + inds[1][n] * slP + inds[2][m];
-								}
-							}
-						}
-
 						double vals[W * W * W];
-						if(st->gather(lin, W * W * W, vals)) {
+						if(st->gatherNeighborhood(ind0, nullptr, vals)) {
 							c = 0;
 							for(size_t k = 0; k < W; k++) {
 								for(size_t n = 0; n < W; n++) {
 									for(size_t m = 0; m < W; m++) {
-										xCorr[k][n][m] = vals[c++];
+										const size_t idx = lin[c];
+										Real v = static_cast<Real>(vals[c++]);
+										if(nullptr != scale) v *= scale[idx];
+										xCorr[k][n][m] = v;
 									}
 								}
 							}
@@ -1033,10 +1064,31 @@ namespace emsphinx {
 			}
 			if(!fromDevice) {
 				syncXcHost();
-				extractNeighborhood<N>(ind0, xCorr);
+				c = 0;
+				for(size_t k = 0; k < W; k++) {
+					for(size_t n = 0; n < W; n++) {
+						for(size_t m = 0; m < W; m++) {
+							const size_t idx = lin[c++];
+							Real v = xc[idx];
+							if(nullptr != scale) v *= scale[idx];
+							xCorr[k][n][m] = v;
+						}
+					}
+				}
 			}
 #else
-			extractNeighborhood<N>(ind0, xCorr);
+			syncXcHost();
+			c = 0;
+			for(size_t k = 0; k < W; k++) {
+				for(size_t n = 0; n < W; n++) {
+					for(size_t m = 0; m < W; m++) {
+						const size_t idx = lin[c++];
+						Real v = xc[idx];
+						if(nullptr != scale) v *= scale[idx];
+						xCorr[k][n][m] = v;
+					}
+				}
+			}
 #endif
 
 			//sub pixel interpolate peak using tri quadratic
@@ -1348,35 +1400,34 @@ namespace emsphinx {
 							const size_t coeffCount = mBw * mBw;
 							const size_t wigCount = mBw * mBw * mBw;
 							const bool useGpuFmPre = useFmPre && fmPre.size() == wigCount;
-							const char* gnPreEnv = std::getenv("EMSPHINX_GPU_GN_PRE");
-							const bool useGpuGnPre = useGpuFmPre && nullptr != gnPreEnv && std::string(gnPreEnv) == "1";
+							const bool useGpuGnShared = useGpuFmPre && gpuGnSharedEnabled;
 							bool gpuOk = true;
 
-							if(!gpuComputeReady) {
-								if(cudaSuccess != cudaMalloc((void**)&dFlm, coeffCount * sizeof(cufftDoubleComplex)) ||
-								   cudaSuccess != cudaMalloc((void**)&dGln, coeffCount * sizeof(cufftDoubleComplex)) ||
-								   cudaSuccess != cudaMalloc((void**)&dWigD, wigCount * sizeof(double)) ||
-								   cudaSuccess != cudaMalloc((void**)&dFmPre, wigCount * sizeof(cufftDoubleComplex)) ||
-								   cudaSuccess != cudaMalloc((void**)&dGn, wigCount * sizeof(cufftDoubleComplex))) {
-									gpuOk = false;
-								} else if(cudaSuccess != cudaMemcpy(dWigD, xcLut->wigD.data(), wigCount * sizeof(double), cudaMemcpyHostToDevice)) {
-									gpuOk = false;
-								} else {
-									gpuComputeReady = true;
-							}
+									if(!gpuComputeReady) {
+										const size_t specCount = slP * slP * bwP;
+										if(cudaSuccess != cudaMalloc((void**)&dFlm, coeffCount * sizeof(cufftDoubleComplex)) ||
+										   cudaSuccess != cudaMalloc((void**)&dGln, coeffCount * sizeof(cufftDoubleComplex)) ||
+										   cudaSuccess != cudaMalloc((void**)&dWigD, wigCount * sizeof(double)) ||
+										   cudaSuccess != cudaMalloc((void**)&dFmPre, wigCount * sizeof(cufftDoubleComplex))) {
+											gpuOk = false;
+										} else if(cudaSuccess != cudaMemcpy(dWigD, xcLut->wigD.data(), wigCount * sizeof(double), cudaMemcpyHostToDevice)) {
+											gpuOk = false;
+									} else if(cudaSuccess != cudaMemsetAsync(st->dSpec, 0, specCount * sizeof(cufftDoubleComplex), st->stream)) {
+										gpuOk = false;
+									} else {
+										gpuComputeReady = true;
+								}
 							if(!gpuOk) {
 									if(nullptr != dFlm) cudaFree(dFlm);
 									if(nullptr != dGln) cudaFree(dGln);
 									if(nullptr != dWigD) cudaFree(dWigD);
-									if(nullptr != dFmPre) cudaFree(dFmPre);
-									if(nullptr != dGn) cudaFree(dGn);
-									dFlm = dGln = nullptr;
-									dWigD = nullptr;
-									dFmPre = nullptr;
-									dGn = nullptr;
-									gpuComputeReady = false;
-									gpuComputeEnabled = false;
-									gpuFlmHost = nullptr;
+										if(nullptr != dFmPre) cudaFree(dFmPre);
+										dFlm = dGln = nullptr;
+										dWigD = nullptr;
+										dFmPre = nullptr;
+										gpuComputeReady = false;
+										gpuComputeEnabled = false;
+										gpuFlmHost = nullptr;
 									gpuFmPreHost = nullptr;
 								std::call_once(gpuPathInitFailOnce, []() {
 									detail::logGpuDebug("GPU cross-correlation assembly disabled after device buffer init failure");
@@ -1413,83 +1464,74 @@ namespace emsphinx {
 							}
 						}
 
-							if(gpuComputeReady && gpuOk) {
-								const bool needZeroPad = (bwP > mBw) || (slP > 2 * mBw - 1);
-								if(needZeroPad) {
-									const size_t specCount = slP * slP * bwP;
-									if(cudaSuccess != cudaMemsetAsync(st->dSpec, 0, specCount * sizeof(cufftDoubleComplex), st->stream)) {
-										gpuOk = false;
-									}
-								}
-								int tpb = 128;
-								if(const char* tpbEnv = std::getenv("EMSPHINX_GPU_TPB")) {
-									const int v = std::atoi(tpbEnv);
-									if(v >= 32 && v <= 1024) tpb = v;
-								}
-								const size_t reducedCount = mBw * mBw * mBw;
-								const int blocks = int((reducedCount + size_t(tpb) - 1) / size_t(tpb));
-								cudaError_t kerErr = cudaSuccess;
-								if(gpuOk) {
-									if(useGpuFmPre) {
-										if(useGpuGnPre) {
-											detail::buildGnKernel<<<blocks, tpb, 0, st->stream>>>(
-												dGln,
-												dWigD,
-												dGn,
-												int(mBw)
-											);
-											kerErr = cudaGetLastError();
-											if(cudaSuccess == kerErr) {
-												detail::buildSpectrumFmPreGnKernel<<<blocks, tpb, 0, st->stream>>>(
-													dFmPre,
-													dGn,
+									if(gpuComputeReady && gpuOk) {
+										const int mStep = int(flmFold > 1 ? flmFold : 1);
+										const size_t mCount = (mBw + size_t(mStep) - 1) / size_t(mStep);
+										const bool needZeroPad = (bwP > mBw) || (slP > 2 * mBw - 1) || (mStep > 1);
+									if(needZeroPad) {
+										const size_t specCount = slP * slP * bwP;
+										if(cudaSuccess != cudaMemsetAsync(st->dSpec, 0, specCount * sizeof(cufftDoubleComplex), st->stream)) {
+											gpuOk = false;
+										}
+										}
+										const int tpb = gpuThreadsPerBlock;
+										const int tpbFused = tpb > 128 ? 128 : tpb;
+										const size_t specCount = mBw * mBw * mCount;
+										const int specBlocks = int((specCount + size_t(tpb) - 1) / size_t(tpb));
+										cudaError_t kerErr = cudaSuccess;
+										if(gpuOk) {
+											if(useGpuFmPre) {
+											if(useGpuGnShared) {
+													const dim3 gnGrid(unsigned(mBw), unsigned(mBw), 1);
+													const size_t sharedBytes = mBw * sizeof(cufftDoubleComplex);
+													detail::buildSpectrumFmPreGnSharedKernel<<<gnGrid, tpbFused, sharedBytes, st->stream>>>(
+														dFmPre,
+														dGln,
+														dWigD,
+														st->dSpec,
+														int(mBw),
+														int(slP),
+														int(bwP),
+														mStep,
+														fMir
+													);
+												} else {
+													detail::buildSpectrumFmPreKernel<<<specBlocks, tpb, 0, st->stream>>>(
+														dFmPre,
+													dGln,
+													dWigD,
 													st->dSpec,
 													int(mBw),
 													int(slP),
 													int(bwP),
-													int(flmFold),
+													mStep,
 													fMir
 												);
-											} else {
-												gpuOk = false;
 											}
 										} else {
-											detail::buildSpectrumFmPreKernel<<<blocks, tpb, 0, st->stream>>>(
-												dFmPre,
-												dGln,
-												dWigD,
-												st->dSpec,
-												int(mBw),
-												int(slP),
-												int(bwP),
-												int(flmFold),
+											detail::buildSpectrumNaiveKernel<<<specBlocks, tpb, 0, st->stream>>>(
+												dFlm,
+											dGln,
+											dWigD,
+											st->dSpec,
+											int(mBw),
+											int(slP),
+											int(bwP),
+											mStep,
 												fMir
 											);
 										}
-									} else {
-										detail::buildSpectrumNaiveKernel<<<blocks, tpb, 0, st->stream>>>(
-											dFlm,
-										dGln,
-										dWigD,
-										st->dSpec,
-										int(mBw),
-										int(slP),
-										int(bwP),
-										int(flmFold),
-											fMir
-										);
-									}
 									if(gpuOk) kerErr = cudaGetLastError();
 								}
 								if(gpuOk && cudaSuccess == kerErr) {
 									if(outIsLocalXc) {
 										if(st->inverseDevice(nullptr, flmFold, false)) {
-											std::call_once(gpuPathOkOnce, [useGpuFmPre, useGpuGnPre]() {
+												std::call_once(gpuPathOkOnce, [useGpuFmPre, useGpuGnShared]() {
 												detail::logGpuDebug(
 													useGpuFmPre
-														? (useGpuGnPre
-																? "GPU cross-correlation assembly path active (fm-pre+gn-pre + device inverse)"
-																: "GPU cross-correlation assembly path active (fm-pre + device inverse)")
+															? (useGpuGnShared
+																	? "GPU cross-correlation assembly path active (fm-pre+gn-shared + device inverse)"
+																	: "GPU cross-correlation assembly path active (fm-pre + device inverse)")
 														: "GPU cross-correlation assembly path active (device spectrum + device inverse)"
 												);
 											});
@@ -1499,12 +1541,12 @@ namespace emsphinx {
 									}
 									} else {
 										if(st->inverseDevice((double*)pXc, flmFold, true)) {
-											std::call_once(gpuPathOkOnce, [useGpuFmPre, useGpuGnPre]() {
+												std::call_once(gpuPathOkOnce, [useGpuFmPre, useGpuGnShared]() {
 												detail::logGpuDebug(
 													useGpuFmPre
-														? (useGpuGnPre
-																? "GPU cross-correlation assembly path active (fm-pre+gn-pre + host copy-out)"
-																: "GPU cross-correlation assembly path active (fm-pre + host copy-out)")
+															? (useGpuGnShared
+																	? "GPU cross-correlation assembly path active (fm-pre+gn-shared + host copy-out)"
+																	: "GPU cross-correlation assembly path active (fm-pre + host copy-out)")
 														: "GPU cross-correlation assembly path active (device spectrum + host copy-out)"
 												);
 											});
@@ -2005,18 +2047,41 @@ namespace emsphinx {
 			//fast path for normalized correlation: keep normalization and argmax on device
 			const char* fastNormEnv = std::getenv("EMSPHINX_GPU_NORM_FAST");
 			const bool useFastNorm = (nullptr == fastNormEnv || std::string(fastNormEnv) != "0");
-			if(useFastNorm && std::is_same<Real, double>::value) {
-				if(Correlator<Real>::xcDevValid && nullptr != ncLut->dRDen) {
-					auto st = std::static_pointer_cast<fft::detail::CufftSepRealFFT3DDoubleState>(Correlator<Real>::plan.gpuState);
-					size_t iMax = 0;
-					double vMax = 0;
-					if(st && st->scaleAndMax(ncLut->dRDen, iMax, vMax)) {
-						Correlator<Real>::xcHostValid = false;
-						const Real peak = Correlator<Real>::interpPeak(iMax, eu);
-						return ref ? NormalizedCorrelator<Real>::refinePeak(gln, eu, eps) : peak;
+				if(useFastNorm && std::is_same<Real, double>::value) {
+					if(Correlator<Real>::xcDevValid && nullptr != ncLut->dRDen) {
+						auto st = std::static_pointer_cast<fft::detail::CufftSepRealFFT3DDoubleState>(Correlator<Real>::plan.gpuState);
+						size_t iMax = 0;
+						double vMax = 0;
+						double vals[27];
+						if(st && st->maxScaledNeighborhood(ncLut->dRDen, iMax, vMax, vals)) {
+							const size_t N = 1;
+							const size_t W = N * 2 + 1;
+							Real xCorr[W][W][W];
+							size_t c = 0;
+							for(size_t k = 0; k < W; k++) {
+								for(size_t n = 0; n < W; n++) {
+									for(size_t m = 0; m < W; m++) {
+										xCorr[k][n][m] = static_cast<Real>(vals[c++]);
+									}
+								}
+							}
+
+							size_t knm[3];
+							detail::extractInds(iMax, Correlator<Real>::slP, knm);
+							Real x[3] = {0,0,0};
+							Real peak = detail::interpolateMaxima(xCorr, x);
+							const Real xMax = std::max(std::fabs(x[0]), std::max(std::fabs(x[1]), std::fabs(x[0])));
+							if(xMax > Real(1)) {
+								std::fill(x, x + 3, Real(0));
+								peak = xCorr[N][N][N];
+							}
+							eu[0] = ((Real(knm[2]) + x[2])*4 - Correlator<Real>::slP) * emsphinx::Constants<Real>::pi / (2 * Correlator<Real>::slP);
+							eu[1] = ((Real(knm[0]) + x[0])*2 - Correlator<Real>::slP) * emsphinx::Constants<Real>::pi / (    Correlator<Real>::slP);
+							eu[2] = ((Real(knm[1]) + x[1])*4 - Correlator<Real>::slP) * emsphinx::Constants<Real>::pi / (2 * Correlator<Real>::slP);
+							return ref ? NormalizedCorrelator<Real>::refinePeak(gln, eu, eps) : peak;
+						}
 					}
 				}
-			}
 #endif
 
 			//fallback path: host-side normalization
@@ -2032,20 +2097,15 @@ namespace emsphinx {
 			size_t iMax = 0;
 			Real   vMax = Correlator<Real>::xc.front() * ncLut->rDen.front();
 			for(size_t i = 0; i < Correlator<Real>::xc.size(); i++) {
-				Real& vI = Correlator<Real>::xc[i];//get value
-				vI *= ncLut->rDen[i];//normalize
+				const Real vI = Correlator<Real>::xc[i] * ncLut->rDen[i];//normalize
 				if(vI > vMax) {//check for new max
 					vMax = vI;
 					iMax = i;
 				}
 			}
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-			Correlator<Real>::xcDevValid = false;
-			Correlator<Real>::xcHostValid = true;
-#endif
 
 			//refine peak
-			const Real peak = Correlator<Real>::interpPeak(iMax, eu);
+			const Real peak = Correlator<Real>::interpPeak(iMax, eu, ncLut->rDen.data());
 			return ref ? NormalizedCorrelator<Real>::refinePeak(gln, eu, eps) : peak;
 		}
 

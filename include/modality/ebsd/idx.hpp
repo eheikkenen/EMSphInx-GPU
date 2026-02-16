@@ -66,6 +66,7 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 #include <mutex>
 #include <vector>
 #include <functional>
+#include <utility>
 
 #include "util/threadpool.hpp"
 #include "util/image.hpp"
@@ -89,6 +90,49 @@ namespace emsphinx {
 			Kokkos::View<Real**>    metric;//[map][pixel]
 			Kokkos::View<Real**>    imQual;//[map][pixel]
 			Kokkos::View<uint8_t**> phase ;//[map][pixel]
+		};
+
+		template <typename Real>
+		struct DeviceApplyBuffers {
+			using IdxView = Kokkos::View<size_t*>;
+			using MskView = Kokkos::View<char*>;
+			using QuView  = Kokkos::View<Real***>;
+			using MtView  = Kokkos::View<Real**>;
+			using IqView  = Kokkos::View<Real**>;
+			using PhView  = Kokkos::View<int**>;
+
+			IdxView dIdx;
+			MskView dMsk;
+			QuView  dQu ;
+			MtView  dMt ;
+			IqView  dIq ;
+			PhView  dPh ;
+
+			typename IdxView::HostMirror hIdx;
+			typename MskView::HostMirror hMsk;
+			typename QuView ::HostMirror hQu ;
+			typename MtView ::HostMirror hMt ;
+			typename IqView ::HostMirror hIq ;
+			typename PhView ::HostMirror hPh ;
+
+			size_t cap = 0;
+
+			void initialize(const size_t batchCap, const size_t omN) {
+				cap = batchCap;
+				dIdx = IdxView("emsphinx_idx_stage", cap);
+				dMsk = MskView("emsphinx_msk_stage", cap);
+				dQu  = QuView ("emsphinx_qu_stage" , cap, omN, 4);
+				dMt  = MtView ("emsphinx_mt_stage" , cap, omN   );
+				dIq  = IqView ("emsphinx_iq_stage" , cap, omN   );
+				dPh  = PhView ("emsphinx_ph_stage" , cap, omN   );
+
+				hIdx = Kokkos::create_mirror_view(dIdx);
+				hMsk = Kokkos::create_mirror_view(dMsk);
+				hQu  = Kokkos::create_mirror_view(dQu );
+				hMt  = Kokkos::create_mirror_view(dMt );
+				hIq  = Kokkos::create_mirror_view(dIq );
+				hPh  = Kokkos::create_mirror_view(dPh );
+			}
 		};
 
 		template <
@@ -174,6 +218,7 @@ namespace emsphinx {
 				bool                                                      useDeviceApply;//apply map updates on GPU
 				std::mutex                                                deviceApplyMtx;//serialize Kokkos launches from worker threads
 				DeviceOrientationMaps<Real>                               devMaps       ;//device staging for orientation maps
+				std::vector<DeviceApplyBuffers<Real> >                    devApplyBufs  ;//per-worker staging to avoid per-batch allocations
 #endif
 
 				//@brief  : save results 
@@ -207,6 +252,7 @@ namespace emsphinx {
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
 				, const bool                                               useDevApply,//apply map updates on device
 				DeviceOrientationMaps<Real>* const                         devMaps,//device map buffers
+				std::vector<DeviceApplyBuffers<Real> >* const              devApplyBufs,//per-worker device staging buffers
 				std::mutex* const                                          devMtx //device launch lock
 #endif
 				);
@@ -412,23 +458,26 @@ namespace emsphinx {
 					Kokkos::deep_copy(devMaps.metric, hMet);
 					Kokkos::deep_copy(devMaps.imQual, hIq );
 					Kokkos::deep_copy(devMaps.phase , hPhs);
+					devApplyBufs.assign(threadCount, DeviceApplyBuffers<Real>());
+					const size_t batchCap = nml.batchSize > 0 ? static_cast<size_t>(nml.batchSize) : size_t(1);
+					for(size_t t = 0; t < threadCount; ++t) devApplyBufs[t].initialize(batchCap, numMap);
 					useDeviceApply = true;
 				}
 #endif
 				switch(pat->pixelType()) {//templated lambda functions don't exist yet so we'll need to select the appropriate type here
 					case PatternFile::Bits::U8 : workItem = ebsdWorkItem<uint8_t , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					, useDeviceApply, &devMaps, &deviceApplyMtx
+					, useDeviceApply, &devMaps, &devApplyBufs, &deviceApplyMtx
 #endif
 					); break;
 					case PatternFile::Bits::U16: workItem = ebsdWorkItem<uint16_t, Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					, useDeviceApply, &devMaps, &deviceApplyMtx
+					, useDeviceApply, &devMaps, &devApplyBufs, &deviceApplyMtx
 #endif
 					); break;
 					case PatternFile::Bits::F32: workItem = ebsdWorkItem<float   , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					, useDeviceApply, &devMaps, &deviceApplyMtx
+					, useDeviceApply, &devMaps, &devApplyBufs, &deviceApplyMtx
 #endif
 					); break;
 					case PatternFile::Bits::UNK: throw std::runtime_error("unsupported pattern pixel type");
@@ -545,12 +594,13 @@ namespace emsphinx {
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
 				, const bool                                               useDevApply,//apply map updates on device
 				DeviceOrientationMaps<Real>* const                         devMaps,//device map buffers
+				std::vector<DeviceApplyBuffers<Real> >* const              devApplyBufs,//per-worker device staging buffers
 				std::mutex* const                                          devMtx //device launch lock
 #endif
 				)  {
 				return [&om,pat,&idx,&buf,cnt,msk,&ctr,ipf,liv
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-				,useDevApply,devMaps,devMtx
+				,useDevApply,devMaps,devApplyBufs,devMtx
 #endif
 				](const size_t id){//work function
 					//extract patterns and get pointer to first pattern
@@ -599,41 +649,35 @@ namespace emsphinx {
 
 					//map-update stage on GPU when possible and live IPF rendering isn't needed
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					if(useDevApply && !liv && nullptr != devMaps) {
-						std::lock_guard<std::mutex> guard(*devMtx);
-						Kokkos::View<size_t*> dIdx("emsphinx_idx", indices.size());
-						Kokkos::View<char*>   dMsk("emsphinx_msk", indices.size());
-						Kokkos::View<Real***> dQu ("emsphinx_qu" , indices.size(), omN, 4);
-						Kokkos::View<Real**>  dMt ("emsphinx_mt" , indices.size(), omN   );
-						Kokkos::View<Real**>  dIq ("emsphinx_iq" , indices.size(), omN   );
-						Kokkos::View<int**>   dPh ("emsphinx_ph" , indices.size(), omN   );
+					if(useDevApply && !liv && nullptr != devMaps && nullptr != devApplyBufs) {
+						const size_t batchN = indices.size();
+						if(0 == batchN) return;
+						DeviceApplyBuffers<Real>& stage = (*devApplyBufs)[id];
+						if(batchN > stage.cap) throw std::runtime_error("device apply staging buffer too small for batch");
 
-						auto hIdx = Kokkos::create_mirror_view(dIdx);
-						auto hMsk = Kokkos::create_mirror_view(dMsk);
-						auto hQu  = Kokkos::create_mirror_view(dQu );
-						auto hMt  = Kokkos::create_mirror_view(dMt );
-						auto hIq  = Kokkos::create_mirror_view(dIq );
-						auto hPh  = Kokkos::create_mirror_view(dPh );
-						for(size_t k = 0; k < indices.size(); ++k) {
-							hIdx(k) = indices[k];
-							hMsk(k) = msk[indices[k]];
+						for(size_t k = 0; k < batchN; ++k) {
+							stage.hIdx(k) = indices[k];
+							stage.hMsk(k) = msk[indices[k]];
 							const emsphinx::Result<Real>* const res = batchRes.data() + k * omN;
 							for(size_t j = 0; j < omN; ++j) {
-								hQu(k, j, 0) = res[j].qu[0];
-								hQu(k, j, 1) = res[j].qu[1];
-								hQu(k, j, 2) = res[j].qu[2];
-								hQu(k, j, 3) = res[j].qu[3];
-								hMt(k, j)    = res[j].corr ;
-								hIq(k, j)    = res[j].iq   ;
-								hPh(k, j)    = res[j].phase;
+								stage.hQu(k, j, 0) = res[j].qu[0];
+								stage.hQu(k, j, 1) = res[j].qu[1];
+								stage.hQu(k, j, 2) = res[j].qu[2];
+								stage.hQu(k, j, 3) = res[j].qu[3];
+								stage.hMt(k, j)    = res[j].corr ;
+								stage.hIq(k, j)    = res[j].iq   ;
+								stage.hPh(k, j)    = res[j].phase;
 							}
 						}
-						Kokkos::deep_copy(dIdx, hIdx);
-						Kokkos::deep_copy(dMsk, hMsk);
-						Kokkos::deep_copy(dQu , hQu );
-						Kokkos::deep_copy(dMt , hMt );
-						Kokkos::deep_copy(dIq , hIq );
-						Kokkos::deep_copy(dPh , hPh );
+
+						std::lock_guard<std::mutex> guard(*devMtx);
+						// Deep-copy full staging views: some Kokkos builds cannot deep_copy sliced mirrors here.
+						Kokkos::deep_copy(stage.dIdx, stage.hIdx);
+						Kokkos::deep_copy(stage.dMsk, stage.hMsk);
+						Kokkos::deep_copy(stage.dQu , stage.hQu );
+						Kokkos::deep_copy(stage.dMt , stage.hMt );
+						Kokkos::deep_copy(stage.dIq , stage.hIq );
+						Kokkos::deep_copy(stage.dPh , stage.hPh );
 
 						auto gQu = devMaps->qu;
 						auto gMt = devMaps->metric;
@@ -641,11 +685,11 @@ namespace emsphinx {
 						auto gPh = devMaps->phase;
 						Kokkos::parallel_for(
 							"emsphinx_apply_results",
-							Kokkos::RangePolicy<>(0, indices.size()),
+							Kokkos::RangePolicy<>(0, batchN),
 							ApplyResultsFunctor<
-								decltype(dIdx), decltype(dMsk), decltype(dQu), decltype(dMt), decltype(dIq), decltype(dPh),
+								decltype(stage.dIdx), decltype(stage.dMsk), decltype(stage.dQu), decltype(stage.dMt), decltype(stage.dIq), decltype(stage.dPh),
 								decltype(gQu), decltype(gMt), decltype(gIq), decltype(gPh)
-							>{dIdx, dMsk, dQu, dMt, dIq, dPh, gQu, gMt, gIq, gPh, omN}
+							>{stage.dIdx, stage.dMsk, stage.dQu, stage.dMt, stage.dIq, stage.dPh, gQu, gMt, gIq, gPh, omN}
 						);
 						Kokkos::fence();
 						for(const size_t i : indices) if(0x00 != msk[i]) ++ctr;
