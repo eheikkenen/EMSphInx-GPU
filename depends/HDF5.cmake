@@ -115,7 +115,8 @@ else(EMSPHINX_BUILD_HDF5)
 			if(NOT ${HDF5_CXX_LIBRARIES})
 				find_library(HDF5_CXX_LIBRARIES hdf5_cpp-static PATH "${HDF5_ROOT}/lib") # fall back to static libraries
 			endif()
-			set(HDF5_LIBRARIES ${HDF5_C_LIBRARIES} ${HDF5_CXX_LIBRARIES})
+			# Static linking requires C++ wrapper before C core.
+			set(HDF5_LIBRARIES ${HDF5_CXX_LIBRARIES} ${HDF5_C_LIBRARIES})
 		endif()
 	else(HDF5_FOUND) # hdf5 wasn't found automatically
 		message(FATAL_ERROR "This project requires HDF5 configured with CMake, try setting the HDF5_ROOT variable")
