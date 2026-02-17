@@ -1,8 +1,4 @@
 # depends/Kokkos.cmake
-option(EMSPHINX_ENABLE_KOKKOS "Enable Kokkos for performance portability" OFF)
-set(EMSPHINX_KOKKOS_GIT_TAG "4.1.00" CACHE STRING "Pinned Kokkos git tag")
-set(EMSPHINX_KOKKOS_CUDA_ARCH "AUTO" CACHE STRING "Kokkos CUDA architecture selector (AUTO or explicit suffix like ADA89)")
-
 set(_EMSPHINX_KOKKOS_NVIDIA_ARCHES
   KEPLER30 KEPLER32 KEPLER35 KEPLER37
   MAXWELL50 MAXWELL52 MAXWELL53

@@ -38,6 +38,17 @@ Run cmake and build, if you would like to build the GUIs you can optionally set 
 For CUDA/Kokkos builds, you can explicitly select GPU architecture with `-DEMSPHINX_KOKKOS_CUDA_ARCH=<arch>` and optionally override the pinned Kokkos tag with `-DEMSPHINX_KOKKOS_GIT_TAG=<tag>`.
 On RTX 4090 (compute capability 8.9), use `-DEMSPHINX_KOKKOS_CUDA_ARCH=ADA89` to avoid architecture mismatch warnings.
 
+Clean CUDA/Kokkos build command (Linux/WSL):
+
+```bash
+CC=/usr/bin/gcc-12 CXX=/usr/bin/g++-12 cmake -S . -B build-cuda \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DEMSPHINX_ENABLE_KOKKOS=ON \
+  -DEMSPHINX_BUILD_TESTS=OFF
+
+cmake --build build-cuda --target IndexEBSD -j "$(nproc)"
+```
+
 FFTW can compile SIMD instructions on some platforms even if they are not available on the current hardware. If you encounter illegal instructions at runtime try compiling with SIMD disabled (-DEMSPHINX_FFTW_SIMD=OFF). AVX2 instructions are disabled by default but can be enabled with EMSPHINX_FFTW_AVX2.
 
 ## Runtime Environment Variables
