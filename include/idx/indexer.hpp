@@ -133,6 +133,15 @@ namespace emsphinx {
 		template <typename Pix>
 		void indexImage(Pix* pat, Result<Real>*const res, const size_t n, const bool ref);
 
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+		// Two host groups share one worker stream. The GPU only needs the
+		// current group's scratch while the CPU refines the preceding one.
+		std::array<std::vector<std::complex<Real>>, 2> spectra;
+		bool pipelineFailed = false;
+		template <typename Pix>
+		bool tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, bool ref);
+#endif
+
 		//@brief       : refine the orientation of a single image
 		//@param    pat: pointer to image to refine in row major order
 		//@param    res: location to write result (and read initial phase + orientation)
@@ -316,6 +325,83 @@ namespace emsphinx {
 			for(size_t j = 1; j < 4; j++) res[i].qu[j] = -res[i].qu[j];//conjugate result (crystal->sample to sample->crystal)
 		}
 	}
+
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+	template <typename Real>
+	template <typename Pix>
+	bool Indexer<Real>::tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, bool ref) {
+		if(pipelineFailed || xc.size() != 1 || !pSym.front().empty() || !count) return false;
+		auto* phase = dynamic_cast<sphere::NormalizedCorrelator<Real>*>(xc.front().get());
+		if(!phase) return false;
+		const size_t width = std::min(count, size_t(phase->batchWidth()));
+		if(!width) return false;
+		const size_t stride = mBw * mBw;
+		for(auto& group : spectra) group.resize(width * stride);
+		auto prepare = [&](size_t base, size_t slot) {
+			for(size_t j = 0; j < width && base + j < count; ++j) {
+				results[base + j].iq = computeHarmonics(images + (base + j) * wrk.size());
+				std::copy(gln.begin(), gln.end(), spectra[slot].begin() + j * stride);
+			}
+		};
+		auto finish = [&](size_t base, size_t slot) {
+			for(size_t j = 0; j < width && base + j < count; ++j) {
+				auto& r = results[base + j];
+				if(ref) {
+					const auto start = stageStats.enabled ? Clock::now() : Clock::time_point{};
+					r.corr = phase->refinePeak(spectra[slot].data() + j * stride, r.qu);
+					if(stageStats.enabled) {
+						++stageStats.refineCalls;
+						stageStats.refineSec += std::chrono::duration<double>(Clock::now() - start).count();
+					}
+				}
+				if(r.corr > 0) r.phase = 0;
+				else r = Result<Real>{0, 0, -1, {}};
+				xtal::zyz2qu(r.qu, r.qu);
+				xtal::quat::mul(quNp.data(), r.qu, r.qu);
+				for(size_t k = 1; k < 4; ++k) r.qu[k] = -r.qu[k];
+			}
+		};
+
+		size_t slot = 0, last = 0;
+		prepare(0, slot);
+		for(size_t base = 0; base < count; base += width) {
+			const auto start = stageStats.enabled ? Clock::now() : Clock::time_point{};
+			if(!phase->submitBatch(spectra[slot].data(), int(width))) {
+				sphere::detail::logGpuDebug("GPU pattern pipeline unavailable, retrying individually");
+				pipelineFailed = true;
+				return false;
+			}
+			const auto submitted = stageStats.enabled ? Clock::now() : Clock::time_point{};
+			try {
+				if(base) finish(base - width, 1 - slot);
+				if(base + width < count) prepare(base + width, 1 - slot);
+			} catch(...) {
+				phase->waitBatch();
+				throw;
+			}
+			const auto wait = stageStats.enabled ? Clock::now() : Clock::time_point{};
+			const auto* peaks = phase->waitBatch();
+			if(!peaks) {
+				sphere::detail::logGpuDebug("GPU pattern pipeline unavailable, retrying individually");
+				pipelineFailed = true;
+				return false;
+			}
+			const size_t valid = std::min(count - base, width);
+			for(size_t j = 0; j < valid; ++j) {
+				auto& r = results[base + j];
+				r.corr = phase->interpolatePeak(peaks[j].maximum.key, peaks[j].neighbors, r.qu);
+			}
+			if(stageStats.enabled) {
+				stageStats.corrCalls += valid;
+				stageStats.corrSec += std::chrono::duration<double>((submitted - start) + (Clock::now() - wait)).count();
+			}
+			last = base;
+			slot = 1 - slot;
+		}
+		finish(last, 1 - slot);
+		return true;
+	}
+#endif
 
 	//@brief       : refine the orientation of a single image
 	//@param    pat: pointer to image to refine in row major order

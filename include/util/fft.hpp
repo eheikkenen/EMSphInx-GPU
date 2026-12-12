@@ -46,6 +46,8 @@
 #include <stdexcept>
 #ifdef EMSPHINX_USE_CUFFT
 #include <atomic>
+#include <cfloat>
+#include <climits>
 #include <new>
 #include <numeric>
 #include "cuda_resources.hpp"
@@ -60,6 +62,7 @@
 #include <thrust/iterator/transform_iterator.h>
 #include <thrust/transform.h>
 #include <cub/device/device_reduce.cuh>
+#include <cub/block/block_reduce.cuh>
 #endif
 
 //preprocessor macros to use fftw float, double, and/or long
@@ -374,24 +377,9 @@ namespace fft {
 				}
 			};
 
-			//@brief : gather scaled/unscaled 3x3x3 neighborhood around an xc peak index
-			//@param xc   : device xc buffer [slP*slP*bwP]
-			//@param scale: optional device scale buffer (same indexing as xc), may be null
-			//@param out  : device output buffer (length 27), order k-major then n then m
-			//@param ind0 : peak index in xc linearized storage
-			//@param slP  : full cube side length
-			//@param bwP  : half-size (first dimension valid range)
-			__global__ inline void gatherNeighborhood3x3x3Kernel(
-				const double* __restrict__ xc,
-				const double* __restrict__ scale,
-				double* __restrict__ out,
-				const size_t ind0,
-				const int slP,
-				const int bwP
-			) {
-				const int t = int(blockIdx.x * blockDim.x + threadIdx.x);
-				if(t >= 27) return;
-
+			// Map the 3x3x3 stencil on the original grid, including the glide
+			// across the beta boundary, before folding any repeated columns.
+			__device__ inline size_t neighborhoodIndex(size_t ind0, int t, int slP, int bwP) {
 				const size_t plane = size_t(slP) * size_t(slP);
 				int k = int(ind0 / plane);
 				const size_t rem = ind0 - size_t(k) * plane;
@@ -411,12 +399,33 @@ namespace fft {
 
 				//apply glide-plane mapping for upper half of euler cube
 				if(ik >= bwP) {
-					im = im < bwP ? im + bwP - 1 : im - bwP;
-					in = in < bwP ? in + bwP - 1 : in - bwP;
+					im = (im + slP / 2) % slP;
+					in = (in + slP / 2) % slP;
 					ik = slP - ik;
 				}
 
-				const size_t idx = size_t(ik) * plane + size_t(in) * size_t(slP) + size_t(im);
+				return (size_t(ik) * slP + in) * slP + im;
+			}
+
+			//@brief : gather scaled/unscaled 3x3x3 neighborhood around an xc peak index
+			//@param xc   : device xc buffer [slP*slP*bwP]
+			//@param scale: optional device scale buffer (same indexing as xc), may be null
+			//@param out  : device output buffer (length 27), order k-major then n then m
+			//@param ind0 : peak index in xc linearized storage
+			//@param slP  : full cube side length
+			//@param bwP  : half-size (first dimension valid range)
+			__global__ inline void gatherNeighborhood3x3x3Kernel(
+				const double* __restrict__ xc,
+				const double* __restrict__ scale,
+				double* __restrict__ out,
+				const size_t ind0,
+				const int slP,
+				const int bwP
+			) {
+				const int t = int(blockIdx.x * blockDim.x + threadIdx.x);
+				if(t >= 27) return;
+
+				const size_t idx = neighborhoodIndex(ind0, t, slP, bwP);
 				double v = xc[idx];
 				if(nullptr != scale) v *= scale[idx];
 				out[t] = v;
@@ -440,30 +449,7 @@ namespace fft {
 				const int t = int(blockIdx.x * blockDim.x + threadIdx.x);
 				if(t >= 27) return;
 				const size_t ind0 = size_t(pair->key);
-				const size_t plane = size_t(slP) * size_t(slP);
-				int k = int(ind0 / plane);
-				const size_t rem = ind0 - size_t(k) * plane;
-				int n = int(rem / size_t(slP));
-				int m = int(rem % size_t(slP));
-
-				const int dk = t / 9 - 1;
-				const int dn = (t / 3) % 3 - 1;
-				const int dm = t % 3 - 1;
-
-				int ik = k + dk;
-				int in = n + dn;
-				int im = m + dm;
-				if(ik < 0) ik += slP; else if(ik >= slP) ik -= slP;
-				if(in < 0) in += slP; else if(in >= slP) in -= slP;
-				if(im < 0) im += slP; else if(im >= slP) im -= slP;
-
-				if(ik >= bwP) {
-					im = im < bwP ? im + bwP - 1 : im - bwP;
-					in = in < bwP ? in + bwP - 1 : in - bwP;
-					ik = slP - ik;
-				}
-
-				const size_t idx = size_t(ik) * plane + size_t(in) * size_t(slP) + size_t(im);
+				const size_t idx = neighborhoodIndex(ind0, t, slP, bwP);
 				double v = xc[idx];
 				if(nullptr != scale) v *= scale[idx];
 				out[t] = v;
@@ -539,17 +525,67 @@ namespace fft {
 				cufftHandle handle = 0;
 			};
 
+			struct Peak {
+				cub::KeyValuePair<int, double> maximum;
+				double neighbors[27];
+			};
+
+			// One pattern per grid row. Block partials carry the original linear
+			// index, so ties select the same first maximum as the full-grid search.
+			using PeakPair = cub::KeyValuePair<int, double>;
+			constexpr int peakThreads = 256;
+			using PeakReduce = cub::BlockReduce<PeakPair, peakThreads>;
+
+			__global__ inline void peakPartials(const double* values, const double* scale,
+			                                     PeakPair* partials, int side, int period, int count) {
+				__shared__ PeakReduce::TempStorage temp;
+				values += size_t(blockIdx.y) * count;
+				PeakPair best{INT_MAX, -DBL_MAX};
+				for(unsigned i = blockIdx.x * blockDim.x + threadIdx.x; i < unsigned(count); i += blockDim.x * gridDim.x) {
+					const int idx = i + (i / period) * (side - period);
+					best = cub::ArgMax()(best, PeakPair{idx, values[i] * scale[idx]});
+				}
+				best = PeakReduce(temp).Reduce(best, cub::ArgMax());
+				if(threadIdx.x == 0) partials[blockIdx.y * gridDim.x + blockIdx.x] = best;
+			}
+
+			__global__ inline void finishPeaks(const PeakPair* partials, int blocks,
+			                                   const double* values, const double* scale, Peak* peaks,
+			                                   int side, int half, int period) {
+				__shared__ PeakReduce::TempStorage temp;
+				__shared__ int center;
+				partials += blockIdx.x * blocks;
+				PeakPair best{INT_MAX, -DBL_MAX};
+				for(int i = threadIdx.x; i < blocks; i += blockDim.x) best = cub::ArgMax()(best, partials[i]);
+				best = PeakReduce(temp).Reduce(best, cub::ArgMax());
+				if(threadIdx.x == 0) {
+					// No finite maximum (e.g. a blank input) must never address
+					// a sentinel location while gathering the neighborhood.
+					if(best.key == INT_MAX) best = PeakPair{0, values[size_t(blockIdx.x) * side * half * period] * scale[0]};
+					peaks[blockIdx.x].maximum = best;
+					center = best.key;
+				}
+				__syncthreads();
+				if(threadIdx.x < 27) {
+					const size_t idx = neighborhoodIndex(center, threadIdx.x, side, half);
+					const size_t row = size_t(blockIdx.x) * side * half + idx / side;
+					peaks[blockIdx.x].neighbors[threadIdx.x] = values[row * period + idx % period] * scale[idx];
+				}
+			}
+
 			// The two complex transforms only visit nonzero m planes. Reinsert
 			// symmetry gaps when writing the half spectrum for the real transform.
 			__global__ inline void expandSpectrum(const cufftDoubleComplex* packed,
 			                                    cufftDoubleComplex* spectrum, int n, int h, int step, int planes) {
 				const int k = blockIdx.y;
 				const int y = blockIdx.x;
+				const size_t planeBase = (size_t(k) * gridDim.z + blockIdx.z) * planes;
+				const size_t row = (size_t(blockIdx.z) * gridDim.y + k) * n + y;
 				for(int m = threadIdx.x; m < h; m += blockDim.x) {
 					const int plane = m / step;
 					const bool active = plane < planes && plane * step == m;
-					spectrum[(size_t(k) * n + y) * h + m] = active
-						? packed[(size_t(k) * planes + plane) * n + y] : cufftDoubleComplex{0, 0};
+					spectrum[row * h + m] = active
+						? packed[(planeBase + plane) * n + y] : cufftDoubleComplex{0, 0};
 				}
 			}
 
@@ -567,10 +603,7 @@ namespace fft {
 				emsphinx::cuda::DeviceBuffer<size_t> dGatherIdx;
 				emsphinx::cuda::DeviceBuffer<double> dGatherVal;
 				emsphinx::cuda::DeviceBuffer<unsigned char> dReduceTmp;
-				struct Peak {
-					cub::KeyValuePair<int, double> maximum;
-					double neighbors[27];
-				};
+				emsphinx::cuda::DeviceBuffer<PeakPair> partials;
 				struct FreePinned {
 					void operator()(Peak* ptr) const { cudaFreeHost(ptr); }
 				};
@@ -584,7 +617,8 @@ namespace fft {
 				CufftPlan pXYZ;
 				CufftPlan packedZ, packedY, packedX;
 				int packedStep = 0, xPeriod = 0;
-				int packedPlanes = 0;
+				int packedPlanes = 0, packedBatch = 0;
+				bool compactRows = false;
 				bool enableFull3d = true;
 				std::atomic<bool> ready{false};
 				std::mutex mtx;
@@ -694,42 +728,76 @@ namespace fft {
 				// Called by the owning correlator before assembling its device spectrum.
 				// One plan per axis covers all active orders. Fall back to the standard
 				// layout if the device cannot create the plans or allocate scratch.
-				bool preparePacked(int planes, int step) {
+				bool preparePacked(int planes, int step, int batch = 1, bool compact = false) {
 					if(!ready || step < 2 || step > vH || planes < 1 || planes > (vH + step - 1) / step) return false;
-					if(planes == packedPlanes && step == packedStep) return true;
+					if(batch < 1 || batch > 65535 || (!compact && batch != 1) || vN * vH > INT_MAX / batch) return false;
+					if(planes == packedPlanes && step == packedStep && batch == packedBatch && compact == compactRows) return true;
 					packedX.reset();
 					packedZ.reset();
 					packedY.reset();
 					packedPlanes = 0;
+					const int orders = planes * batch;
 					int length[] = {vN};
-					// [m/step][n][k] -> [k][m/step][n], then transform n in place
-					// for just the first vH slices consumed by the real inverse.
-					if(packedZ.planMany(1, length, length, 1, vN, length, planes * vN, 1, CUFFT_Z2Z, planes * vN) != CUFFT_SUCCESS ||
-					   packedY.planMany(1, length, length, 1, vN, length, 1, vN, CUFFT_Z2Z, planes * vH) != CUFFT_SUCCESS ||
+					// With g = gcd(step, N), all nonzero orders are multiples of g.
+					// The unnormalized inverse repeats every N/g samples along X.
+					xPeriod = vN / std::gcd(vN, step);
+					int x[] = {xPeriod}, half[] = {xPeriod / 2 + 1};
+					const int width = compact ? xPeriod : vN;
+					if((xPeriod < vN || batch > 1) &&
+					   (packedX.planMany(1, x, half, 1, half[0], length, 1, width, CUFFT_Z2D, vH * vN * batch) != CUFFT_SUCCESS ||
+					    cufftSetStream(packedX.get(), stream.get()) != CUFFT_SUCCESS)) {
+						packedX.reset();
+						if(compact) return false;
+						xPeriod = vN;
+					}
+
+					// [pattern][m/step][n][k] -> [k][pattern][m/step][n].
+					// The real inverse only needs the first vH slices.
+					const size_t rows = size_t(batch) * vH * vN;
+					const size_t scratch = size_t(orders) * vN * vN;
+					if(packedZ.planMany(1, length, length, 1, vN, length, orders * vN, 1, CUFFT_Z2Z, orders * vN) != CUFFT_SUCCESS ||
+					   packedY.planMany(1, length, length, 1, vN, length, 1, vN, CUFFT_Z2Z, orders * vH) != CUFFT_SUCCESS ||
 					   cufftSetStream(packedZ.get(), stream.get()) != CUFFT_SUCCESS ||
 					   cufftSetStream(packedY.get(), stream.get()) != CUFFT_SUCCESS ||
-					   dReal.reserve(std::max(realCount, size_t(2) * planes * vN * vN)) != cudaSuccess) {
+					   dSpec.reserve(std::max(scratch, rows * (xPeriod / 2 + 1))) != cudaSuccess ||
+					   dReal.reserve(std::max(2 * scratch, rows * width)) != cudaSuccess) {
+						packedX.reset();
 						packedZ.reset();
 						packedY.reset();
 						return false;
 					}
-					// With g = gcd(step, N), every nonzero order is a multiple of g.
-					// The inverse therefore repeats every N/g samples along X.
-					// cuFFT is unnormalized so tiling one period needs no rescaling.
-					xPeriod = vN;
-					int period[] = {vN / std::gcd(vN, step)};
-					if(period[0] > 1 && period[0] < vN) {
-						int half[] = {period[0] / 2 + 1};
-						if(packedX.planMany(1, period, half, 1, half[0], length, 1, vN, CUFFT_Z2D, vH * vN) == CUFFT_SUCCESS &&
-						   cufftSetStream(packedX.get(), stream.get()) == CUFFT_SUCCESS) {
-							xPeriod = period[0];
-						} else {
-							packedX.reset();
-						}
-					}
 					packedStep = step;
 					packedPlanes = planes;
+					packedBatch = batch;
+					compactRows = compact;
 					return true;
+				}
+
+				// Called only by the worker owning this stream. A group of patterns
+				// shares one set of transforms, one readback and one completion wait.
+				bool enqueuePeaks(const double* scale) {
+					if(!ready || !scale || !compactRows || !packedPlanes || realCount > INT_MAX) return false;
+					const int count = vN * vH * xPeriod;
+					const int blocks = std::min(1024, 1 + (count - 1) / (peakThreads * 8));
+					if(!reservePeaks(packedBatch) || !hostPeak ||
+					   partials.reserve(size_t(blocks) * packedBatch) != cudaSuccess) return false;
+					if(!packedInverse()) return false;
+					peakPartials<<<dim3(blocks, packedBatch), peakThreads, 0, stream.get()>>>(
+						dReal.get(), scale, partials.get(), vN, xPeriod, count);
+					if(cudaGetLastError() != cudaSuccess) return false;
+					finishPeaks<<<packedBatch, peakThreads, 0, stream.get()>>>(
+						partials.get(), blocks, dReal.get(), scale, dPeak.get(), vN, vH, xPeriod);
+					return cudaGetLastError() == cudaSuccess &&
+					       cudaMemcpyAsync(hostPeak.get(), dPeak.get(), packedBatch * sizeof(Peak),
+					                       cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess;
+				}
+
+				const Peak* waitPeaks() {
+					if(!ready || cudaStreamSynchronize(stream.get()) != cudaSuccess) {
+						cleanup();
+						return nullptr;
+					}
+					return hostPeak.get();
 				}
 
 				//@brief      : run inverse transform using spectra that is already present in dSpec
@@ -740,11 +808,21 @@ namespace fft {
 				//@param packed: true for compact planes prepared by preparePacked
 				bool inverseDevice(double* signal, const size_t dx, bool copyOut, bool packed = false) {
 					std::lock_guard<std::mutex> lock(mtx);
-					if(!ready || (packed && (!packedPlanes || dx != size_t(packedStep)))) return false;
+					if(!ready || (packed && (compactRows || !packedPlanes || dx != size_t(packedStep)))) return false;
 					return runInverseLocked(signal, dx, copyOut, packed);
 				}
 
 					private:
+					bool packedInverse() {
+						auto* tmp = reinterpret_cast<cufftDoubleComplex*>(dReal.get());
+						if(cufftExecZ2Z(packedZ.get(), dSpec.get(), tmp, CUFFT_INVERSE) != CUFFT_SUCCESS ||
+						   cufftExecZ2Z(packedY.get(), tmp, tmp, CUFFT_INVERSE) != CUFFT_SUCCESS) return false;
+						expandSpectrum<<<dim3(vN, vH, packedBatch), 128, 0, stream.get()>>>(
+							tmp, dSpec.get(), vN, xPeriod / 2 + 1, packedStep / (vN / xPeriod), packedPlanes);
+						return cudaGetLastError() == cudaSuccess &&
+						       cufftExecZ2D(packedX.get() ? packedX.get() : pX.get(), dSpec.get(), dReal.get()) == CUFFT_SUCCESS;
+					}
+
 					bool runInverseLocked(double* signal, const size_t dx, bool copyOut, bool packed = false) {
 						const int delta = int(std::clamp<size_t>(dx, 1, vH));
 						// Strided transforms only need the half cube. Create the full
@@ -774,17 +852,8 @@ namespace fft {
 								return false;
 							}
 							if(packed) {
-								auto* tmp = reinterpret_cast<cufftDoubleComplex*>(dReal.get());
-								if(cufftExecZ2Z(packedZ.get(), dSpec.get(), tmp, CUFFT_INVERSE) != CUFFT_SUCCESS ||
-								   cufftExecZ2Z(packedY.get(), tmp, tmp, CUFFT_INVERSE) != CUFFT_SUCCESS) {
-									warnCufftFallback("batched complex inverse failed");
-									cleanup();
-									return false;
-								}
-								expandSpectrum<<<dim3(vN, vH), 128, 0, stream.get()>>>(
-									tmp, dSpec.get(), vN, xPeriod / 2 + 1, packedStep / (vN / xPeriod), packedPlanes);
-								if(cudaGetLastError() != cudaSuccess) {
-									warnCufftFallback("expanding packed spectrum failed");
+								if(!packedInverse()) {
+									warnCufftFallback("batched inverse failed");
 									cleanup();
 									return false;
 								}
@@ -799,13 +868,8 @@ namespace fft {
 									}
 								}
 							}
-							cufftResult res = cufftExecZ2D(packed && packedX.get() ? packedX.get() : pX.get(), dSpec.get(), dReal.get());
-							if(CUFFT_SUCCESS != res) {
-								warnCufftFallback(
-									std::string("cufftExecZ2D(X) failed: ") + cufftStatusStr(res) +
-									" (vN=" + std::to_string(vN) +
-									", vH=" + std::to_string(vH) + ")"
-								);
+							if(!packed && cufftExecZ2D(pX.get(), dSpec.get(), dReal.get()) != CUFFT_SUCCESS) {
+								warnCufftFallback("real inverse failed");
 								cleanup();
 								return false;
 							}
@@ -1117,19 +1181,24 @@ namespace fft {
 							return true;
 						}
 
+						bool reservePeaks(size_t count) {
+							if(dPeak.capacity() >= count) return true;
+							if(dPeak.reserve(count) != cudaSuccess) return false;
+							hostPeak.reset();
+							void* pinned = nullptr;
+							if(cudaSuccess == cudaMallocHost(&pinned, count * sizeof(Peak))) {
+								hostPeak.reset(new (pinned) Peak[count]);
+							} else {
+								cudaGetLastError(); // Single-pattern reads can still use pageable memory.
+							}
+							return true;
+						}
+
 						bool ensureReduceCapacity(const double* scale) {
-							if(nullptr == dPeak.get()) {
-								if(cudaSuccess != dPeak.reserve(1)) {
-									warnCufftFallback("cudaMalloc failed for scaled argmax output buffer");
-									cleanup();
-									return false;
-								}
-								void* pinned = nullptr;
-								if(cudaSuccess == cudaMallocHost(&pinned, sizeof(Peak))) {
-									hostPeak.reset(new (pinned) Peak);
-								} else {
-									cudaGetLastError(); // Pageable storage is still usable.
-								}
+							if(!reservePeaks(1)) {
+								warnCufftFallback("cudaMalloc failed for scaled argmax output buffer");
+								cleanup();
+								return false;
 							}
 							if(nullptr != dReduceTmp.get() && reduceTmpBytes > 0) return true;
 
@@ -1174,6 +1243,7 @@ namespace fft {
 							dGatherIdx.reset();
 							dGatherVal.reset();
 							dReduceTmp.reset();
+							partials.reset();
 							dPeak.reset();
 							hostPeak.reset();
 							reduceTmpBytes = 0;

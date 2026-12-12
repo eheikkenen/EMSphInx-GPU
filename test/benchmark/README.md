@@ -65,8 +65,8 @@ of their time reading the scan or setting up the GPU.
 
 ## Repeat GPU benchmarks
 
-See the [phase 3.4 baseline](phase-3.4.md) and the
-[phase 3.5 results](phase-3.5.md) for measured throughput, GPU traces and
+See the [phase 3.4 baseline](phase-3.4.md), [phase 3.5 results](phase-3.5.md)
+and [phase 3.6 results](phase-3.6.md) for throughput, GPU traces and
 numerical comparisons.
 
 Run from the repository root using Python 3.8 or newer. Each `--case`
@@ -99,8 +99,10 @@ also changes the scientific calculation.
 
 - `runs.csv` records the launch order, executable hashes, effective batch
   sizes, indexing and wall times, worker stage totals and GPU telemetry.
-  Worker seconds overlap across threads. Correlation includes any refinement
-  performed inside that call.
+  `gpu_first_group` is the number of patterns in the first pipelined launch.
+  It stays blank for older builds and individual indexing. Worker seconds
+  overlap across threads. Pipelined runs count Newton refinement separately.
+  Individual indexing counts it inside correlation.
 - `summary.json` excludes warm-ups and gives the median, mean, sample standard
   deviation, minimum and maximum for each measure. `paired.json` reports the
   percentage change from the previous build in each timed round.
@@ -111,6 +113,33 @@ also changes the scientific calculation.
   include other activity on the device. Use `--device` to select the physical
   GPU index or UUID for monitoring. Set `CUDA_VISIBLE_DEVICES` separately
   to control the GPU used by the application. Missing counters are left blank.
+
+## Tune the worker count and batch size
+
+Replace `--case` with `--tune` to measure settings for the input bandwidth.
+Choose a representative region that can keep all workers busy.
+
+```sh
+python3 -B scripts/profile_ebsd.py /path/to/scan.nml build-validation/tuning \
+  --cuda build-validation/gpu/IndexEBSD --reference build-validation/cpu/IndexEBSD \
+  --compare build-validation/cpu/test/compare_ebsd --roi 0 0 548 8 \
+  --tune --repeats 3
+```
+
+The probe uses `nthread=0` and `batchsize=0`. On CUDA, automatic worker
+selection uses up to half the logical CPUs (rounded up) and estimates
+how many sets of work buffers fit in 75% of free device memory. Explicit
+settings still take precedence in ordinary runs. The tuner tries half,
+three quarters and all of the probe's workers with both the estimated
+batch size and twice that size. It checks every output against the same
+reference, including the probe and warm-ups.
+
+`tuning.json` records the fastest median indexing rate and its settings.
+`tuned.nml` applies those settings to a copy of the original input. It
+keeps the original scan selection and paths, including output filenames.
+Check those destinations before running it and resolve relative paths from
+the same working directory as the original. The best settings can change
+with scan size, bandwidth, symmetry and other GPU workloads.
 
 ## Trace CUDA activity
 

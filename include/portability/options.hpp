@@ -18,6 +18,7 @@ struct RuntimeOptions {
     const ShtPrecision shtPrecision;
     const bool cufftFull3d;
     const bool gpuBatchedFft;
+    const int gpuPatterns;
     const bool gpuDebug;
     const bool gpuGnShared;
     const bool precomputeFm;
@@ -36,6 +37,7 @@ struct RuntimeOptions {
         shtPrecision(isOne(lookup("EMSPHINX_MIXED_SHT")) ? ShtPrecision::Mixed : ShtPrecision::Native),
         cufftFull3d(!isZero(lookup("EMSPHINX_CUFFT_FULL3D"))),
         gpuBatchedFft(!isZero(lookup("EMSPHINX_GPU_BATCHED_FFT"))),
+        gpuPatterns(patternsPerLaunch(lookup("EMSPHINX_GPU_PATTERNS"))),
         gpuDebug(isOne(lookup("EMSPHINX_GPU_DEBUG"))),
         gpuGnShared(!isZero(lookup("EMSPHINX_GPU_GN_PRE"))),
         precomputeFm(!isZero(lookup("EMSPHINX_PRECOMP_FM"))),
@@ -58,6 +60,14 @@ private:
         (void)value;
 #endif
         return FFTBackend::FFTW;
+    }
+
+    static int patternsPerLaunch(const char* value) {
+        if(isZero(value)) return 0;
+        if(isOne(value)) return 1;
+        if(value && std::strcmp(value, "2") == 0) return 2;
+        if(value && std::strcmp(value, "4") == 0) return 4;
+        return -1; // Select a width from the FFT dimensions.
     }
 
     static int threadsPerBlock(const char* value) {

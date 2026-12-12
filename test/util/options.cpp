@@ -21,6 +21,13 @@ int main() {
     };
 
     const RuntimeOptions defaults(lookup);
+    check(defaults.gpuPatterns == -1, "automatic GPU group width");
+    for(int width : {0, 1, 2, 4}) {
+        env["EMSPHINX_GPU_PATTERNS"] = std::to_string(width);
+        check(RuntimeOptions(lookup).gpuPatterns == width, "explicit GPU group width");
+    }
+    env["EMSPHINX_GPU_PATTERNS"] = "3";
+    check(RuntimeOptions(lookup).gpuPatterns == -1, "unsupported GPU group width");
 #ifdef EMSPHINX_USE_CUFFT
     check(defaults.fftBackend == FFTBackend::CuFFTPreferred, "default cuFFT preference");
 #else

@@ -35,6 +35,47 @@ static bool testBatchedInverse(int n) {
             std::cerr << "Incorrect batched inverse for side " << n << " and stride " << step << '\n';
             return false;
         }
+
+        // Exercise the compact peak search with distinct patterns. The first
+        // is zero everywhere and must pick index zero, even across tied blocks.
+        const int period = n / std::gcd(n, step);
+        const int batch = step == 2 ? 4 : 2;
+        std::vector<std::complex<double>> group(batch * packed.size());
+        std::vector<double> scale(count);
+        for(size_t i = 0; i < count; ++i) scale[i] = 1.0 + (i / n + i % period) * 0.001;
+        for(int b = 1; b < batch; ++b) {
+            std::copy(packed.begin(), packed.end(), group.begin() + b * packed.size());
+            group[b * packed.size()] += b;
+        }
+        emsphinx::cuda::DeviceBuffer<double> deviceScale;
+        const auto stream = state->stream.get();
+        if(!state->preparePacked(planes, step, batch, true) ||
+           deviceScale.reserve(count) != cudaSuccess ||
+           cudaMemcpyAsync(deviceScale.get(), scale.data(), count * sizeof(double), cudaMemcpyHostToDevice, stream) ||
+           cudaMemcpyAsync(state->dSpec.get(), group.data(), group.size() * sizeof(group[0]), cudaMemcpyHostToDevice, stream) ||
+           !state->enqueuePeaks(deviceScale.get())) return false;
+        const auto* peaks = state->waitPeaks();
+        if(!peaks) return false;
+        for(int b = 0; b < batch; ++b) {
+            auto value = [&](int i) { return b ? (actual[i] + b) * scale[i] : 0.0; };
+            int best = 0;
+            for(int i = 1; i < int(count); ++i) if(value(i) > value(best)) best = i;
+            if(peaks[b].maximum.key != best || !(std::abs(peaks[b].maximum.value - value(best)) < 1e-8)) {
+                std::cerr << "Incorrect batch peak for side " << n << " and stride " << step << '\n';
+                return false;
+            }
+            for(int i = 0; i < 27; ++i) {
+                int z = (best / (n*n) + i / 9 - 1 + n) % n;
+                const int shift = z >= h ? n / 2 : 0;
+                if(z >= h) z = n - z;
+                const int y = (best / n + i / 3 % 3 - 1 + shift + n) % n;
+                const int x = (best + i % 3 - 1 + shift + n) % n;
+                if(!(std::abs(peaks[b].neighbors[i] - value((z*n+y)*n+x)) < 1e-8)) {
+                    std::cerr << "Incorrect peak neighborhood for side " << n << " and stride " << step << '\n';
+                    return false;
+                }
+            }
+        }
     }
     return true;
 }

@@ -280,6 +280,28 @@ namespace emsphinx {
 			//compute the rotation of the peak normalized cross correlation
 			Real r[4];
 			Real xc = s2.correlate(gln.data(), eu, true);
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+			// Scaling each spectrum by a power of two preserves its rotation
+			// and distinguishes the scores of neighboring patterns in memory.
+			if(const int count = s2.batchWidth()) {
+				std::vector<std::complex<Real>> spectra(count * gln.size());
+				for(int i = 0; i < count; ++i) {
+					std::transform(gln.begin(), gln.end(), spectra.begin() + i * gln.size(),
+					               [i](const auto& v) { return v * Real(1 << i); });
+				}
+				if(!s2.submitBatch(spectra.data(), count)) throw std::runtime_error("Batch submission failed");
+				const auto* peaks = s2.waitBatch();
+				if(!peaks) throw std::runtime_error("Batch readback failed");
+				for(int i = 0; i < count; ++i) {
+					Real angles[3];
+					s2.interpolatePeak(peaks[i].maximum.key, peaks[i].neighbors, angles);
+					const Real score = s2.refinePeak(spectra.data() + i * gln.size(), angles);
+					if(!(std::abs(score / (1 << i) - xc) <= Real(1e-8) * (1 + std::abs(xc))) ||
+					   !std::equal(angles, angles + 3, eu, [](Real a, Real b) { return std::abs(a - b) < Real(1e-8); }))
+						throw std::runtime_error("Batch refinement disagrees with individual indexing");
+				}
+			}
+#endif
 			xtal::zyz2qu(eu, r);//convert to a quaternion
 
 			//save rotations if needed
@@ -293,10 +315,41 @@ namespace emsphinx {
 			return 180.0 * std::acos(std::min(dot, Real(1))) / emsphinx::Constants<Real>::pi;
 		}
 
+		// Check the beta recurrence independently of the Newton solver. The
+		// derivative of each gradient component gives one Hessian column.
+		template <typename Real>
+		bool testCorrelationDerivatives(std::ostream& os) {
+			constexpr size_t bw = 15;
+			Correlator<Real> cor(bw);
+			const Real h = Real(1e-6);
+			for(size_t fold : {1u, 2u, 3u, 6u}) for(bool mirror : {true, false}) {
+				std::vector<std::complex<Real>> f, g;
+				randomPair(bw, mirror, fold, f, g);
+				for(Real beta : {Real(-2.4), Real(-0.8), Real(0.02), Real(1.1), Real(3.12)}) {
+					Real eu[3] = {Real(0.21), beta, Real(-0.36)};
+					Real jac[3], hes[9], minus[3], plus[3], tmp[9];
+					cor.derivatives(f.data(), g.data(), eu, jac, hes, bw, mirror, fold);
+					eu[1] = beta - h;
+					const Real a = cor.derivatives(f.data(), g.data(), eu, minus, tmp, bw, mirror, fold);
+					eu[1] = beta + h;
+					const Real b = cor.derivatives(f.data(), g.data(), eu, plus, tmp, bw, mirror, fold);
+					auto close = [](Real x, Real y) { return std::abs(x-y) <= Real(1e-6) * (1 + std::abs(x)); };
+					bool ok = close(jac[1], (b - a) / (2*h));
+					for(int k = 0; k < 3; ++k) ok &= close(hes[3*k+1], (plus[k] - minus[k]) / (2*h));
+					if(!ok) {
+						os << "Derivative mismatch for beta " << beta << ", fold " << fold << ", mirror " << mirror << '\n';
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+
 		//@brief   : run all spherical cross correlation test for a range of parameters
 		//@param os: location to write errors
 		//@return  : true / false if the tests pass/fail
 		template <typename Real> bool runTests(std::ostream& os) {
+			if(!testCorrelationDerivatives<Real>(os)) return false;
 			//build tolerance and sizes
 			Real eps = std::cbrt(std::numeric_limits<float>::epsilon());//this is ~6e-6 degrees for double and 0.005 degrees for float
 			const std::vector<size_t> sizes = {

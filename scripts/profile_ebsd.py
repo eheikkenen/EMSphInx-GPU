@@ -102,12 +102,39 @@ def paired_changes(rows, baseline):
     return dict(case=baseline, percent_by_round=changes, percent=stats(changes))
 
 
+def tuning_cases(bw, workers, batch):
+    """Search below the worker budget reported by the automatic run."""
+    counts = sorted({max(1, workers // 2), max(1, 3 * workers // 4), workers})
+    return [(bw, n, size) for n in counts for size in (batch, 2 * batch)]
+
+
+def validate(compare, reference, folder):
+    result = subprocess.run([compare, reference, folder / "result.h5"],
+                            stdout=subprocess.PIPE, text=True)
+    (folder / "comparison.json").write_text(result.stdout)
+    if result.returncode or not json.loads(result.stdout)["pass"]:
+        raise SystemExit(f"Numerical regression in {folder}")
+
+
 def run(args):
     root = args.output.resolve()
     source = args.input.resolve(strict=True)
     nml = benchmark.prepare(source, args.roi)
+    compare = (args.compare or args.cuda.parent / "test/compare_ebsd").resolve(strict=True)
+    probe = None
+    requested = args.case
+    if args.tune:
+        bandwidth = re.findall(r"(?im)^[ \t]*bw[ \t]*=[ \t]*(\d+)", nml)
+        if len(bandwidth) != 1 or int(bandwidth[0]) < 2:
+            raise ValueError("Expected one valid bandwidth for tuning")
+        bw = int(bandwidth[0])
+        settings = configure(nml, bw, 0, 0)
+        root.mkdir(parents=True)
+        probe = root / "probe"
+        automatic = benchmark.benchmark(args.cuda, probe, settings, True)["indexer"]
+        requested = tuning_cases(bw, int(automatic["Thread Count"]), int(automatic["Batch Size"]))
     cases = {}
-    for bw, threads, batch in args.case:
+    for bw, threads, batch in requested:
         if bw < 2 or threads < 1 or batch < 0:
             raise ValueError("Each case requires bandwidth >= 2, threads >= 1 and batch size >= 0")
         settings = configure(nml, bw, threads, batch)
@@ -117,8 +144,8 @@ def run(args):
         cases[key] = (args.cuda, bw, threads, batch, settings)
         if args.previous and len(cases) == 1:
             cases["previous-" + key] = (args.previous, bw, threads, batch, settings)
-    compare = (args.compare or args.cuda.parent / "test/compare_ebsd").resolve(strict=True)
-    root.mkdir(parents=True)
+    if not probe:
+        root.mkdir(parents=True)
     host = benchmark.hardware()
     host.update(input=str(source), input_sha256=benchmark.file_hash(source), device=args.device,
                 seed=args.seed, repeats=args.repeats, roi=args.roi, cases=list(cases))
@@ -139,6 +166,10 @@ def run(args):
     rng = random.Random(args.seed)
     rows = []
     wisdom = {}
+    if probe:
+        bw = requested[0][0]
+        validate(compare, refs[bw], probe)
+        wisdom[bw] = probe / "fftw.wisdom"
     for block in range(args.repeats + 1):
         order = list(cases)
         rng.shuffle(order)
@@ -154,13 +185,10 @@ def run(args):
                     or (batch and int(effective["Batch Size"]) != batch)):
                 raise SystemExit(f"Unexpected effective settings in {folder}")
             wisdom.setdefault(bw, folder / "fftw.wisdom")
-            result = subprocess.run([compare, refs[bw], folder / "result.h5"],
-                                    stdout=subprocess.PIPE, text=True)
-            (folder / "comparison.json").write_text(result.stdout)
-            if result.returncode or not json.loads(result.stdout)["pass"]:
-                raise SystemExit(f"Numerical regression in {folder}")
+            validate(compare, refs[bw], folder)
             samples = report["gpu_samples"]
             row = dict(round=block, case=name, build=report["sha256"],
+                       gpu_first_group=report["gpu_first_group"],
                        pat_s=report["patterns_per_second"], index_s=report["index_seconds"],
                        wall_s=report["wall_seconds"], batch=int(report["indexer"]["Batch Size"]),
                        **{k+"_worker_s": v for k, v in report["worker_seconds"].items()},
@@ -174,9 +202,19 @@ def run(args):
             save(root / "summary.json", summarize(rows))
     if args.previous:
         save(root / "paired.json", paired_changes(rows, next(iter(cases))))
-    for name, case in summarize(rows).items():
+    summary = summarize(rows)
+    for name, case in summary.items():
         rate = case["pat_s"]
         print(f"{name}: median {rate['median']:.2f} pat/s, mean {rate['mean']:.2f}, SD {rate['stdev']:.2f}")
+    if args.tune:
+        best = max((name for name in cases if not name.startswith("previous-")),
+                   key=lambda name: summary[name]["pat_s"]["median"])
+        _, bw, threads, batch, _ = cases[best]
+        # Keep the user's full input, including the original ROI and output paths.
+        (root / "tuned.nml").write_text(configure(source.read_text(), bw, threads, batch))
+        save(root / "tuning.json", dict(case=best, nthread=threads, batchsize=batch,
+                                        median_pat_s=summary[best]["pat_s"]["median"]))
+        print(f"Selected {threads} workers and batch size {batch} for {root / 'tuned.nml'}")
 
 
 if __name__ == "__main__":
@@ -189,8 +227,10 @@ if __name__ == "__main__":
     refs = parser.add_mutually_exclusive_group(required=True)
     refs.add_argument("--reference", type=Path, help="CPU executable to generate reference outputs")
     refs.add_argument("--references", type=Path, help="existing bwN/result.h5 directories for this ROI")
-    parser.add_argument("--case", nargs=3, type=int, action="append", required=True,
-                        metavar=("BW", "THREADS", "BATCH"))
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--case", nargs=3, type=int, action="append", metavar=("BW", "THREADS", "BATCH"))
+    selection.add_argument("--tune", action="store_true",
+                           help="measure worker and batch settings and write a tuned namelist")
     parser.add_argument("--roi", type=int, nargs=4)
     parser.add_argument("--device", default="0", help="physical GPU index or UUID to monitor")
     parser.add_argument("--repeats", type=int, default=5)

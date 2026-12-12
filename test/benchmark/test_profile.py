@@ -30,6 +30,12 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(summary["pat_s"], dict(n=3, mean=10, median=10, minimum=8, maximum=12, stdev=2))
         self.assertNotIn("gpu_percent", summary)
 
+    def test_tuning_limits_workers(self):
+        cases = profile.tuning_cases(113, 16, 18)
+        self.assertEqual({n for _, n, _ in cases}, {8, 12, 16})
+        self.assertEqual({size for _, _, size in cases}, {18, 36})
+        self.assertEqual(profile.tuning_cases(88, 1, 1), [(88, 1, 1), (88, 1, 2)])
+
     def test_pairing_uses_round_numbers(self):
         rows = [dict(round=i, case=c, pat_s=v) for i, c, v in (
             (0, "x", 5), (1, "previous-x", 8), (1, "x", 12),
@@ -60,11 +66,15 @@ class ProfileTests(unittest.TestCase):
             exe.write_text("""#!/bin/sh
 if [ "$EMSPHINX_GPU_COMPUTE" = 1 ]; then
     echo 'GPU cross-correlation assembly path active'
+    echo 'GPU pattern pipeline active, patterns per launch = 2'
 fi
 echo 'Bandwidth : 88'
-echo 'Batch Size : 2'
+size=2
+rate=10
+if grep -q 'batchsize = 4,' "$1"; then size=4; rate=20; fi
+echo "Batch Size : $size"
 echo 'Thread Count : 1'
-echo '2.0s to index (10.0 pat/s)'
+echo "2.0s to index ($rate.0 pat/s)"
 echo 'correlate sec : 1.0'
 touch result.h5 fftw.wisdom
 """)
@@ -74,14 +84,32 @@ touch result.h5 fftw.wisdom
                 binary.chmod(0o700)
             args = SimpleNamespace(input=source, output=root / "results", cuda=exe, previous=exe,
                                    reference=exe, references=None, compare=compare, device="0",
-                                   roi=None, case=[(88, 1, 2)], seed=34, repeats=2)
+                                   roi=None, case=[(88, 1, 2)], seed=34, repeats=2, tune=False)
             with patch("builtins.print"):
                 profile.run(args)
             summary = json.loads((args.output / "summary.json").read_text())
             self.assertEqual(summary["bw88-t1-b2"]["correlate_worker_s"]["n"], 2)
+            self.assertEqual(summary["bw88-t1-b2"]["gpu_first_group"]["median"], 2)
             paired = json.loads((args.output / "paired.json").read_text())
             self.assertEqual(paired["percent_by_round"], [0, 0])
             self.assertEqual(len(list(args.output.glob("*/comparison.json"))), 6)
+
+            original = source.read_text()
+            args.case, args.previous, args.tune = None, None, True
+            args.output = root / "tuning"
+            args.roi = (0, 0, 20, 2)
+            with patch("builtins.print"):
+                profile.run(args)
+            self.assertEqual(source.read_text(), original)
+            self.assertEqual((args.output / "tuned.nml").read_text(), profile.configure(original, 88, 1, 4))
+            self.assertEqual(json.loads((args.output / "tuning.json").read_text())["median_pat_s"], 20)
+            self.assertEqual(len(list(args.output.glob("*/comparison.json"))), 7)
+
+            # A successful individual retry would distort the measured launch size.
+            with exe.open("a") as stream:
+                stream.write("echo 'GPU pattern pipeline unavailable, retrying individually'\n")
+            with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "CUDA execution"):
+                profile.benchmark.benchmark(exe, root / "retry", original, True)
 
     def test_worker_trace(self):
         db = sqlite3.connect(":memory:")

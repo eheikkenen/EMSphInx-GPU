@@ -117,12 +117,14 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None)
     if monitor is not None and rate:
         report["gpu_samples"] = monitor.summary(report["index_seconds"])
     report["gpu_active"] = "GPU cross-correlation assembly path active" in text
+    pipeline = re.search(r"GPU pattern pipeline active, patterns per launch = (\d+)", text)
+    report["gpu_first_group"] = int(pipeline[1]) if pipeline else None
     report["warnings"] = [s for s in text.splitlines() if "warning" in s.lower()]
     (folder / "run.json").write_text(json.dumps(report, indent=2) + "\n")
     if run.returncode or not rate or not (folder / "result.h5").is_file():
         raise SystemExit(f"Indexing failed, see {log}")
     if gpu and (not report["gpu_active"] or "falling back to FFTW" in text
-                or "assembly disabled" in text):
+                or "assembly disabled" in text or "GPU pattern pipeline unavailable" in text):
         raise SystemExit(f"CUDA execution could not be confirmed, see {log}")
     print(rate.group(), flush=True)
     return report

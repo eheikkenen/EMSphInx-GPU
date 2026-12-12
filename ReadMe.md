@@ -72,11 +72,19 @@ and explicit batch sizes still come from the namelist.
 - `EMSPHINX_USE_CUFFT` (default: `1` when built with cuFFT support): set `0` to force FFTW fallback.
 - `EMSPHINX_GPU_COMPUTE` (default: `0`): set `1` to enable GPU cross-correlation assembly.
 - `EMSPHINX_GPU_BATCHED_FFT` defaults to `1`. Set it to `0` to compare the original per-order inverse with the batched inverse on GPU-assembled spectra with rotational symmetry.
+- `EMSPHINX_GPU_PATTERNS` selects how many patterns share a GPU launch. By default, eligible single-phase normalized scans use one or two while CPU refinement overlaps the next group. Set `1`, `2` or `4` to request a group size, or `0` to disable the pipeline. Larger groups can require more GPU memory.
 - `EMSPHINX_GPU_BACKPROJECT` (default: `0`): set `1` to enable GPU backprojection (requires CUDA-enabled Kokkos build).
 - `EMSPHINX_GPU_NORM_FAST` (default: `1`): set `0` to disable fast normalized-correlation GPU path.
 - `EMSPHINX_PROFILE_STAGES` (default: `0`): set `1` to print stage timing summary.
 
 ### Performance and debugging
+
+With double-precision CUDA correlation and cuFFT, `nthread=0` estimates
+a worker limit from CPU concurrency, scan size and available GPU memory.
+The namelist's `batchsize` controls how many patterns a worker receives.
+Each worker can issue multiple GPU launches per batch. To measure both
+settings on a representative region, see [tuning the worker count and
+batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
 
 - `EMSPHINX_GPU_GN_PRE` (default: `1`): set `0` to disable fused shared-memory `gn` spectrum path.
 - `EMSPHINX_CUFFT_FULL3D` (default: `1`): set `0` to disable full 3D inverse and use separable inverse.

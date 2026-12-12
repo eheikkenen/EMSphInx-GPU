@@ -191,7 +191,7 @@ namespace emsphinx {
 				mutable fft::vector<      Real  >      xc   ;//real space cross correlation (this is what we're after)
 				struct BetaKey {
 					Real angle = 0;
-					size_t bandwidth = 0, fold = 0, adjacent = 0;
+					size_t bandwidth = 0, fold = 0;
 				} betaKey;
 				std::vector<              Real  >      dBeta;//wigner (lowercase) d lookup table for arbitrary beta (for realspace refinement)
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
@@ -284,6 +284,15 @@ namespace emsphinx {
 			//@param mlm      : spherical harmonic coefficients for the mask function
 			NormalizedCorrelator(const size_t bandWidth, std::complex<Real> const * const flm, std::complex<Real> const * const flm2, const bool fMr, const size_t fNf, std::complex<Real> const * const mlm);
 
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+			// Each worker owns its stream. Only CPU refinement and harmonic
+			// analysis may run between submission and collection of the peaks.
+			int batchWidth() const;
+			bool submitBatch(const std::complex<Real>* gln, int batch);
+			const fft::detail::Peak* waitBatch() { return this->plan.gpuState->waitPeaks(); }
+			Real interpolatePeak(size_t index, const double* values, Real* eu) const;
+#endif
+
 			//@brief    : compute the rotation of the maximum normalized cross correlation between two spherical functions
 			//@param gln: spherical harmonic coefficients for the template function
 			//@param eu : location to write rotation of maximum normalized cross correlation as ZYZ euler angle
@@ -356,6 +365,7 @@ namespace emsphinx {
 			bool                              mr  ;//does flm have a mirror plane at the equator
 			size_t                            nf  ;//rotational symmetry of flm about z axis
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+			bool periodic = false;
 			cuda::DeviceBuffer<double> dRDen;//shared read-only normalization factors
 #endif
 
@@ -653,6 +663,9 @@ namespace emsphinx {
 						const bool fMir, const bool packed
 					) {
 						extern __shared__ cufftDoubleComplex gnShared[];
+						const int orders = (bw + mStep - 1) / mStep;
+						gln += size_t(blockIdx.z) * bw * bw;
+						fxc += size_t(blockIdx.z) * orders * slP * slP;
 						const int n = int(blockIdx.x);
 						const int k = int(blockIdx.y);
 						if(n >= bw || k >= bw) return;
@@ -673,8 +686,7 @@ namespace emsphinx {
 						}
 						__syncthreads();
 
-						const int mCount = (bw + mStep - 1) / mStep;
-						for(int mi = int(threadIdx.x); mi < mCount; mi += int(blockDim.x)) {
+						for(int mi = int(threadIdx.x); mi < orders; mi += int(blockDim.x)) {
 							const int m = mi * mStep;
 							if(m >= bw) continue;
 							const int start0 = max(m, maxKN);
@@ -1592,17 +1604,15 @@ namespace emsphinx {
 
 			//precompute some values for on the fly wigner (uppercase) D calculation
 			const Real t = std::cos(beta);
-			const bool deg = std::fabs(std::fabs(t) - Real(1)) < std::numeric_limits<Real>::epsilon();//is beta nearly +/- pi?
 			const bool nB = std::signbit(beta);
 			const Real csc = Real(1) / std::sqrt(Real(1) - t * t) * (nB ? -1 : 1);//csc(beta), cot(beta) is csc * t
 			const size_t flmFold = std::max(size_t(1), fNf);
-			const size_t adjacent = der ? 2 : 0;
 			// The two window correlations for normalization use the same beta.
-			if(betaKey.bandwidth != mBW || betaKey.fold != flmFold || betaKey.adjacent < adjacent ||
+			if(betaKey.bandwidth != mBW || betaKey.fold != flmFold ||
 			   betaKey.angle != beta || std::signbit(betaKey.angle) != nB) {
 				wigner::dTablePreRows(mBW, t, nB, dBeta.data(), xcLut->wigE.data(),
-				                      xcLut->wigW.data(), xcLut->wigB.data(), flmFold, adjacent);
-				betaKey = {beta, mBW, flmFold, adjacent};
+				                      xcLut->wigW.data(), xcLut->wigB.data(), flmFold, 0);
+				betaKey = {beta, mBW, flmFold};
 			}
 
 			//build symmetry information
@@ -1700,36 +1710,21 @@ namespace emsphinx {
 						const int mm = m * m;
 						const int mn = m * n;
 						const int nn = n * n;
-						const Real coef2_0a  =   t * t * mm + (nn - m)             ;
-						const Real coef2_0b  =   t * n * (1 - 2 * m)               ;
-						const Real coef2_1a  =   t *     (1 + 2 * m)               ;
-						const Real coef1_0PP = ( t * m      - n       ) * csc      ;//this is infinity if degenerate
-						const Real coef1_0PN = ( t * m      + n       ) * csc      ;//this is infinity if degenerate
-						const Real coef2_0PP = (coef2_0a    + coef2_0b) * csc * csc;//this is infinity if degenerate
-						const Real coef2_0PN = (coef2_0a    - coef2_0b) * csc * csc;//this is infinity if degenerate
-						const Real coef2_1PP = (coef2_1a    - 2 * n   ) * csc      ;//this is infinity if degenerate
-						const Real coef2_1PN = (coef2_1a    + 2 * n   ) * csc      ;//this is infinity if degenerate
-
-						////////////////////////////////////////
-						//   loop over degrees accumulating   //
-						////////////////////////////////////////
-						for(int j = start; j < iBW; j+=dJ) {//increment by 1 for no mirror planes 2 if any are present
-							//get wigner d^j_{m,+/-n} components
-							const Real d0P    =                dBeta[((m  ) * mBW * mBW + n * mBW + j) * 2 + 0];//d^j_{m  ,n}(     beta)
-							const Real d0N    =                dBeta[((m  ) * mBW * mBW + n * mBW + j) * 2 + 1];//d^j_{m  ,n}(pi - beta)
-							const Real d0P_1  = m   >= j ? 0 : dBeta[((m+1) * mBW * mBW + n * mBW + j) * 2 + 0];//d^j_{m+1,n}(     beta)
-							const Real d0N_1  = m   >= j ? 0 : dBeta[((m+1) * mBW * mBW + n * mBW + j) * 2 + 1];//d^j_{m+1,n}(pi - beta)
-							const Real d0P_2  = m+1 >= j ? 0 : dBeta[((m+2) * mBW * mBW + n * mBW + j) * 2 + 0];//d^j_{m+2,n}(     beta)
-							const Real d0N_2  = m+1 >= j ? 0 : dBeta[((m+2) * mBW * mBW + n * mBW + j) * 2 + 1];//d^j_{m+2,n}(pi - beta)
-
-							//compute derivatives of d^j_{m,+/-n}(beta)
-							const int  jm       = j - m;
-							const Real rjm      =               std::sqrt( Real( (jm    ) * (j + m + 1) ) );
-							const Real coef2_2  = 0 == jm ? 0 : std::sqrt( Real( (jm - 1) * (j + m + 2) ) ) * rjm;
-							const Real d1P = d0P * coef1_0PP - d0P_1 * rjm                              ;//first  derivative of d^j_{+m,+n}(beta) w.r.t. beta
-							const Real d1N = d0N * coef1_0PN + d0N_1 * rjm                              ;//first  derivative of d^j_{+m,-n}(beta) w.r.t. beta
-							const Real d2P = d0P * coef2_0PP - d0P_1 * rjm * coef2_1PP + d0P_2 * coef2_2;//second derivative of d^j_{+m,+n}(beta) w.r.t. beta
-							const Real d2N = d0N * coef2_0PN + d0N_1 * rjm * coef2_1PN + d0N_2 * coef2_2;//second derivative of d^j_{+m,-n}(beta) w.r.t. beta
+						const Real wP = ((m-n)*(m-n) + Real(2) * mn * (1-t)) * csc * csc;
+						const Real wN = ((m-n)*(m-n) + Real(2) * mn * (1+t)) * csc * csc;
+						const Real* row = dBeta.data() + (m * mBW + n) * mBW * 2;
+						for(int j = start; j < iBW; j += dJ) {
+							// Differentiate using adjacent degrees of the same Wigner row.
+							// The coefficient of degree j-1 vanishes at j=max(m,n).
+							const Real d0P = row[2*j], d0N = row[2*j+1];
+							const Real jj = Real(j * j);
+							const Real scale = j ? csc / j : Real(0);
+							const Real prev = std::sqrt((jj - mm) * (jj - nn));
+							const Real d1P = ((jj * t - mn) * d0P - (prev ? prev * row[2*j-2] : 0)) * scale;
+							const Real d1N = ((jj * t + mn) * d0N + (prev ? prev * row[2*j-1] : 0)) * scale;
+							// The Wigner differential equation supplies the second derivative.
+							const Real d2P = (wP - j * (j+1)) * d0P - t * csc * d1P;
+							const Real d2N = (wN - j * (j+1)) * d0N - t * csc * d1N;
 
 							//compute f^l_m * g^l_n
 							std::complex<Real> vp, vc;//\hat{f}^l_{+m} * hat{g}^l_{+n} and \hat{f}^l_{+m} * conj(hat{g}^l_{+n})
@@ -1821,6 +1816,72 @@ namespace emsphinx {
 		PhaseCorrelator<Real>::PhaseCorrelator(bandWidth),
 		ncLut(std::make_shared<const Constants>(this, flm, flm2, fMr, fNf, mlm)) {}
 
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+		template <typename Real>
+		int NormalizedCorrelator<Real>::batchWidth() const {
+			const auto& opts = runtimeOptions();
+			if(!opts.gpuBatchedFft || !opts.gpuGnShared || !this->precomputeFmEnabled ||
+			   !this->gpuComputeEnabled || !this->plan.gpuState || !this->plan.gpuState->ready ||
+			   !ncLut->master.device.get() || !ncLut->dRDen.get() || !ncLut->periodic) return 0;
+			if(opts.gpuPatterns >= 0) return opts.gpuPatterns;
+			// Pair patterns only when both compact transforms fit the original
+			// spectrum and real buffers. Otherwise overlap one at a time.
+			const size_t side = this->slP;
+			const size_t period = side / std::gcd(side, ncLut->nf);
+			const size_t orders = (this->bw + ncLut->nf - 1) / ncLut->nf;
+			return 2 * (period / 2 + 1) <= this->bwP && 4 * orders <= this->bwP ? 2 : 1;
+		}
+
+		template <typename Real>
+		bool NormalizedCorrelator<Real>::submitBatch(const std::complex<Real>* gln, int batch) {
+			if(batch <= 0 || batch > batchWidth()) return false;
+			auto& st = *this->plan.gpuState;
+			const int bw = int(this->bw), n = int(this->slP), step = int(ncLut->nf);
+			const int planes = (bw + step - 1) / step;
+			const size_t count = size_t(batch) * bw * bw;
+			const auto stream = st.stream.get();
+			this->xcDevValid = false;
+			if(!st.preparePacked(planes, step, batch, true) || this->dGln.reserve(count) != cudaSuccess) return false;
+			if(n > 2 * bw - 1 && cudaMemsetAsync(st.dSpec.get(), 0, size_t(batch) * planes * n * n *
+			   sizeof(cufftDoubleComplex), stream) != cudaSuccess) return false;
+			if(cudaMemcpyAsync(this->dGln.get(), gln, count * sizeof(*gln), cudaMemcpyHostToDevice, stream) != cudaSuccess)
+				return false;
+			const dim3 grid{unsigned(bw), unsigned(bw), unsigned(batch)};
+			const int threads = std::min(runtimeOptions().gpuThreadsPerBlock, 128);
+			detail::buildSpectrumFmPreGnSharedKernel<<<grid, threads, bw * sizeof(cufftDoubleComplex), stream>>>(
+				ncLut->master.device.get(), this->dGln.get(), this->xcLut->deviceWigD.get(),
+				st.dSpec.get(), bw, n, int(this->bwP), step, ncLut->mr, true);
+			if(cudaGetLastError() != cudaSuccess || !st.enqueuePeaks(ncLut->dRDen.get())) {
+				cudaStreamSynchronize(stream);
+				return false;
+			}
+			static std::once_flag active;
+			std::call_once(active, [batch]() {
+				detail::logGpuDebug("GPU pattern pipeline active, patterns per launch = " + std::to_string(batch));
+			});
+			return true;
+		}
+
+		template <typename Real>
+		Real NormalizedCorrelator<Real>::interpolatePeak(size_t index, const double* values, Real* eu) const {
+			Real samples[3][3][3];
+			for(auto& slice : samples) for(auto& row : slice) for(auto& sample : row) sample = Real(*values++);
+			size_t knm[3];
+			const size_t side = this->slP;
+			detail::extractInds(index, side, knm);
+			Real x[3] = {0,0,0};
+			Real peak = detail::interpolateMaxima(samples, x);
+			if(std::max(std::fabs(x[0]), std::fabs(x[1])) > Real(1)) {
+				std::fill(x, x + 3, Real(0));
+				peak = samples[1][1][1];
+			}
+			eu[0] = ((Real(knm[2]) + x[2])*4 - side) * emsphinx::Constants<Real>::pi / (2 * side);
+			eu[1] = ((Real(knm[0]) + x[0])*2 - side) * emsphinx::Constants<Real>::pi / side;
+			eu[2] = ((Real(knm[1]) + x[1])*4 - side) * emsphinx::Constants<Real>::pi / (2 * side);
+			return peak;
+		}
+#endif
+
 		//@brief    : compute the rotation of the maximum normalized cross correlation between two spherical functions
 		//@param gln: spherical harmonic coefficients for the template function
 		//@param eu : location to write rotation of maximum normalized cross correlation as ZYZ euler angle
@@ -1841,30 +1902,7 @@ namespace emsphinx {
 						double vMax = 0;
 						double vals[27];
 						if(st && st->maxScaledNeighborhood(ncLut->dRDen.get(), iMax, vMax, vals)) {
-							const size_t N = 1;
-							const size_t W = N * 2 + 1;
-							Real xCorr[W][W][W];
-							size_t c = 0;
-							for(size_t k = 0; k < W; k++) {
-								for(size_t n = 0; n < W; n++) {
-									for(size_t m = 0; m < W; m++) {
-										xCorr[k][n][m] = static_cast<Real>(vals[c++]);
-									}
-								}
-							}
-
-							size_t knm[3];
-							detail::extractInds(iMax, Correlator<Real>::slP, knm);
-							Real x[3] = {0,0,0};
-							Real peak = detail::interpolateMaxima(xCorr, x);
-							const Real xMax = std::max(std::fabs(x[0]), std::max(std::fabs(x[1]), std::fabs(x[0])));
-							if(xMax > Real(1)) {
-								std::fill(x, x + 3, Real(0));
-								peak = xCorr[N][N][N];
-							}
-							eu[0] = ((Real(knm[2]) + x[2])*4 - Correlator<Real>::slP) * emsphinx::Constants<Real>::pi / (2 * Correlator<Real>::slP);
-							eu[1] = ((Real(knm[0]) + x[0])*2 - Correlator<Real>::slP) * emsphinx::Constants<Real>::pi / (    Correlator<Real>::slP);
-							eu[2] = ((Real(knm[1]) + x[1])*4 - Correlator<Real>::slP) * emsphinx::Constants<Real>::pi / (2 * Correlator<Real>::slP);
+							const Real peak = interpolatePeak(iMax, vals, eu);
 							return ref ? NormalizedCorrelator<Real>::refinePeak(gln, eu, eps) : peak;
 						}
 					}
@@ -1943,6 +1981,19 @@ namespace emsphinx {
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			if constexpr(std::is_same<Real, double>::value) {
 				if(runtimeOptions().gpuNormFast && cor->plan.gpuState && cor->plan.gpuState->ready) {
+					// A compact search is valid only if the normalization has the
+					// same exact period as the signal, including after FFT fallback.
+					if(runtimeOptions().gpuPatterns && runtimeOptions().gpuBatchedFft && nf > 1 && nf <= cor->bw) {
+						const size_t n = cor->slP;
+						const size_t period = n / std::gcd(n, nf);
+						periodic = true;
+						for(size_t i = period; period < n && i < rDen.size(); i += n) {
+							if(!std::equal(rDen.begin() + i, rDen.begin() + i + n - period, rDen.begin() + i - period)) {
+								periodic = false;
+								break;
+							}
+						}
+					}
 					if(cudaSuccess != dRDen.reserve(rDen.size()) ||
 					   cudaSuccess != cudaMemcpyAsync(dRDen.get(), rDen.data(), rDen.size() * sizeof(double), cudaMemcpyHostToDevice, cor->plan.gpuState->stream.get()) ||
 					   cudaSuccess != cudaStreamSynchronize(cor->plan.gpuState->stream.get())) {
