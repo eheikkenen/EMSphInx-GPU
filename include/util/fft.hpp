@@ -574,7 +574,6 @@ namespace fft {
 						cleanup();
 						return;
 					}
-					const size_t planeCount = size_t(vN) * vN;
 
 					const int rank = 1;
 					int nn[1] = {vN};
@@ -634,22 +633,6 @@ namespace fft {
 						cleanup();
 						return;
 					}
-					if(enableFull3d) {
-						res = pXYZ.plan3d(vN, CUFFT_Z2D);
-						// The full inverse writes a cube, even though callers consume only realCount values.
-						if(res != CUFFT_SUCCESS ||
-						   cufftSetStream(pXYZ.get(), stream.get()) != CUFFT_SUCCESS ||
-						   dReal.reserve(planeCount * std::max(vN, 2)) != cudaSuccess) {
-							pXYZ.reset();
-						}
-					}
-					// The separable inverse reuses this buffer for a complex plane.
-					if(pXYZ.get() == 0 && cudaSuccess != dReal.reserve(std::max(realCount, 2 * planeCount))) {
-						warnCufftFallback("cudaMalloc failed for cuFFT real buffer");
-						cleanup();
-						return;
-					}
-
 					ready = true;
 				}
 
@@ -690,19 +673,32 @@ namespace fft {
 					private:
 					bool runInverseLocked(double* signal, const size_t dx, const bool copyOut) {
 						const int delta = int(std::clamp<size_t>(dx, 1, vH));
-						bool transformed = false;
-						if(enableFull3d && 1 == delta && 0 != pXYZ.get()) {
+						// Strided transforms only need the half cube. Create the full
+						// plan and reserve its larger output on the first unit stride.
+						const size_t planeCount = size_t(vN) * vN;
+						if(delta == 1 && enableFull3d && !pXYZ.get()) {
+							if(pXYZ.plan3d(vN, CUFFT_Z2D) != CUFFT_SUCCESS ||
+							   cufftSetStream(pXYZ.get(), stream.get()) != CUFFT_SUCCESS ||
+							   dReal.reserve(planeCount * vN) != cudaSuccess) {
+								pXYZ.reset();
+								enableFull3d = false;
+							}
+						}
+						if(delta == 1 && pXYZ.get()) {
 							const cufftResult fullRes = cufftExecZ2D(pXYZ.get(), dSpec.get(), dReal.get());
-							if(CUFFT_SUCCESS == fullRes) {
-								transformed = true;
-							} else {
+							if(fullRes != CUFFT_SUCCESS) {
 								// A failed Z2D may already have overwritten the spectrum.
 								warnCufftFallback(std::string("cuFFT full inverse failed: ") + cufftStatusStr(fullRes));
 								cleanup();
 								return false;
 							}
-						}
-						if(!transformed) {
+						} else {
+							// The separable inverse also uses the output as complex plane scratch.
+							if(dReal.reserve(std::max(realCount, 2 * planeCount)) != cudaSuccess) {
+								warnCufftFallback("cudaMalloc failed for cuFFT real buffer");
+								cleanup();
+								return false;
+							}
 							for(int i = 0; i < vH; i += delta) {
 								cufftResult res = cufftExecZ2Z(pZ.get(), dSpec.get() + i, (cufftDoubleComplex*)dReal.get(), CUFFT_INVERSE);
 								if(CUFFT_SUCCESS != res) {
