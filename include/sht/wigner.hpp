@@ -130,6 +130,11 @@ namespace emsphinx {
 		//              d^j_{-k, m}( beta) = (-1)^(j+m) d^j_{k,m}(pi - beta)
 		template <typename Real> void dTablePre(const size_t jMax, const Real t, const bool nB, Real * const table, Real const * const pE, Real const * const pW, Real const * const pB);
 
+		// Fill rows k with k % fold <= adjacent. Other rows are untouched.
+		template <typename Real>
+		void dTablePreRows(size_t jMax, Real t, bool nB, Real* table, const Real* pE, const Real* pW, const Real* pB,
+		                   size_t fold, size_t adjacent);
+
 		//@brief      : fill precomputed factor tables for dTablePre
 		//@param jMax : maximum order to compute table for
 		//@param pE   : location to write precomputed table of e_km
@@ -573,7 +578,8 @@ namespace emsphinx {
 		//              d^j_{ k,-m}( beta) = (-1)^(j+k) d^j_{k,m}(pi - beta)
 		//              d^j_{-k, m}( beta) = (-1)^(j+m) d^j_{k,m}(pi - beta)
 		template <typename Real>
-		void dTablePre(const size_t jMax, const Real t, const bool nB, Real * const table, Real const * const pE, Real const * const pW, Real const * const pB) {
+		void dTablePreRows(const size_t jMax, const Real t, const bool nB, Real * const table, Real const * const pE, Real const * const pW, Real const * const pB,
+		                   const size_t fold, const size_t adjacent) {
 			//determine which branch of function is needed and compute cos/sin of half angles
 			const bool isType0 = !std::signbit(t);//is this type 0 or type 2? (type 1 will be grouped with type 0)
 			const Real tc  = Real(1) - t;
@@ -581,11 +587,6 @@ namespace emsphinx {
 			const Real c2  = std::sqrt(tcN / 2);//cos(acos(t)) == cos(beta / 2), always positive since at this point 0 <= beta <= pi
 			const Real s2  = std::sqrt(tc  / 2);//sin(acos(t)) == sin(beta / 2), always positive since at this point 0 <= beta <= pi
 			
-			//get function pointers to avoid repeated branch in loop
-			Real (* const a_kmFunc  )(            const int64_t, const int64_t,                const Real) = isType0 ? a_km_0     <Real> : a_km_2     <Real>;
-			Real (* const a_kmFuncN )(            const int64_t, const int64_t,                const Real) = isType0 ? a_km_2     <Real> : a_km_0     <Real>;
-			Real (* const a_jkmFunc )(const Real, const int64_t, const int64_t, const int64_t, const Real) = isType0 ? a_jkm_0_pre<Real> : a_jkm_2_pre<Real>;
-			Real (* const a_jkmFuncN)(const Real, const int64_t, const int64_t, const int64_t, const Real) = isType0 ? a_jkm_2_pre<Real> : a_jkm_0_pre<Real>;
 			const Real t0 = isType0 ? tc : t  ;
 			const Real tN = isType0 ? -t : tcN;
 
@@ -598,16 +599,31 @@ namespace emsphinx {
 				ps2[i] = std::pow(s2, Real(i));
 			} 
 
-			//fill table
-			Real* pK = table;//table + k * jMax * jMAx * 2
-			for(size_t k = 0; k < jMax; k++) {
-				Real* pKM = pK                  ;//table + k * jMax * jMax * 2 + m * jMax * 2
-				Real* pMK = table + k * jMax * 2;//table + m * jMax * jMax * 2 + k * jMax * 2
-				for(size_t m = 0; m <= k; m++) {
+			const size_t stride = fold ? fold : 1;
+			// Only multiples of the rotational fold contribute. Differentiation
+			// also uses the next two rows. Each recurrence supplies both k,m
+			// and m,k, so skip a pair only when neither row can contribute.
+			for(size_t k = 0; k < jMax; ++k) {
+				const bool keepK = k % stride <= adjacent;
+				for(size_t m = 0; m <= k; ++m) {
+					const bool keepM = m % stride <= adjacent;
+					if(!keepK && !keepM) continue;
+					Real* const pKM = table + (k * jMax + m) * jMax * 2;
+					Real* const pMK = table + (m * jMax + k) * jMax * 2;
 					//determine sign change for swapping k/m
 					int sign = 1;
 					int signN = (k-m) % 2 == 0 ? 1 : -1;//symmetry from eq 9
 					if(nB) std::swap(sign, signN);
+					const auto store = [&](size_t j, Real d, Real dN) {
+						if(keepK) {
+							pKM[2 * j    ] = d  * sign;
+							pKM[2 * j + 1] = dN * sign;
+						}
+						if(keepM && k != m) {
+							pMK[2 * j    ] = d  * signN;
+							pMK[2 * j + 1] = dN * signN;
+						}
+					};
 
 					//compute powers of cos/sin of beta / 2
 					const Real cn  = pc2[k+m];//std::pow(c2, k+m);//equation 20 for n = k+m for  t
@@ -619,55 +635,41 @@ namespace emsphinx {
 					const Real& ekm = pE[k * jMax + m];//e_km<Real>(k, m)
 					const Real d_kkm  = cn  * sn  * ekm;//equation 18, d^k_{k, m}(beta) for  t
 					const Real d_kkmN = cnN * snN * ekm;//equation 18, d^k_{k, m}(beta) for -t
-					pKM[k * 2 + 0] = d_kkm  * sign ;
-					pMK[k * 2 + 0] = d_kkm  * signN;//symmetry from eq 9
-					pKM[k * 2 + 1] = d_kkmN * sign ;
-					pMK[k * 2 + 1] = d_kkmN * signN;//symmetry from eq 9
+					store(k, d_kkm, d_kkmN);
 
 					if(k+1 < jMax) {//if j == k we're done
 						//compute second term for three term recursion 
-						const Real a_km  = a_kmFunc (k, m, t0);
-						const Real a_kmN = a_kmFuncN(k, m, tN);
+						const Real a_km  = isType0 ? a_km_0(k, m, t0) : a_km_2(k, m, t0);
+						const Real a_kmN = isType0 ? a_km_2(k, m, tN) : a_km_0(k, m, tN);
 						const Real d_k1km  = d_kkm  * a_km ;//equation 19, d^{k+1}_{k, m}(beta) for  t
 						const Real d_k1kmN = d_kkmN * a_kmN;//equation 19, d^{k+1}_{k, m}(beta) for -t
-						pKM[(k+1) * 2 + 0] = d_k1km  * sign ;
-						pMK[(k+1) * 2 + 0] = d_k1km  * signN;//symmetry from eq 9
-						pKM[(k+1) * 2 + 1] = d_k1kmN * sign ;
-						pMK[(k+1) * 2 + 1] = d_k1kmN * signN;//symmetry from eq 9
+						store(k+1, d_k1km, d_k1kmN);
 
 						if(k+2 < jMax) {//if j == k + 1 we're done
 							//recursively compute by degree to j
-							Real d_ikm;
-							Real d_i2km = d_kkm ;
-							Real d_i1km = d_k1km;
-							Real d_ikmN;
-							Real d_i2kmN = d_kkmN ;
-							Real d_i1kmN = d_k1kmN;
-
+							Real prev = d_k1km, prevN = d_k1kmN;
+							Real prev2 = d_kkm, prev2N = d_kkmN;
 							for(size_t i = k + 2; i < jMax; i++) {
-								const size_t idx = k * jMax * jMax + m * jMax + i;
-								d_ikm   = a_jkmFunc (pW[idx], i, k, m, t0) * d_i1km  - pB[idx] * d_i2km ;//equation 10, d^i_{k, m}(beta), precomputed (a/b)_jkm<Real>(i, k, m)
-								d_i2km  = d_i1km;
-								d_i1km  = d_ikm ;
-								d_ikmN  = a_jkmFuncN(pW[idx], i, k, m, tN) * d_i1kmN - pB[idx] * d_i2kmN;//equation 10, d^i_{k, m}(beta), precomputed (a/b)_jkm<Real>(i, k, m)
-								d_i2kmN = d_i1kmN;
-								d_i1kmN = d_ikmN ;
-								pKM[i * 2 + 0] = d_i1km  * sign ;
-								pMK[i * 2 + 0] = d_i1km  * signN;
-								pKM[i * 2 + 1] = d_i1kmN * sign ;
-								pMK[i * 2 + 1] = d_i1kmN * signN;
+								const size_t idx = (k * jMax + m) * jMax + i;
+								const Real a  = isType0 ? a_jkm_0_pre(pW[idx], i, k, m, t0) : a_jkm_2_pre(pW[idx], i, k, m, t0);
+								const Real aN = isType0 ? a_jkm_2_pre(pW[idx], i, k, m, tN) : a_jkm_0_pre(pW[idx], i, k, m, tN);
+								const Real d  = a  * prev  - pB[idx] * prev2;
+								const Real dN = aN * prevN - pB[idx] * prev2N;
+								store(i, d, dN);
+								prev2 = prev;
+								prev2N = prevN;
+								prev = d;
+								prevN = dN;
 							}
 						}
 					}
-
-					//increment table pointers
-					pKM += jMax        * 2;
-					pMK += jMax * jMax * 2;
 				}
-
-				//increment table pointers
-				pK += jMax * jMax * 2;
 			}
+		}
+
+		template <typename Real>
+		void dTablePre(const size_t jMax, const Real t, const bool nB, Real * const table, Real const * const pE, Real const * const pW, Real const * const pB) {
+			dTablePreRows(jMax, t, nB, table, pE, pW, pB, 1, 0);
 		}
 
 		//@brief      : fill precomputed factor tables for dTablePre

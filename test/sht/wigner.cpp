@@ -469,6 +469,29 @@ namespace emsphinx {
 			std::vector<Real> pE(size_t(bw * bw * bw)), pW(size_t(bw * bw * bw)), pB(size_t(bw * bw * bw));
 			dTablePreBuild((size_t)bw, pE.data(), pW.data(), pB.data());
 
+			// Refinement reads only rows at multiples of the fold and, for
+			// derivatives, their two neighbors. Poison all uncomputed entries.
+			const size_t side = size_t(bw);
+			for(bool negative : {false, true}) for(Real angle : {t, -t}) {
+				dTablePre(side, angle, negative, table.data(), pE.data(), pW.data(), pB.data());
+				for(size_t fold : {2u, 3u, 4u, 6u}) for(size_t adjacent : {0u, 2u}) {
+					std::vector<Real> rows(table.size(), std::numeric_limits<Real>::quiet_NaN());
+					dTablePreRows(side, angle, negative, rows.data(), pE.data(), pW.data(), pB.data(), fold, adjacent);
+					for(size_t k = 0; k < side; ++k) {
+						if(k % fold > adjacent) continue;
+						for(size_t m = 0; m < side; ++m) {
+							for(size_t j = std::max(k, m); j < side; ++j) {
+								const size_t i = ((k * side + m) * side + j) * 2;
+								if(rows[i] != table[i] || rows[i+1] != table[i+1]) {
+									os << "Incorrect Wigner row " << k << " at fold " << fold << '\n';
+									return false;
+								}
+							}
+						}
+					}
+				}
+			}
+
 			//test dTablePre(const size_t jMax, const Real t, const bool nB, Real * const table, Real const * const pE, Real const * const pW, Real const * const pB) for nB = false
 			dTablePre((size_t)bw, t, false, table.data(), pE.data(), pW.data(), pB.data());
 			for(int64_t k = 0; k < bw; k++) {

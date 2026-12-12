@@ -146,13 +146,24 @@ namespace emsphinx {
 
 			protected:
 
+				// Normalized phases prepare this once during construction. Correlators
+				// accepting arbitrary masters keep a separate, replaceable cache.
+				struct Master {
+					std::vector<std::complex<Real>> fmPre;
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+					cuda::DeviceBuffer<cufftDoubleComplex> device;
+#endif
+				};
+				void prepareMaster(Master& master, const std::complex<Real>* flm);
+
 				//@brief    : compute the cross correlation between two spherical functions
 				//@param flm: spherical harmonic coefficients for the first function
 				//@param gln: spherical harmonic coefficients for the second function
 				//@param fMr: true/false if there is/isn't a mirror plane in the first fuction
 				//@param fNf: rotational symmetry about z axis in first function (1 for no rotational symmetry)
 				//@param pXc: location to write cross correlation
-					void compute(std::complex<Real> const * const flm, std::complex<Real> const * const gln, const bool fMr, const size_t fNf, Real * const pXc);
+				//@param master: shared reference coefficients, if fixed for this phase
+				void compute(std::complex<Real> const * const flm, std::complex<Real> const * const gln, const bool fMr, const size_t fNf, Real * const pXc, const Master* master = nullptr);
 
 				//@brief : find the maximum cross correlation grid point
 				//@return: index of maximum cross correlation from previous call to correlate
@@ -161,11 +172,6 @@ namespace emsphinx {
 					//@brief : ensure host xc buffer is synchronized from device when needed
 					//@return: true if host xc is valid after return
 					bool syncXcHost() const;
-
-					//@brief    : lazily precompute flm * d(j,k,m) lookup for faster repeated correlations
-					//@param flm: spherical harmonic coefficients for the first function
-					//@param mBw: active bandwidth
-					void ensurePrecomputedFm(std::complex<Real> const * const flm, const size_t mBw);
 
 					struct Constants;//helper struct to hold read only constants
 					const size_t                           bw   ;//maximum bandwidth to use (exclusive)
@@ -176,21 +182,23 @@ namespace emsphinx {
 					fft::SepRealFFT3D<Real>                plan ;//per-correlator FFT plan/state to avoid cross-thread serialization
 					std::vector< std::complex<Real> >      fm   ;//2d lookup table to hold \hat{f}(j,m) * d^j_{m, k} for all j and m (for any given k)
 					bool                                   precomputeFmEnabled;//cache flm*wigner terms across patterns
-					mutable std::complex<Real> const *     fmPrePtr;//current flm pointer cached in fmPre
-					mutable std::vector< std::complex<Real> > fmPre;//3d lookup [k][m][j] when precompute is enabled
+					const std::complex<Real>* cachedFlm = nullptr;
+					Master cache;
 					std::vector< std::complex<Real> >      gn   ;//1d lookup table to hold \bar{\hat{g}(j,n)} * d^j_{k,n} for all j (for any given k and n)
 				std::vector< uint_fast8_t >            nz0  ;//reusable systemic-zero mask for even n parity
 				std::vector< uint_fast8_t >            nz1  ;//reusable systemic-zero mask for odd  n parity
 				fft::vector< std::complex<Real> >      fxc  ;//fft of cross correlation (in fftw multi dimensional real format)
 				mutable fft::vector<      Real  >      xc   ;//real space cross correlation (this is what we're after)
+				struct BetaKey {
+					Real angle = 0;
+					size_t bandwidth = 0, fold = 0, adjacent = 0;
+				} betaKey;
 				std::vector<              Real  >      dBeta;//wigner (lowercase) d lookup table for arbitrary beta (for realspace refinement)
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 					mutable bool                              xcDevValid;//is current xc stored on device
 					mutable bool                              xcHostValid;//is current xc stored in host xc vector
 					bool                                      gpuComputeEnabled;//experimental full device assembly path
-					std::complex<Real> const* gpuMasterHost = nullptr;
-					cuda::DeviceBuffer<cufftDoubleComplex> dMaster, dGln;
-					cuda::DeviceBuffer<double> dWigD;
+					cuda::DeviceBuffer<cufftDoubleComplex> dGln;
 #endif
 				};
 
@@ -322,6 +330,9 @@ namespace emsphinx {
 			//these members could be shared across threads since they should be read only after construction
 			// const size_t                      bw  ;//maximum bandwidth to use (exclusive)
 			// const size_t                      sl  ;//side length of grid in euler space (2 * bandWidth - 1)
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+			cuda::DeviceBuffer<double> deviceWigD;
+#endif
 			std::vector<              Real  > wigD;//lookup table for wigner d functions
 			std::vector<              Real  > wigE;//lookup table for dTablePre
 			std::vector<              Real  > wigW;//lookup table for dTablePre
@@ -337,6 +348,7 @@ namespace emsphinx {
 		template <typename Real>
 		struct NormalizedCorrelator<Real>::Constants {
 			//these members could be shared across threads since they should be read only after construction
+			typename Correlator<Real>::Master master;
 			std::vector<              Real  > rDen;//reciprocal of denominator for normalization over euler angle grid (computed via equation 8 in reference)
 			fft::vector< std::complex<Real> > flm ;//spherical harmonic coefficients for the reference function
 			fft::vector< std::complex<Real> > flm2;//spherical harmonic coefficients for the reference (function^2)
@@ -400,6 +412,25 @@ namespace emsphinx {
 					return 1;
 				}
 
+				// Store each symmetry-related entry exactly once. The batched inverse
+				// consumes [m/step][n][k], the standard inverse consumes [k][n][m].
+				__device__ inline void storeSpectrum(cufftDoubleComplex* fxc, int side, int half, int step,
+				                                     bool packed, int k, int n, int m,
+				                                     double re, double im, double ncRe, double ncIm) {
+					const size_t kStride = packed ? 1 : size_t(side) * half;
+					const size_t nStride = packed ? side : half;
+					const size_t offset = packed ? size_t(m / step) * side * side : size_t(m);
+					const size_t pk = offset + k * kStride;
+					const size_t nk = offset + (side - k) * kStride;
+					const size_t pn = n * nStride;
+					const size_t nn = (side - n) * nStride;
+					const double sign = ((m + n) & 1) ? -1.0 : 1.0;
+					fxc[pk + pn] = {re, im};
+					if(k) fxc[nk + pn] = {sign * re, sign * im};
+					if(n) fxc[pk + nn] = {sign * ncRe, sign * ncIm};
+					if(k && n) fxc[nk + nn] = {ncRe, ncIm};
+				}
+
 				//@brief : build half-complex cross-correlation spectra directly on device
 				//@note  : computes only non-negative (k,n,m) octant and fills symmetry-related entries
 				__global__ inline void buildSpectrumNaiveKernel(
@@ -411,7 +442,7 @@ namespace emsphinx {
 					const int slP,
 					const int bwP,
 					const int mStep,
-					const bool fMir
+					const bool fMir, const bool packed
 				) {
 					const size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
 					const int mCount = (bw + mStep - 1) / mStep;
@@ -426,7 +457,7 @@ namespace emsphinx {
 					if(m >= bw) return;
 
 					const int start0 = max(m, max(k, n));
-					// Match ensurePrecomputedFm: the master reads [m][k][j], the pattern [k][n][j].
+					// Match prepareMaster: the master reads [m][k][j], the pattern [k][n][j].
 					const int wigKmBase = (m * bw + k) * bw;
 					const int wigKnBase = (k * bw + n) * bw;
 					const int flmBase = m * bw;
@@ -505,36 +536,7 @@ namespace emsphinx {
 						}
 					}
 
-					const bool match = ((m + n) & 1) == 0;
-					const bool posK  = k > 0;
-					const bool posN  = n > 0;
-					const bool posKN = posK && posN;
-					const size_t plane = size_t(slP) * size_t(bwP);
-					const size_t pK = size_t(k) * plane;
-					const size_t nK = size_t(slP - k) * plane;
-					const size_t rowP = size_t(n) * size_t(bwP);
-					const size_t rowN = size_t(slP - n) * size_t(bwP);
-					const size_t mOff = size_t(m);
-
-					fxc[pK + rowP + mOff].x = vRe;
-					fxc[pK + rowP + mOff].y = vIm;
-					if(posKN) {
-						fxc[nK + rowN + mOff].x = vncRe;
-						fxc[nK + rowN + mOff].y = vncIm;
-						const double s = match ? 1.0 : -1.0;
-						fxc[nK + rowP + mOff].x = s * vRe;
-						fxc[nK + rowP + mOff].y = s * vIm;
-						fxc[pK + rowN + mOff].x = s * vncRe;
-						fxc[pK + rowN + mOff].y = s * vncIm;
-					} else if(posK) {
-						const double s = match ? 1.0 : -1.0;
-						fxc[nK + rowP + mOff].x = s * vRe;
-						fxc[nK + rowP + mOff].y = s * vIm;
-					} else if(posN) {
-						const double s = match ? 1.0 : -1.0;
-						fxc[pK + rowN + mOff].x = s * vncRe;
-						fxc[pK + rowN + mOff].y = s * vncIm;
-					}
+					storeSpectrum(fxc, slP, bwP, mStep, packed, k, n, m, vRe, vIm, vncRe, vncIm);
 				}
 
 				//@brief : device spectrum build that reuses precomputed fm = flm*d(j,k,m)
@@ -547,7 +549,7 @@ namespace emsphinx {
 					const int slP,
 					const int bwP,
 					const int mStep,
-					const bool fMir
+					const bool fMir, const bool packed
 				) {
 					const size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
 					const int mCount = (bw + mStep - 1) / mStep;
@@ -634,36 +636,7 @@ namespace emsphinx {
 						}
 					}
 
-					const bool match = ((m + n) & 1) == 0;
-					const bool posK  = k > 0;
-					const bool posN  = n > 0;
-					const bool posKN = posK && posN;
-					const size_t plane = size_t(slP) * size_t(bwP);
-					const size_t pK = size_t(k) * plane;
-					const size_t nK = size_t(slP - k) * plane;
-					const size_t rowP = size_t(n) * size_t(bwP);
-					const size_t rowN = size_t(slP - n) * size_t(bwP);
-					const size_t mOff = size_t(m);
-
-					fxc[pK + rowP + mOff].x = vRe;
-					fxc[pK + rowP + mOff].y = vIm;
-					if(posKN) {
-						fxc[nK + rowN + mOff].x = vncRe;
-						fxc[nK + rowN + mOff].y = vncIm;
-						const double s = match ? 1.0 : -1.0;
-						fxc[nK + rowP + mOff].x = s * vRe;
-						fxc[nK + rowP + mOff].y = s * vIm;
-						fxc[pK + rowN + mOff].x = s * vncRe;
-						fxc[pK + rowN + mOff].y = s * vncIm;
-					} else if(posK) {
-						const double s = match ? 1.0 : -1.0;
-						fxc[nK + rowP + mOff].x = s * vRe;
-						fxc[nK + rowP + mOff].y = s * vIm;
-					} else if(posN) {
-						const double s = match ? 1.0 : -1.0;
-						fxc[pK + rowN + mOff].x = s * vncRe;
-						fxc[pK + rowN + mOff].y = s * vncIm;
-					}
+					storeSpectrum(fxc, slP, bwP, mStep, packed, k, n, m, vRe, vIm, vncRe, vncIm);
 				}
 
 					//@brief : fused device spectrum build for fmPre using gn in shared memory
@@ -677,7 +650,7 @@ namespace emsphinx {
 						const int slP,
 						const int bwP,
 						const int mStep,
-						const bool fMir
+						const bool fMir, const bool packed
 					) {
 						extern __shared__ cufftDoubleComplex gnShared[];
 						const int n = int(blockIdx.x);
@@ -701,15 +674,6 @@ namespace emsphinx {
 						__syncthreads();
 
 						const int mCount = (bw + mStep - 1) / mStep;
-						const size_t plane = size_t(slP) * size_t(bwP);
-						const size_t pK = size_t(k) * plane;
-						const size_t nK = size_t(slP - k) * plane;
-						const size_t rowP = size_t(n) * size_t(bwP);
-						const size_t rowN = size_t(slP - n) * size_t(bwP);
-						const bool posK  = k > 0;
-						const bool posN  = n > 0;
-						const bool posKN = posK && posN;
-
 						for(int mi = int(threadIdx.x); mi < mCount; mi += int(blockDim.x)) {
 							const int m = mi * mStep;
 							if(m >= bw) continue;
@@ -771,27 +735,7 @@ namespace emsphinx {
 								}
 							}
 
-							const bool match = ((m + n) & 1) == 0;
-							const size_t mOff = size_t(m);
-							fxc[pK + rowP + mOff].x = vRe;
-							fxc[pK + rowP + mOff].y = vIm;
-							if(posKN) {
-								fxc[nK + rowN + mOff].x = vncRe;
-								fxc[nK + rowN + mOff].y = vncIm;
-								const double s = match ? 1.0 : -1.0;
-								fxc[nK + rowP + mOff].x = s * vRe;
-								fxc[nK + rowP + mOff].y = s * vIm;
-								fxc[pK + rowN + mOff].x = s * vncRe;
-								fxc[pK + rowN + mOff].y = s * vncIm;
-							} else if(posK) {
-								const double s = match ? 1.0 : -1.0;
-								fxc[nK + rowP + mOff].x = s * vRe;
-								fxc[nK + rowP + mOff].y = s * vIm;
-							} else if(posN) {
-								const double s = match ? 1.0 : -1.0;
-								fxc[pK + rowN + mOff].x = s * vncRe;
-								fxc[pK + rowN + mOff].y = s * vncIm;
-							}
+							storeSpectrum(fxc, slP, bwP, mStep, packed, k, n, m, vRe, vIm, vncRe, vncIm);
 						}
 					}
 #endif
@@ -807,9 +751,22 @@ namespace emsphinx {
 			wigW(bw * bw * bw),
 			wigB(bw * bw * bw)
 		{
-				(void)fs;
-				wigner::dTable<Real>(bw, wigD.data(), true);
-				wigner::dTablePreBuild<Real>(bw, wigE.data(), wigW.data(), wigB.data());
+			(void)fs;
+			wigner::dTable<Real>(bw, wigD.data(), true);
+			wigner::dTablePreBuild<Real>(bw, wigE.data(), wigW.data(), wigB.data());
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+			if constexpr(std::is_same<Real, double>::value) {
+				const auto& options = runtimeOptions();
+				if(options.computeBackend == ComputeBackend::GPU && options.fftBackend == FFTBackend::CuFFTPreferred) {
+					if(deviceWigD.reserve(wigD.size()) != cudaSuccess ||
+					   cudaMemcpy(deviceWigD.get(), wigD.data(), wigD.size() * sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess ||
+					   cudaStreamSynchronize(nullptr) != cudaSuccess) {
+						deviceWigD.reset();
+						fft::detail::warnCufftFallback("failed to upload Wigner coefficients");
+					}
+				}
+			}
+#endif
 		}
 
 		template <typename Real>
@@ -822,8 +779,6 @@ namespace emsphinx {
 			plan (slP, fft::flag::Plan::Patient             ),
 			fm   (bw * bw                                   ),
 			precomputeFmEnabled(runtimeOptions().precomputeFm),
-			fmPrePtr(nullptr                                ),
-			fmPre (),
 			gn   (bw                                        ),
 			nz0  (bwP                                       ),
 			nz1  (bwP                                       ),
@@ -833,7 +788,7 @@ namespace emsphinx {
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			, xcDevValid(false)
 			, xcHostValid(true )
-			, gpuComputeEnabled(runtimeOptions().computeBackend == ComputeBackend::GPU)
+			, gpuComputeEnabled(xcLut->deviceWigD.get() != nullptr)
 #endif
 		{}
 
@@ -847,8 +802,6 @@ namespace emsphinx {
 			plan (slP, fft::flag::Plan::Patient             ),
 			fm   (rhs.fm.size()                             ),
 			precomputeFmEnabled(rhs.precomputeFmEnabled     ),
-			fmPrePtr(nullptr                                ),
-			fmPre (),
 			gn   (rhs.gn.size()                             ),
 			nz0  (rhs.nz0.size()                            ),
 			nz1  (rhs.nz1.size()                            ),
@@ -863,23 +816,38 @@ namespace emsphinx {
 		{}
 
 		template <typename Real>
-		void Correlator<Real>::ensurePrecomputedFm(std::complex<Real> const * const flm, const size_t mBw) {
-			if(!precomputeFmEnabled) return;
-			if(fmPrePtr == flm && fmPre.size() == mBw * mBw * mBw) return;
-
-			fmPre.assign(mBw * mBw * mBw, std::complex<Real>(0));
-			for(size_t k = 0; k < mBw; ++k) {
-				Real const * pWig = xcLut->wigD.data() + k * bw;
-				for(size_t m = 0; m < mBw; ++m) {
-					const size_t start = std::max(k, m);
-					const size_t base = (k * mBw + m) * mBw;
-					for(size_t j = start; j < mBw; ++j) {
-						fmPre[base + j] = flm[m * bw + j] * pWig[j];
+		void Correlator<Real>::prepareMaster(Master& master, const std::complex<Real>* flm) {
+			auto& fmPre = master.fmPre;
+			if(precomputeFmEnabled) {
+				fmPre.assign(bw * bw * bw, std::complex<Real>(0));
+				for(size_t k = 0; k < bw; ++k) {
+					Real const * pWig = xcLut->wigD.data() + k * bw;
+					for(size_t m = 0; m < bw; ++m) {
+						const size_t start = std::max(k, m);
+						const size_t base = (k * bw + m) * bw;
+						for(size_t j = start; j < bw; ++j) {
+							fmPre[base + j] = flm[m * bw + j] * pWig[j];
+						}
+						pWig += bw * bw;
 					}
-					pWig += bw * bw;
 				}
 			}
-			fmPrePtr = flm;
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+			if constexpr(std::is_same<Real, double>::value) {
+				auto* st = plan.gpuState.get();
+				if(gpuComputeEnabled && st && st->ready) {
+					const size_t count = precomputeFmEnabled ? fmPre.size() : bw * bw;
+					if(master.device.reserve(count) != cudaSuccess ||
+					   cudaMemcpyAsync(master.device.get(), precomputeFmEnabled ? fmPre.data() : flm,
+					                   count * sizeof(*flm), cudaMemcpyHostToDevice, st->stream.get()) != cudaSuccess ||
+					   cudaStreamSynchronize(st->stream.get()) != cudaSuccess) {
+						master.device.reset();
+						gpuComputeEnabled = false;
+						fft::detail::warnCufftFallback("failed to upload master coefficients");
+					}
+				}
+			}
+#endif
 		}
 
 		//@brief : ensure host xc buffer is synchronized from device when needed
@@ -1264,7 +1232,7 @@ namespace emsphinx {
 		//@param fNf: rotational symmetry about z axis in first function (1 for no rotational symmetry)
 		//@param pXc: location to write cross correlation
 		template <typename Real>
-		void Correlator<Real>::compute(std::complex<Real> const * const flm, std::complex<Real> const * const gln, const bool fMr, const size_t fNf, Real * const pXc) {
+		void Correlator<Real>::compute(std::complex<Real> const * const flm, std::complex<Real> const * const gln, const bool fMr, const size_t fNf, Real * const pXc, const Master* master) {
 			//naive implementation (no symmetry) to make summation clear
 			//this also assumes no zero padding
 			/*
@@ -1314,70 +1282,66 @@ namespace emsphinx {
 			const bool   mirror  = fMir || gMir;//is there at least 1 mirror
 			const bool outIsLocalXc = (pXc == xc.data());
 			const bool useFmPre = precomputeFmEnabled;
-			if(useFmPre) ensurePrecomputedFm(flm, mBw);
+			if(!master) {
+				if(cachedFlm != flm) {
+					prepareMaster(cache, flm);
+					cachedFlm = flm;
+				}
+				master = &cache;
+			}
+			const auto& fmPre = master->fmPre;
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			if constexpr(std::is_same<Real, double>::value) {
 				auto* st = plan.gpuState.get();
-				if(gpuComputeEnabled && st && st->ready) {
+				if(gpuComputeEnabled && st && st->ready && master->device.get()) {
 					const size_t coeffCount = mBw * mBw;
-					const size_t wigCount = coeffCount * mBw;
-					const size_t masterCount = useFmPre ? wigCount : coeffCount;
-					const int mStep = int(flmFold);
+					const auto* dMaster = master->device.get();
+					const auto* dWigD = xcLut->deviceWigD.get();
+					const int mStep = int(std::min(flmFold, mBw));
 					const auto stream = st->stream.get();
-					auto* spectrum = st->dSpec.get();
+					const size_t mCount = (mBw + mStep - 1) / mStep;
 					const auto& options = runtimeOptions();
+					const bool packed = mStep > 1 && options.gpuBatchedFft && st->preparePacked(int(mCount), mStep);
+					auto* spectrum = st->dSpec.get();
 					const bool shared = useFmPre && options.gpuGnShared;
 
-					// Each worker owns its stream and scratch. Only the master changes between phases.
 					auto assemble = [&]() -> cudaError_t {
-						if(!gpuMasterHost) {
-							auto err = dMaster.reserve(masterCount);
-							if(err != cudaSuccess) return err;
-							err = dGln.reserve(coeffCount);
-							if(err != cudaSuccess) return err;
-							err = dWigD.reserve(wigCount);
-							if(err != cudaSuccess) return err;
-							err = cudaMemcpyAsync(dWigD.get(), xcLut->wigD.data(), wigCount * sizeof(double), cudaMemcpyHostToDevice, stream);
-							if(err != cudaSuccess) return err;
-						}
-						if(!gpuMasterHost || bwP > mBw || slP > 2 * mBw - 1 || mStep > 1) {
-							auto err = cudaMemsetAsync(spectrum, 0, slP * slP * bwP * sizeof(*spectrum), stream);
+						auto err = dGln.reserve(coeffCount);
+						if(err != cudaSuccess) return err;
+						// Packed planes contain no missing m orders. Only padded k,n
+						// rows need clearing when the grid exceeds the bandwidth.
+						if(slP > 2 * mBw - 1 || (!packed && mStep > 1)) {
+							const size_t count = slP * slP * (packed ? mCount : bwP);
+							err = cudaMemsetAsync(spectrum, 0, count * sizeof(*spectrum), stream);
 							if(err != cudaSuccess) return err;
 						}
-						if(gpuMasterHost != flm) {
-							auto err = cudaMemcpyAsync(dMaster.get(), useFmPre ? fmPre.data() : flm,
-							                           masterCount * sizeof(*flm), cudaMemcpyHostToDevice, stream);
-							if(err != cudaSuccess) return err;
-							gpuMasterHost = flm;
-						}
-						auto err = cudaMemcpyAsync(dGln.get(), gln, coeffCount * sizeof(*gln), cudaMemcpyHostToDevice, stream);
+						err = cudaMemcpyAsync(dGln.get(), gln, coeffCount * sizeof(*gln), cudaMemcpyHostToDevice, stream);
 						if(err != cudaSuccess) return err;
 
 						const int threads = options.gpuThreadsPerBlock;
-						const size_t mCount = (mBw + mStep - 1) / mStep;
 						const int blocks = int((coeffCount * mCount + threads - 1) / threads);
 						if(shared) {
 							const dim3 grid{unsigned(mBw), unsigned(mBw), 1};
 							const int fusedThreads = std::min(threads, 128);
 							detail::buildSpectrumFmPreGnSharedKernel<<<grid, fusedThreads, mBw * sizeof(cufftDoubleComplex), stream>>>(
-								dMaster.get(), dGln.get(), dWigD.get(), spectrum, int(mBw), int(slP), int(bwP), mStep, fMir);
+								dMaster, dGln.get(), dWigD, spectrum, int(mBw), int(slP), int(bwP), mStep, fMir, packed);
 						} else if(useFmPre) {
 							detail::buildSpectrumFmPreKernel<<<blocks, threads, 0, stream>>>(
-								dMaster.get(), dGln.get(), dWigD.get(), spectrum, int(mBw), int(slP), int(bwP), mStep, fMir);
+								dMaster, dGln.get(), dWigD, spectrum, int(mBw), int(slP), int(bwP), mStep, fMir, packed);
 						} else {
 							detail::buildSpectrumNaiveKernel<<<blocks, threads, 0, stream>>>(
-								dMaster.get(), dGln.get(), dWigD.get(), spectrum, int(mBw), int(slP), int(bwP), mStep, fMir);
+								dMaster, dGln.get(), dWigD, spectrum, int(mBw), int(slP), int(bwP), mStep, fMir, packed);
 						}
 						return cudaGetLastError();
 					};
 
 					const auto error = assemble();
-					if(error == cudaSuccess && st->inverseDevice(outIsLocalXc ? nullptr : pXc, flmFold, !outIsLocalXc)) {
+					if(error == cudaSuccess && st->inverseDevice(outIsLocalXc ? nullptr : pXc, mStep, !outIsLocalXc, packed)) {
 						static std::once_flag active;
 						std::call_once(active, [=]() {
 							const char* mode = shared ? "fm-pre+gn-shared" : (useFmPre ? "fm-pre" : "device spectrum");
-							detail::logGpuDebug(std::string("GPU cross-correlation assembly path active (") + mode + " + device inverse)");
+							detail::logGpuDebug(std::string("GPU cross-correlation assembly path active (") + mode + (packed ? " + batched inverse)" : " + device inverse)"));
 						});
 						xcDevValid = outIsLocalXc;
 						xcHostValid = false;
@@ -1385,9 +1349,7 @@ namespace emsphinx {
 					}
 
 					if(st->ready) cudaStreamSynchronize(stream);
-					dMaster.reset();
 					dGln.reset();
-					dWigD.reset();
 					gpuComputeEnabled = false;
 					fft::detail::warnCufftFallback(std::string("GPU cross-correlation assembly disabled: ") +
 						(error == cudaSuccess ? "inverse failed" : cudaGetErrorString(error)));
@@ -1633,11 +1595,17 @@ namespace emsphinx {
 			const bool deg = std::fabs(std::fabs(t) - Real(1)) < std::numeric_limits<Real>::epsilon();//is beta nearly +/- pi?
 			const bool nB = std::signbit(beta);
 			const Real csc = Real(1) / std::sqrt(Real(1) - t * t) * (nB ? -1 : 1);//csc(beta), cot(beta) is csc * t
-			// wigner::dTable   (mBW, t, nB, dBeta.data());//compute wigner (lowercase) d(beta) once
-			wigner::dTablePre(mBW, t, nB, dBeta.data(), xcLut->wigE.data(), xcLut->wigW.data(), xcLut->wigB.data());//compute wigner (lowercase) d(beta) once
+			const size_t flmFold = std::max(size_t(1), fNf);
+			const size_t adjacent = der ? 2 : 0;
+			// The two window correlations for normalization use the same beta.
+			if(betaKey.bandwidth != mBW || betaKey.fold != flmFold || betaKey.adjacent < adjacent ||
+			   betaKey.angle != beta || std::signbit(betaKey.angle) != nB) {
+				wigner::dTablePreRows(mBW, t, nB, dBeta.data(), xcLut->wigE.data(),
+				                      xcLut->wigW.data(), xcLut->wigB.data(), flmFold, adjacent);
+				betaKey = {beta, mBW, flmFold, adjacent};
+			}
 
 			//build symmetry information
-			const size_t flmFold = fNf;//rotational symmetry of flm about z axis (flm[m*bw+j] == 0 if m % flmFold != 0)
 			const size_t glnFold = 1  ;//rotational symmetry of gln about z axis (gln[n*bw+j] == 0 if n % glnFold != 0)
 			const bool fMir = fMr  ;//true/false if (flm[m*bw+j] == 0 if (m+j) % 2 != 0)
 			const bool gMir = false;//true/false if (gln[n*bw+j] == 0 if (n+j) % 2 != 0)
@@ -1862,7 +1830,7 @@ namespace emsphinx {
 		template <typename Real>
 		Real NormalizedCorrelator<Real>::correlate(std::complex<Real> const * const gln, Real * const eu, const bool ref, const Real eps) {
 			//compute cross correlation on euler grid
-			Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, Correlator<Real>::xc.data());
+			Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, Correlator<Real>::xc.data(), &ncLut->master);
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			//fast path for normalized correlation: keep normalization and argmax on device
@@ -1906,7 +1874,7 @@ namespace emsphinx {
 			//fallback path: host-side normalization
 			if(!Correlator<Real>::syncXcHost()) {
 				// Device assembly leaves the host spectrum stale. Rebuild it after a device failure.
-				Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, Correlator<Real>::xc.data());
+				Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, Correlator<Real>::xc.data(), &ncLut->master);
 				if(!Correlator<Real>::syncXcHost()) throw std::runtime_error("failed to download correlation grid");
 			}
 
@@ -1956,10 +1924,11 @@ namespace emsphinx {
 			nf  (fNf                                                         ) //save reference rotational symmetry
 		{
 			//first compute window function correlated with reference function
-			cor->compute(flm, mlm, mr, nf, rDen.data());//store result in rDen array
+			cor->prepareMaster(master, this->flm.data());
+			cor->compute(this->flm.data(), mlm, mr, nf, rDen.data(), &master);//store result in rDen array
 
 			//next compute window function correlated with reference function^2
-			cor->compute(flm2, mlm, mr, nf, cor->xc.data());//store result in working array of cor
+			cor->compute(this->flm2.data(), mlm, mr, nf, cor->xc.data());//store result in working array of cor
 			if(!cor->syncXcHost()) throw std::runtime_error("failed to download normalization grid");
 
 			//finally compute the integral of the window function
@@ -1975,7 +1944,8 @@ namespace emsphinx {
 			if constexpr(std::is_same<Real, double>::value) {
 				if(runtimeOptions().gpuNormFast && cor->plan.gpuState && cor->plan.gpuState->ready) {
 					if(cudaSuccess != dRDen.reserve(rDen.size()) ||
-					   cudaSuccess != cudaMemcpy(dRDen.get(), rDen.data(), rDen.size() * sizeof(double), cudaMemcpyHostToDevice)) {
+					   cudaSuccess != cudaMemcpyAsync(dRDen.get(), rDen.data(), rDen.size() * sizeof(double), cudaMemcpyHostToDevice, cor->plan.gpuState->stream.get()) ||
+					   cudaSuccess != cudaStreamSynchronize(cor->plan.gpuState->stream.get())) {
 						dRDen.reset();
 						fft::detail::warnCufftFallback("failed to upload normalized denominator");
 					}

@@ -17,6 +17,7 @@ struct RuntimeOptions {
     const ComputeBackend computeBackend;
     const ShtPrecision shtPrecision;
     const bool cufftFull3d;
+    const bool gpuBatchedFft;
     const bool gpuDebug;
     const bool gpuGnShared;
     const bool precomputeFm;
@@ -34,6 +35,7 @@ struct RuntimeOptions {
         computeBackend(isOne(lookup("EMSPHINX_GPU_COMPUTE")) ? ComputeBackend::GPU : ComputeBackend::CPU),
         shtPrecision(isOne(lookup("EMSPHINX_MIXED_SHT")) ? ShtPrecision::Mixed : ShtPrecision::Native),
         cufftFull3d(!isZero(lookup("EMSPHINX_CUFFT_FULL3D"))),
+        gpuBatchedFft(!isZero(lookup("EMSPHINX_GPU_BATCHED_FFT"))),
         gpuDebug(isOne(lookup("EMSPHINX_GPU_DEBUG"))),
         gpuGnShared(!isZero(lookup("EMSPHINX_GPU_GN_PRE"))),
         precomputeFm(!isZero(lookup("EMSPHINX_PRECOMP_FM"))),

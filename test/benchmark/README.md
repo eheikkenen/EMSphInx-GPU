@@ -65,7 +65,9 @@ of their time reading the scan or setting up the GPU.
 
 ## Repeat GPU benchmarks
 
-See the [phase 3.4 baseline](phase-3.4.md) for measured results and limitations.
+See the [phase 3.4 baseline](phase-3.4.md) and the
+[phase 3.5 results](phase-3.5.md) for measured throughput, GPU traces and
+numerical comparisons.
 
 Run from the repository root using Python 3.8 or newer. Each `--case`
 sets bandwidth, worker count and batch size. A batch size of zero enables

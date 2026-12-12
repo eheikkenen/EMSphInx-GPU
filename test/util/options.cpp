@@ -28,7 +28,7 @@ int main() {
 #endif
     check(defaults.computeBackend == ComputeBackend::CPU, "default compute backend");
     check(defaults.shtPrecision == ShtPrecision::Native, "default SHT precision");
-    check(defaults.cufftFull3d && defaults.gpuGnShared && defaults.precomputeFm
+    check(defaults.cufftFull3d && defaults.gpuBatchedFft && defaults.gpuGnShared && defaults.precomputeFm
           && defaults.gpuNormFast && defaults.ompAffinityDefaults, "enabled defaults");
     check(!defaults.gpuDebug && !defaults.gpuBackproject && !defaults.profileStages, "disabled defaults");
     check(defaults.gpuThreadsPerBlock == 256 && defaults.batchScale == 1.0, "default tuning values");
@@ -36,6 +36,7 @@ int main() {
     env = {
         {"EMSPHINX_USE_CUFFT", "0"},
         {"EMSPHINX_GPU_COMPUTE", "1"},
+        {"EMSPHINX_GPU_BATCHED_FFT", "0"},
         {"EMSPHINX_MIXED_SHT", "1"},
         {"EMSPHINX_CUFFT_FULL3D", "0"},
         {"EMSPHINX_GPU_DEBUG", "1"},
@@ -52,7 +53,7 @@ int main() {
     check(configured.fftBackend == FFTBackend::FFTW, "cuFFT disable override");
     check(configured.computeBackend == ComputeBackend::GPU, "GPU compute opt-in");
     check(configured.shtPrecision == ShtPrecision::Mixed, "mixed precision opt-in");
-    check(!configured.cufftFull3d && !configured.gpuGnShared && !configured.precomputeFm
+    check(!configured.cufftFull3d && !configured.gpuBatchedFft && !configured.gpuGnShared && !configured.precomputeFm
           && !configured.gpuNormFast && !configured.ompAffinityDefaults, "disable overrides");
     check(configured.gpuDebug && configured.gpuBackproject && configured.profileStages, "enable overrides");
     check(configured.gpuThreadsPerBlock == 128 && configured.batchScale == 2.5, "numeric prefixes");

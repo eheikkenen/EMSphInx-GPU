@@ -132,12 +132,17 @@ foreach(target IN ITEMS ${unit_tests} TestDict TestDiag)
 endforeach()
 
 if(EMSPHINX_CUFFT_LIBRARIES)
-    # Exercise on-the-fly Wigner products as well as the cached path.
-    set(work "${CMAKE_CURRENT_BINARY_DIR}/work/TestXCorrUncached")
-    file(MAKE_DIRECTORY "${work}")
-    add_test(NAME TestXCorrUncached COMMAND TestXCorr WORKING_DIRECTORY "${work}")
-    set_tests_properties(TestXCorrUncached PROPERTIES ENVIRONMENT
-        "XDG_DATA_HOME=${work};EMSPHINX_USE_CUFFT=1;EMSPHINX_GPU_COMPUTE=1;EMSPHINX_PRECOMP_FM=0")
+    # Exercise on-the-fly Wigner products and both cached CUDA kernels.
+    function(add_gpu_xcorr_test name precompute shared)
+        set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${name}")
+        file(MAKE_DIRECTORY "${work}")
+        add_test(NAME ${name} COMMAND TestXCorr WORKING_DIRECTORY "${work}")
+        set_tests_properties(${name} PROPERTIES ENVIRONMENT
+            "XDG_DATA_HOME=${work};EMSPHINX_USE_CUFFT=1;EMSPHINX_GPU_COMPUTE=1;EMSPHINX_PRECOMP_FM=${precompute};EMSPHINX_GPU_GN_PRE=${shared};EMSPHINX_GPU_BATCHED_FFT=1")
+    endfunction()
+    add_gpu_xcorr_test(TestXCorrUncached 0 0)
+    add_gpu_xcorr_test(TestXCorrCached 1 0)
+    add_gpu_xcorr_test(TestXCorrShared 1 1)
 endif()
 
 add_subdirectory(benchmark)

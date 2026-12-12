@@ -46,6 +46,8 @@
 #include <stdexcept>
 #ifdef EMSPHINX_USE_CUFFT
 #include <atomic>
+#include <new>
+#include <numeric>
 #include "cuda_resources.hpp"
 #include "portability/options.hpp"
 #include <cufft.h>
@@ -537,6 +539,25 @@ namespace fft {
 				cufftHandle handle = 0;
 			};
 
+			// The two complex transforms only visit nonzero m planes. Reinsert
+			// symmetry gaps when writing the half spectrum for the real transform.
+			__global__ inline void expandSpectrum(const cufftDoubleComplex* packed,
+			                                    cufftDoubleComplex* spectrum, int n, int h, int step, int planes) {
+				const int k = blockIdx.y;
+				const int y = blockIdx.x;
+				for(int m = threadIdx.x; m < h; m += blockDim.x) {
+					const int plane = m / step;
+					const bool active = plane < planes && plane * step == m;
+					spectrum[(size_t(k) * n + y) * h + m] = active
+						? packed[(size_t(k) * planes + plane) * n + y] : cufftDoubleComplex{0, 0};
+				}
+			}
+
+			__global__ inline void repeatRows(double* signal, int n, int period) {
+				auto* row = signal + (size_t(blockIdx.y) * n + blockIdx.x) * n;
+				for(int x = period + threadIdx.x; x < n; x += blockDim.x) row[x] = row[x % period];
+			}
+
 			struct CufftSepRealFFT3DDoubleState {
 				int vN = 0;
 				int vH = 0;
@@ -546,13 +567,24 @@ namespace fft {
 				emsphinx::cuda::DeviceBuffer<size_t> dGatherIdx;
 				emsphinx::cuda::DeviceBuffer<double> dGatherVal;
 				emsphinx::cuda::DeviceBuffer<unsigned char> dReduceTmp;
-				emsphinx::cuda::DeviceBuffer<cub::KeyValuePair<int, double>> dReduceOut;
+				struct Peak {
+					cub::KeyValuePair<int, double> maximum;
+					double neighbors[27];
+				};
+				struct FreePinned {
+					void operator()(Peak* ptr) const { cudaFreeHost(ptr); }
+				};
+				emsphinx::cuda::DeviceBuffer<Peak> dPeak;
+				std::unique_ptr<Peak, FreePinned> hostPeak;
 				size_t reduceTmpBytes = 0;
 				emsphinx::cuda::Stream stream;
 				CufftPlan pX;
 				CufftPlan pY;
 				CufftPlan pZ;
 				CufftPlan pXYZ;
+				CufftPlan packedZ, packedY, packedX;
+				int packedStep = 0, xPeriod = 0;
+				int packedPlanes = 0;
 				bool enableFull3d = true;
 				std::atomic<bool> ready{false};
 				std::mutex mtx;
@@ -659,19 +691,61 @@ namespace fft {
 					return runInverseLocked(signal, dx, copyOut);
 				}
 
+				// Called by the owning correlator before assembling its device spectrum.
+				// One plan per axis covers all active orders. Fall back to the standard
+				// layout if the device cannot create the plans or allocate scratch.
+				bool preparePacked(int planes, int step) {
+					if(!ready || step < 2 || step > vH || planes < 1 || planes > (vH + step - 1) / step) return false;
+					if(planes == packedPlanes && step == packedStep) return true;
+					packedX.reset();
+					packedZ.reset();
+					packedY.reset();
+					packedPlanes = 0;
+					int length[] = {vN};
+					// [m/step][n][k] -> [k][m/step][n], then transform n in place
+					// for just the first vH slices consumed by the real inverse.
+					if(packedZ.planMany(1, length, length, 1, vN, length, planes * vN, 1, CUFFT_Z2Z, planes * vN) != CUFFT_SUCCESS ||
+					   packedY.planMany(1, length, length, 1, vN, length, 1, vN, CUFFT_Z2Z, planes * vH) != CUFFT_SUCCESS ||
+					   cufftSetStream(packedZ.get(), stream.get()) != CUFFT_SUCCESS ||
+					   cufftSetStream(packedY.get(), stream.get()) != CUFFT_SUCCESS ||
+					   dReal.reserve(std::max(realCount, size_t(2) * planes * vN * vN)) != cudaSuccess) {
+						packedZ.reset();
+						packedY.reset();
+						return false;
+					}
+					// With g = gcd(step, N), every nonzero order is a multiple of g.
+					// The inverse therefore repeats every N/g samples along X.
+					// cuFFT is unnormalized so tiling one period needs no rescaling.
+					xPeriod = vN;
+					int period[] = {vN / std::gcd(vN, step)};
+					if(period[0] > 1 && period[0] < vN) {
+						int half[] = {period[0] / 2 + 1};
+						if(packedX.planMany(1, period, half, 1, half[0], length, 1, vN, CUFFT_Z2D, vH * vN) == CUFFT_SUCCESS &&
+						   cufftSetStream(packedX.get(), stream.get()) == CUFFT_SUCCESS) {
+							xPeriod = period[0];
+						} else {
+							packedX.reset();
+						}
+					}
+					packedStep = step;
+					packedPlanes = planes;
+					return true;
+				}
+
 				//@brief      : run inverse transform using spectra that is already present in dSpec
 				//@param signal: host signal output
 				//@param dx    : yz plane stride
 				//@param copyOut: true/false to copy/not copy output back to host
 				//@return     : true if cuFFT execution succeeded
-				bool inverseDevice(double* signal, const size_t dx, const bool copyOut = true) {
+				//@param packed: true for compact planes prepared by preparePacked
+				bool inverseDevice(double* signal, const size_t dx, bool copyOut, bool packed = false) {
 					std::lock_guard<std::mutex> lock(mtx);
-					if(!ready) return false;
-					return runInverseLocked(signal, dx, copyOut);
+					if(!ready || (packed && (!packedPlanes || dx != size_t(packedStep)))) return false;
+					return runInverseLocked(signal, dx, copyOut, packed);
 				}
 
 					private:
-					bool runInverseLocked(double* signal, const size_t dx, const bool copyOut) {
+					bool runInverseLocked(double* signal, const size_t dx, bool copyOut, bool packed = false) {
 						const int delta = int(std::clamp<size_t>(dx, 1, vH));
 						// Strided transforms only need the half cube. Create the full
 						// plan and reserve its larger output on the first unit stride.
@@ -699,21 +773,33 @@ namespace fft {
 								cleanup();
 								return false;
 							}
-							for(int i = 0; i < vH; i += delta) {
-								cufftResult res = cufftExecZ2Z(pZ.get(), dSpec.get() + i, (cufftDoubleComplex*)dReal.get(), CUFFT_INVERSE);
-								if(CUFFT_SUCCESS != res) {
-									warnCufftFallback(std::string("cufftExecZ2Z(Z) failed: ") + cufftStatusStr(res));
+							if(packed) {
+								auto* tmp = reinterpret_cast<cufftDoubleComplex*>(dReal.get());
+								if(cufftExecZ2Z(packedZ.get(), dSpec.get(), tmp, CUFFT_INVERSE) != CUFFT_SUCCESS ||
+								   cufftExecZ2Z(packedY.get(), tmp, tmp, CUFFT_INVERSE) != CUFFT_SUCCESS) {
+									warnCufftFallback("batched complex inverse failed");
 									cleanup();
 									return false;
 								}
-								res = cufftExecZ2Z(pY.get(), (cufftDoubleComplex*)dReal.get(), dSpec.get() + i, CUFFT_INVERSE);
-								if(CUFFT_SUCCESS != res) {
-									warnCufftFallback(std::string("cufftExecZ2Z(Y) failed: ") + cufftStatusStr(res));
+								expandSpectrum<<<dim3(vN, vH), 128, 0, stream.get()>>>(
+									tmp, dSpec.get(), vN, xPeriod / 2 + 1, packedStep / (vN / xPeriod), packedPlanes);
+								if(cudaGetLastError() != cudaSuccess) {
+									warnCufftFallback("expanding packed spectrum failed");
 									cleanup();
 									return false;
+								}
+							} else {
+								auto* tmp = reinterpret_cast<cufftDoubleComplex*>(dReal.get());
+								for(int i = 0; i < vH; i += delta) {
+									if(cufftExecZ2Z(pZ.get(), dSpec.get() + i, tmp, CUFFT_INVERSE) != CUFFT_SUCCESS ||
+									   cufftExecZ2Z(pY.get(), tmp, dSpec.get() + i, CUFFT_INVERSE) != CUFFT_SUCCESS) {
+										warnCufftFallback("strided complex inverse failed");
+										cleanup();
+										return false;
+									}
 								}
 							}
-							cufftResult res = cufftExecZ2D(pX.get(), dSpec.get(), dReal.get());
+							cufftResult res = cufftExecZ2D(packed && packedX.get() ? packedX.get() : pX.get(), dSpec.get(), dReal.get());
 							if(CUFFT_SUCCESS != res) {
 								warnCufftFallback(
 									std::string("cufftExecZ2D(X) failed: ") + cufftStatusStr(res) +
@@ -722,6 +808,14 @@ namespace fft {
 								);
 								cleanup();
 								return false;
+							}
+							if(packed && xPeriod < vN) {
+								repeatRows<<<dim3(vN, vH), 128, 0, stream.get()>>>(dReal.get(), vN, xPeriod);
+								if(cudaGetLastError() != cudaSuccess) {
+									warnCufftFallback("repeating inverse rows failed");
+									cleanup();
+									return false;
+								}
 							}
 						}
 
@@ -902,7 +996,7 @@ namespace fft {
 							static_cast<void*>(dReduceTmp.get()),
 							reduceTmpBytes,
 							scaledBegin,
-							dReduceOut.get(),
+							&dPeak.get()->maximum,
 							int(realCount),
 							stream.get()
 						);
@@ -913,7 +1007,7 @@ namespace fft {
 						}
 
 						cub::KeyValuePair<int, double> outPair;
-						if(cudaSuccess != cudaMemcpyAsync(&outPair, dReduceOut.get(), sizeof(outPair), cudaMemcpyDeviceToHost, stream.get())) {
+						if(cudaSuccess != cudaMemcpyAsync(&outPair, &dPeak.get()->maximum, sizeof(outPair), cudaMemcpyDeviceToHost, stream.get())) {
 							warnCufftFallback("cudaMemcpy(D2H) failed while reading scaled xc argmax");
 							cleanup();
 							return false;
@@ -943,7 +1037,6 @@ namespace fft {
 							return false;
 						}
 						if(!ensureReduceCapacity(scale)) return false;
-						if(!ensureGatherCapacity(27)) return false;
 
 						auto begin = thrust::make_counting_iterator<int>(0);
 						auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal.get(), scale});
@@ -951,7 +1044,7 @@ namespace fft {
 							static_cast<void*>(dReduceTmp.get()),
 							reduceTmpBytes,
 							scaledBegin,
-							dReduceOut.get(),
+							&dPeak.get()->maximum,
 							int(realCount),
 							stream.get()
 						);
@@ -964,8 +1057,8 @@ namespace fft {
 						gatherNeighborhood3x3x3FromPairKernel<<<1, 32, 0, stream.get()>>>(
 							dReal.get(),
 							scale,
-							dGatherVal.get(),
-							dReduceOut.get(),
+							dPeak.get()->neighbors,
+							&dPeak.get()->maximum,
 							vN,
 							vH
 						);
@@ -975,24 +1068,18 @@ namespace fft {
 							return false;
 						}
 
-						cub::KeyValuePair<int, double> outPair;
-						if(cudaSuccess != cudaMemcpyAsync(&outPair, dReduceOut.get(), sizeof(outPair), cudaMemcpyDeviceToHost, stream.get())) {
-							warnCufftFallback("cudaMemcpy(D2H) failed while reading scaled xc argmax");
+						// Read the peak and its interpolation samples in a single transfer.
+						Peak fallback;
+						auto* result = hostPeak ? hostPeak.get() : &fallback;
+						if(cudaSuccess != cudaMemcpyAsync(result, dPeak.get(), sizeof(Peak), cudaMemcpyDeviceToHost, stream.get()) ||
+						   cudaSuccess != cudaStreamSynchronize(stream.get())) {
+							warnCufftFallback("failed to read scaled xc neighborhood");
 							cleanup();
 							return false;
 						}
-						if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal.get(), 27 * sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
-							warnCufftFallback("cudaMemcpy(D2H) failed while gathering scaled xc neighborhood");
-							cleanup();
-							return false;
-						}
-						if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
-							warnCufftFallback("cudaStreamSynchronize failed while reading scaled xc neighborhood");
-							cleanup();
-							return false;
-						}
-						idx = static_cast<size_t>(outPair.key);
-						val = outPair.value;
+						idx = static_cast<size_t>(result->maximum.key);
+						val = result->maximum.value;
+						std::copy_n(result->neighbors, 27, out);
 						return true;
 					}
 
@@ -1031,11 +1118,17 @@ namespace fft {
 						}
 
 						bool ensureReduceCapacity(const double* scale) {
-							if(nullptr == dReduceOut.get()) {
-								if(cudaSuccess != dReduceOut.reserve(1)) {
+							if(nullptr == dPeak.get()) {
+								if(cudaSuccess != dPeak.reserve(1)) {
 									warnCufftFallback("cudaMalloc failed for scaled argmax output buffer");
 									cleanup();
 									return false;
+								}
+								void* pinned = nullptr;
+								if(cudaSuccess == cudaMallocHost(&pinned, sizeof(Peak))) {
+									hostPeak.reset(new (pinned) Peak);
+								} else {
+									cudaGetLastError(); // Pageable storage is still usable.
 								}
 							}
 							if(nullptr != dReduceTmp.get() && reduceTmpBytes > 0) return true;
@@ -1047,7 +1140,7 @@ namespace fft {
 								nullptr,
 								tmpBytes,
 								scaledBegin,
-								dReduceOut.get(),
+								&dPeak.get()->maximum,
 								int(realCount),
 								stream.get()
 							);
@@ -1072,13 +1165,17 @@ namespace fft {
 							pY.reset();
 							pZ.reset();
 							pXYZ.reset();
+							packedZ.reset();
+							packedY.reset();
+							packedX.reset();
 							stream.reset();
 							dReal.reset();
 							dSpec.reset();
 							dGatherIdx.reset();
 							dGatherVal.reset();
 							dReduceTmp.reset();
-							dReduceOut.reset();
+							dPeak.reset();
+							hostPeak.reset();
 							reduceTmpBytes = 0;
 						}
 			};
