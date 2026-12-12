@@ -38,12 +38,12 @@
 #include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
-	ex_init(argc, argv);
+	emsphinx::Runtime runtime(argc, argv);
 	//parse arguments (file names / bandwidth)
 	typedef double Real;
 	if(2 != argc) {
-		std::cout << "usage: " << argv[0] << "bandWidth\n";
-		std::cout << "\tbandWidth  : max bandwidth to build FFTW wisdom fore\n";
+		std::cout << "usage: " << argv[0] << " bandWidth\n";
+		std::cout << "\tbandWidth  : max bandwidth to build FFTW wisdom for\n";
 		std::cout << "\t             some reasonable values are 63, 95, 158, 263\n";
 		return EXIT_FAILURE;
 	}
@@ -70,6 +70,5 @@ int main(int argc, char *argv[]) {
 	}
 	std::cout << '\n';
 
-	ex_finalize();
 	return 0;
 }

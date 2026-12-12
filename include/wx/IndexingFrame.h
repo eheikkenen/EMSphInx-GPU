@@ -674,12 +674,8 @@ void IndexingFrame::startIdx() {
 			try {
 				//queue parallel indexing
 				time_t tmStart = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-				Timer t;
-				size_t batches = idxData.pat->numPat() / nml.batchSize;//how many batches are needed
-				if(batches * nml.batchSize < idxData.pat->numPat()) ++batches;//extra batch for leftovers
-				for(size_t i = 0; i < batches; i++) {//loop over batches
-					const size_t start = i * nml.batchSize;//first pattern
-					const size_t end = std::min(start + nml.batchSize, idxData.pat->numPat());//last pattern
+				Timer::Timer t;
+				for(size_t start = 0; start < idxData.numPatWork; start += nml.batchSize) {
 					pool.schedule(std::bind(idxData.workItem, std::placeholders::_1));//queue indexing
 				}
 
@@ -701,17 +697,20 @@ void IndexingFrame::startIdx() {
 
 					//get the time elapsed since we started (without resetting the reference point)
 					const double elapsed = t.poll(false);
-					const double percent = double(idxData.idxCtr) / idxData.numIdx;
-					const double rate = elapsed / percent;//estimate seconds per %
-					const double remaining = rate * (1.0 - percent);//estimate seconds left
+					const auto indexed = idxData.idxCtr.load();
+					const double percent = double(indexed) / idxData.numIdx;
 
 					//print update
 					std::ostringstream ss;
-					Timer::PrintSeconds(elapsed  , ss);
+					Timer::Timer::PrintSeconds(elapsed, ss);
 					ss << " elapsed, ";
-					Timer::PrintSeconds(remaining, ss);
-					ss << " remaining (";
-					ss << std::fixed << std::setprecision(2) << float(idxData.idxCtr) / elapsed << " pat/s)";
+					if(indexed != 0) {
+						Timer::Timer::PrintSeconds(elapsed * (1.0 - percent) / percent, ss);
+						ss << " remaining";
+					} else {
+						ss << "estimating time remaining";
+					}
+					ss << " (" << std::fixed << std::setprecision(2) << double(indexed) / elapsed << " pat/s)";
 					evt.SetString(ss.str());
 					evt.SetInt(std::min((int)(percent * 100 + 0.5), 100));
 					wxPostEvent(this, evt);
@@ -874,6 +873,10 @@ IndexingFrame::IndexingFrame( wxWindow* parent, wxWindowID id, const wxString& t
 }
 
 IndexingFrame::~IndexingFrame() {
+	if(idxThd.joinable()) {
+		flg.clear();
+		idxThd.join();
+	}
 	m_btn->Disconnect( wxEVT_COMMAND_BUTTON_CLICKED, wxCommandEventHandler( IndexingFrame::OnBtn ), NULL, this );
 }
 

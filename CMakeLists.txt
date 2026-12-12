@@ -32,15 +32,14 @@
 #                                                                     #
 # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
 
-cmake_minimum_required(VERSION 3.14) # for FetchContent_MakeAvailable (could fall back to 3.12 with alternate pattern but it is now deprecated)
+cmake_minimum_required(VERSION 3.17) # for FindCUDAToolkit when cuFFT is enabled
+if(POLICY CMP0135)
+	cmake_policy(SET CMP0135 NEW)
+endif()
 project(EMSphInx)
 
-if(EMSPHINX_ENABLE_KOKKOS AND Kokkos_ENABLE_CUDA)
-  set(CMAKE_CUDA_HOST_COMPILER "g++-12")
-endif()
-# cmake_minimum_required(VERSION 3.12) # 3.12 for the parallel option for cmake --build
-
-set(CMAKE_CXX_STANDARD 17) # apparently you still need to explicitly request 2011 conformance in 2019...
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 ################################
 #       package options        #
@@ -51,31 +50,37 @@ option(EMSPHINX_FFTW_F       "enable float templates by linking against fftw_f" 
 option(EMSPHINX_FFTW_D       "enable double templates by linking against fftw"                                          ON )
 option(EMSPHINX_FFTW_L       "enable long double templates by linking against fftw_l"                                   OFF)
 option(EMSPHINX_BUILD_FFTW   "fetch and build FFTW instead of using an existing system installation"                    ON )
-option(EMSPHINX_USE_CUFFT    "enable optional cuFFT acceleration for FFT stages (with FFTW fallback at runtime)"       ON )
-option(EMSPHINX_FFTW_SIMD    "should SSE/SSE2/AVX instructions be enabled for fftw build (faster run, slower compiler)" ON )
-option(EMSPHINX_FFTW_AVX2    "should AVX2 instructions be enabled for fftw build (not supported on all processors)    " OFF)
+option(EMSPHINX_USE_CUFFT    "Enable optional cuFFT acceleration with FFTW fallback at runtime"                     OFF)
+option(EMSPHINX_FFTW_SIMD    "Enable SSE/SSE2 in bundled FFTW on x86 targets"                                       OFF)
+option(EMSPHINX_FFTW_AVX2    "Also enable AVX and AVX2 in bundled FFTW when FFTW SIMD is enabled"                  OFF)
 option(EMSPHINX_BUILD_HDF5   "fetch and build HDF5 instead of using an existing system installation"               ON )
 option(EMSPHINX_BUILD_TESTS  "should test programs (/test/*) be built"                                             ON )
 option(EMSPHINX_BUILD_GUIS   "should the GUI programs be built (experimental)"                                     OFF)
 option(EMSPHINX_ENABLE_KOKKOS "Enable Kokkos for performance portability"                                           OFF)
 set(EMSPHINX_KOKKOS_GIT_TAG "4.1.00" CACHE STRING "Pinned Kokkos git tag")
-set(EMSPHINX_KOKKOS_CUDA_ARCH "AUTO" CACHE STRING "Kokkos CUDA architecture selector (AUTO or explicit suffix like ADA89)")
-if(NOT EMSPHINX_ENABLE_KOKKOS AND EMSPHINX_USE_CUFFT)
-	message(STATUS "EMSPHINX_USE_CUFFT requires EMSPHINX_ENABLE_KOKKOS=ON in this build; disabling cuFFT")
-	set(EMSPHINX_USE_CUFFT OFF CACHE BOOL "enable optional cuFFT acceleration for FFT stages (with FFTW fallback at runtime)" FORCE)
+if(EMSPHINX_USE_CUFFT AND NOT (EMSPHINX_ENABLE_KOKKOS AND Kokkos_ENABLE_CUDA))
+	message(FATAL_ERROR "EMSPHINX_USE_CUFFT requires EMSPHINX_ENABLE_KOKKOS=ON and Kokkos_ENABLE_CUDA=ON to compile CUDA kernels.")
 endif()
 if(EMSPHINX_BUILD_GUIS)
 	option(EMSPHINX_BUILD_wxWidgets "should wxWidgets be built from source" ON)
 endif()
 
 ################################
-#     multicore compiling      #
+#     external build setup     #
 ################################
 
-include(ProcessorCount)
-ProcessorCount(NCORES)
-if(NOT NCORES EQUAL 0)
-	set(CMAKE_BUILD_PARALLEL_LEVEL NCORES)
+set(EMSPHINX_EXTERNAL_CMAKE_ARGS
+	"-DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}"
+	"-DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}"
+	"-DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}"
+)
+if(CMAKE_TOOLCHAIN_FILE)
+	list(APPEND EMSPHINX_EXTERNAL_CMAKE_ARGS "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=${CMAKE_TOOLCHAIN_FILE}")
+endif()
+if(CMAKE_VERSION VERSION_LESS 3.26)
+	set(EMSPHINX_INSTALL_BYPRODUCTS BUILD_BYPRODUCTS)
+else()
+	set(EMSPHINX_INSTALL_BYPRODUCTS INSTALL_BYPRODUCTS)
 endif()
 
 ################################
@@ -88,11 +93,6 @@ if(MSVC)
 	add_definitions(-D_CRT_SECURE_NO_WARNINGS) # these warnings are annoying and not critical
 	# add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/MP>) # use multi core compiling
 	add_compile_options(/MP) # the generator expression version breaks wxWidgets
-endif()
-
-# gcc
-if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
-	set(CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS} "-pthread" )# std::thread requires pthreads on gcc
 endif()
 
 # non clang osx
@@ -179,22 +179,23 @@ include(${CMAKE_CURRENT_LIST_DIR}/depends/HDF5.cmake) # build or find existing H
 include(${CMAKE_CURRENT_LIST_DIR}/depends/Kokkos.cmake) # build or find existing Kokkos
 
 if(EMSPHINX_BUILD_GUIS)
-	include(${CMAKE_CURRENT_LIST_DIR}/depends/wxWidgets.cmake) # build or find existing HDF5
+	include(${CMAKE_CURRENT_LIST_DIR}/depends/wxWidgets.cmake)
 endif()
 
-# optional cuFFT backend (used by util/fft.hpp for large inverse FFTs)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+link_libraries(Threads::Threads)
+
+# Kokkos supplies the compiler launcher for cuFFT-related CUDA kernels.
 set(EMSPHINX_CUFFT_LIBRARIES "")
 if(EMSPHINX_USE_CUFFT)
-	find_path(EMSPHINX_CUDA_RUNTIME_INCLUDE cuda_runtime_api.h)
-	find_library(EMSPHINX_CUFFT_LIBRARY cufft)
-	find_library(EMSPHINX_CUDART_LIBRARY cudart)
-	if(EMSPHINX_CUDA_RUNTIME_INCLUDE AND EMSPHINX_CUFFT_LIBRARY AND EMSPHINX_CUDART_LIBRARY)
-		include_directories(${EMSPHINX_CUDA_RUNTIME_INCLUDE})
-		add_definitions(-DEMSPHINX_USE_CUFFT)
-		list(APPEND EMSPHINX_CUFFT_LIBRARIES ${EMSPHINX_CUFFT_LIBRARY} ${EMSPHINX_CUDART_LIBRARY})
+	find_package(CUDAToolkit QUIET)
+	if(TARGET CUDA::cufft AND TARGET CUDA::cudart)
+		add_compile_definitions(EMSPHINX_USE_CUFFT)
+		set(EMSPHINX_CUFFT_LIBRARIES CUDA::cufft CUDA::cudart)
 		message(STATUS "cuFFT acceleration enabled")
 	else()
-		message(WARNING "EMSPHINX_USE_CUFFT=ON but cuFFT/cudart headers or libraries were not found. Building without cuFFT.")
+		message(FATAL_ERROR "EMSPHINX_USE_CUFFT=ON requires cuFFT and cudart. Set CUDAToolkit_ROOT to a CUDA Toolkit installation.")
 	endif()
 endif()
 
@@ -221,6 +222,7 @@ include_directories(${CMAKE_CURRENT_LIST_DIR}/icons)
 
 # add test programs if needed
 if(EMSPHINX_BUILD_TESTS)
+	enable_testing()
 	add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/test ${CMAKE_BINARY_DIR}/test) # don't put in /cpp/test
 endif()
 
@@ -251,72 +253,17 @@ elseif(UNIX)
 	if(rpmbuild)
 		# red hat based systems are more likely to have a deb builder than vice versa
 		set(CPACK_GENERATOR "RPM")
-		# CPACK_RPM_PACKAGE_ARCHITECTURE
-		# CPACK_RPM_PACKAGE_RELEASE
-		# CPACK_RPM_PACKAGE_LICENSE
-		# CPACK_RPM_PACKAGE_GROUP
-		# CPACK_RPM_PACKAGE_PROVIDES
-
-		# rpm dependencies
-		if(NOT EMSPHINX_BUILD_FFTW)
-			if(NOT CPACK_RPM_PACKAGE_REQUIRES)
-				set(CPACK_RPM_PACKAGE_REQUIRES "fftw >= 3.3.7")
-			else()
-				set(CPACK_RPM_PACKAGE_REQUIRES "${CPACK_RPM_PACKAGE_REQUIRES}, fftw >= 3.3.7")
-			endif()
-		endif()
-
-		if(NOT EMSPHINX_BUILD_HDF5)
-			if(NOT CPACK_RPM_PACKAGE_REQUIRES)
-				set(CPACK_RPM_PACKAGE_REQUIRES "hdf5 >= 1.8.20")
-			else()
-				set(CPACK_RPM_PACKAGE_REQUIRES "${CPACK_RPM_PACKAGE_REQUIRES}, hdf5 >= 1.8.20")
-			endif()
-		endif()
-
-		if(EMSPHINX_BUILD_GUIS AND NOT EMSPHINX_BUILD_wxWidgets)
-			if(NOT CPACK_RPM_PACKAGE_REQUIRES)
-				set(CPACK_RPM_PACKAGE_REQUIRES "libwx >= 3.1.2")
-			else()
-				set(CPACK_RPM_PACKAGE_REQUIRES "${CPACK_RPM_PACKAGE_REQUIRES}, libwx >= 3.1.2")
-			endif()
-		endif()
-
+		# RPM discovers dependencies from linked libraries.
 	elseif(dpkg)
 		# debian type system
 		set(CPACK_GENERATOR "DEB")
 		set(CPACK_DEBIAN_PACKAGE_MAINTAINER "wlenthe") # required
-		set(CPACK_DEBIAN_PACKAGE_VERSION "${EMSPHINX_GIT_HASH}") # required for control (default is CPACK_PACKAGE_VERSION)
-		
-		# apt dependencies
-		if(NOT EMSPHINX_BUILD_FFTW)
-			if(NOT CPACK_DEBIAN_PACKAGE_DEPENDS)
-				set(CPACK_DEBIAN_PACKAGE_DEPENDS "libfftw3-3 (>= 3.3.7)")
-			else()
-				set(CPACK_DEBIAN_PACKAGE_DEPENDS "${CPACK_DEBIAN_PACKAGE_DEPENDS}, libfftw3-3 (>= 3.3.7)")
-			endif()
-		endif()
-
-		if(NOT EMSPHINX_BUILD_HDF5)
-			if(NOT CPACK_DEBIAN_PACKAGE_DEPENDS)
-				set(CPACK_DEBIAN_PACKAGE_DEPENDS "libhdf5-cpp-100 (>= 1.8.20)")
-			else()
-				set(CPACK_DEBIAN_PACKAGE_DEPENDS "${CPACK_DEBIAN_PACKAGE_DEPENDS}, libhdf5-cpp-100 (>= 1.8.20)")
-			endif()
-		endif()
-
-		# 3.1 isn't actually packaged so this won't work right now...
-		if(EMSPHINX_BUILD_GUIS AND NOT EMSPHINX_BUILD_wxWidgets)
-			if(NOT CPACK_DEBIAN_PACKAGE_DEPENDS)
-				set(CPACK_DEBIAN_PACKAGE_DEPENDS "libwxgtk3.1 (>= 3.1.2)")
-			else()
-				set(CPACK_DEBIAN_PACKAGE_DEPENDS "${CPACK_DEBIAN_PACKAGE_DEPENDS}, libwxgtk3.1 (>= 3.1.2)")
-			endif()
-		endif()
-
+		set(CPACK_DEBIAN_PACKAGE_VERSION "0+git${EMSPHINX_GIT_HASH}")
+		# Resolve package names from the libraries on the build distribution.
+		set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 	else()
 		# some other linux flavor
-		set(CPACK_GENERATOR "TZ")
+		set(CPACK_GENERATOR "TGZ")
 	endif()
 
 else()

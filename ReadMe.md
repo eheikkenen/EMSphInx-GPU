@@ -12,59 +12,57 @@ The *EMSphInx* code was developed with support from an ONR Vannevar Bush Faculty
 ## Master Pattern Database
 A [database of master patterns](https://github.com/EMsoft-org/SHTdatabase) in the new SHT file format is now available. New EMSphInx releases (0.2+) use the same file version as the database (1.1) but EMSphInx 0.1 uses an older format and is incompatable.
 
-## Build Instructions
-Nightly builds will be available soon for a variety of operating systems. Binaries are also available as [assets for tagged releases](https://github.com/EMsoft-org/EMSphInx/releases).
+## Build and test on Linux
 
-*EMSphInx* requires [CMake 3.14 or higher](https://www.cmake.org/download) to build. All dependencies are downloaded and compiled as part of the build process by default. The easiest way to build a non-default version of *EMSphInx* is with the cmake gui or ccmake. If you are restricted to the command line and only need the default configuration you can build with the following sequence:
+Use a Git checkout, CMake 3.17 or newer, and a C++17 compiler. By default
+CMake downloads SHTfile and builds FFTW and HDF5. The CPU build needs no GPU
+toolkit. Keep separate build directories for different compilers and backends.
 
-Download the source
-
-> git clone https://github.com/EMsoft-org/EMSphInx
-
-**[When building this on Mac OS X with an ARM processor (M1 or higher), please edit the top CMakeLists.txt file and turn the option EMSPHINX_FFTW_SIMD to OFF on line 50. MDG, 02/21/2023]**
-
-Create a build directory and move into it
-
-> mkdir EMSphInxBuild
-
-> cd EMSphInxBuild
-
-Run cmake and build, if you would like to build the GUIs you can optionally set the GUI CMake flag (e.g. -DEMSPHINX_BUILD_GUIS=ON)
-
-> cmake ../EMSphInx
-
-> make -j
-
-For CUDA/Kokkos builds, you can explicitly select GPU architecture with `-DEMSPHINX_KOKKOS_CUDA_ARCH=<arch>` and optionally override the pinned Kokkos tag with `-DEMSPHINX_KOKKOS_GIT_TAG=<tag>`.
-On RTX 4090 (compute capability 8.9), use `-DEMSPHINX_KOKKOS_CUDA_ARCH=ADA89` to avoid architecture mismatch warnings.
-
-Clean CUDA/Kokkos build command (Linux/WSL):
-
-```bash
-CC=/usr/bin/gcc-12 CXX=/usr/bin/g++-12 cmake -S . -B build-cuda \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DEMSPHINX_ENABLE_KOKKOS=ON \
-  -DEMSPHINX_BUILD_TESTS=OFF
-
-cmake --build build-cuda --target IndexEBSD -j "$(nproc)"
+```sh
+cmake -S . -B build-validation/cpu -DCMAKE_BUILD_TYPE=Release
+cmake --build build-validation/cpu --parallel
+(cd build-validation/cpu && ctest --output-on-failure)
 ```
 
-FFTW can compile SIMD instructions on some platforms even if they are not available on the current hardware. If you encounter illegal instructions at runtime try compiling with SIMD disabled (-DEMSPHINX_FFTW_SIMD=OFF). AVX2 instructions are disabled by default but can be enabled with EMSPHINX_FFTW_AVX2.
+The tests include a comparison of synthetic EBSD scans. For experimental
+data, see the [benchmark instructions](test/benchmark/README.md). Initial
+runs can take longer while FFTW plans transforms.
 
-## Runtime Environment Variables
-The command-line tools support optional runtime toggles through environment variables.
+- To use installed libraries, set `-DEMSPHINX_BUILD_FFTW=OFF` and
+  `-DEMSPHINX_BUILD_HDF5=OFF`. Supply `FFTW_ROOT` and `HDF5_ROOT` as CMake
+  paths for installations outside the system search path.
+- Bundled FFTW defaults to portable instructions. Enable
+  `-DEMSPHINX_FFTW_SIMD=ON` for x86 SSE/SSE2 and optionally
+  `-DEMSPHINX_FFTW_AVX2=ON` when every target CPU supports AVX2.
+- For the desktop application, add `-DEMSPHINX_BUILD_GUIS=ON` and build the
+  `EMSphInxEBSD` target. Use `-DEMSPHINX_BUILD_wxWidgets=OFF` with installed
+  wxWidgets development libraries including HTML and property grid support.
+  Building wxWidgets from source requires GTK3 development files on Linux.
+- `-DEMSPHINX_ENABLE_KOKKOS=ON` selects Kokkos Serial by default.
+  `-DKokkos_ENABLE_OPENMP=ON` enables OpenMP independently of CUDA.
 
-Recommended everyday GPU run:
+### CUDA indexing
 
-`EMSPHINX_USE_CUFFT=1 EMSPHINX_GPU_COMPUTE=1 EMSPHINX_GPU_BACKPROJECT=0 /path/to/IndexEBSD your_input.nml`
+Use a CUDA toolkit with cuFFT and a compatible host compiler. Kokkos detects
+the GPU architecture at configure time. When building without access to the
+target device, pass the matching native `-DKokkos_ARCH_<name>=ON` option.
+If the system compiler is unsupported by your toolkit, set `CC`, `CXX`, and
+`NVCC_WRAPPER_DEFAULT_COMPILER` before configuring and keep them set during
+the build.
 
-To avoid long command lines, use:
+```sh
+cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release \
+  -DEMSPHINX_ENABLE_KOKKOS=ON -DKokkos_ENABLE_CUDA=ON \
+  -DEMSPHINX_USE_CUFFT=ON
+cmake --build build-cuda --target IndexEBSD --parallel
+scripts/run_indexebsd_gpu.sh --profile input.nml
+```
 
-`scripts/run_indexebsd_gpu.sh your_input.nml`
+The launcher enables GPU correlation and cuFFT and keeps backprojection on
+the CPU. Use `--debug` to verify which kernels ran, `--backproject` to try GPU
+backprojection, or `--bin` to select a different executable.
 
-That launcher keeps stable GPU defaults and still lets you override/debug with options (`--profile`, `--debug`, `--fftw`, `--backproject`) or explicit environment variables.
-
-Common run controls:
+## Runtime environment variables
 
 - `EMSPHINX_USE_CUFFT` (default: `1` when built with cuFFT support): set `0` to force FFTW fallback.
 - `EMSPHINX_GPU_COMPUTE` (default: `0`): set `1` to enable GPU cross-correlation assembly.
@@ -72,7 +70,7 @@ Common run controls:
 - `EMSPHINX_GPU_NORM_FAST` (default: `1`): set `0` to disable fast normalized-correlation GPU path.
 - `EMSPHINX_PROFILE_STAGES` (default: `0`): set `1` to print stage timing summary.
 
-Advanced/perf-debug controls:
+### Performance and debugging
 
 - `EMSPHINX_GPU_GN_PRE` (default: `1`): set `0` to disable fused shared-memory `gn` spectrum path.
 - `EMSPHINX_CUFFT_FULL3D` (default: `1`): set `0` to disable full 3D inverse and use separable inverse.
@@ -82,7 +80,7 @@ Advanced/perf-debug controls:
 - `EMSPHINX_MIXED_SHT` (default: `0`): set `1` to enable mixed-precision SHT path.
 - `EMSPHINX_GPU_DEBUG` (default: `0`): set `1` to print GPU path debug messages.
 
-Runtime/environment controls:
+### Runtime configuration
 
 - `EMSPHINX_OMP_AFFINITY_DEFAULTS` (default: `1`): set `0` to disable EMSphInx defaults for `OMP_PROC_BIND` and `OMP_PLACES`.
 - `XDG_DATA_HOME` (optional): overrides FFTW wisdom location (helpful if `~/.local/share/fftw*.wisdom` is corrupted).
@@ -90,7 +88,7 @@ Runtime/environment controls:
 
 ## Documentation
 
-Detailed documentation is available for the EMSphInxEBSD GUI program on [readthedocs](https://emsphinx.readthedocs.io/en/latest/). The functionality of the commandline programs is mostly equivlanet to the GUI and instruction are printed by running the program with no arguments.
+Detailed documentation is available for the EMSphInxEBSD GUI program on [readthedocs](https://emsphinx.readthedocs.io/en/latest/). Run a command-line tool with no arguments to print its usage.
 
 ## New features in 0.2
 - Bug fixes

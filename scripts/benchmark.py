@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Run IndexEBSD builds sequentially on one scan and compare their HDF5 outputs."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import time
+
+
+def file_hash(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def prepare(source, roi):
+    # IndexEBSD skips the first line. Keep all scientific inputs unchanged.
+    text = source.read_text()
+    lines = text.splitlines()
+    if not lines or "=" in lines[0]:
+        raise ValueError("Expected a namelist with a blank or header first line")
+    outputs = dict(opath="", datafile="result.h5", vendorfile="result.ang",
+                   ipfmap="ipf.png", qualmap="quality.png")
+    # The namelist parser prepends ipath to all input files. Resolve a
+    # relative prefix beside the original namelist before changing directory.
+    path = next((line.partition("=")[2].strip().rstrip(",").strip().strip("'")
+                 for line in lines if line.partition("=")[0].strip().lower() == "ipath"), "")
+    if path or not any(re.match(r"(?i)^\s*patfile\s*=\s*'/", line) for line in lines):
+        outputs["ipath"] = str((source.parent / path).resolve()) + "/"
+    if roi:
+        dims = re.search(r"(?im)^\s*scandims\s*=\s*(\d+)\s*,\s*(\d+)", text)
+        x, y, w, h = roi
+        if dims and (x + w > int(dims[1]) or y + h > int(dims[2])):
+            raise ValueError("ROI exceeds scan dimensions")
+        outputs["roimask"] = ", ".join(map(str, roi))
+    settings = [f" {key} = '{value}'," for key, value in outputs.items()]
+    for line in lines[1:]:
+        key = line.partition("=")[0].strip().lower()
+        if key not in outputs:
+            settings.append(line)
+    return "\n".join([lines[0], *settings, ""])
+
+
+def hardware():
+    info = dict(platform=platform.platform(), logical_cpus=os.cpu_count())
+    if Path("/proc/cpuinfo").exists():
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                info["cpu"] = line.split(":", 1)[1].strip()
+                break
+    if shutil.which("nvidia-smi"):
+        gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version",
+                              "--format=csv,noheader"], capture_output=True, text=True)
+        if not gpu.returncode:
+            info["gpu_and_driver"] = gpu.stdout.splitlines()
+    return info
+
+
+def benchmark(binary, folder, nml, gpu):
+    binary = binary.resolve(strict=True)
+    folder.mkdir()
+    (folder / "input.nml").write_text(nml)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("EMSPHINX_")}
+    env.update(XDG_DATA_HOME=str(folder), EMSPHINX_PROFILE_STAGES="1",
+               EMSPHINX_USE_CUFFT=str(int(gpu)), EMSPHINX_GPU_COMPUTE=str(int(gpu)),
+               EMSPHINX_GPU_DEBUG=str(int(gpu)), EMSPHINX_GPU_BACKPROJECT="0")
+    report = dict(binary=str(binary), sha256=file_hash(binary),
+                  environment={k: v for k, v in env.items() if k.startswith(
+                      ("EMSPHINX_", "OMP_", "CUDA_VISIBLE_DEVICES", "KOKKOS_"))})
+    cache = binary.parent / "CMakeCache.txt"
+    compiler = binary.parent / "compiler.txt"
+    if compiler.is_file():
+        report["compiler"] = compiler.read_text().splitlines()[0]
+    if cache.exists():
+        keys = ("CMAKE_BUILD_TYPE:", "CMAKE_CXX_COMPILER:", "EMSPHINX_",
+                "Kokkos_ARCH_", "Kokkos_ENABLE_")
+        report["build"] = [line for line in cache.read_text().splitlines()
+                           if ":INTERNAL=" not in line and line.startswith(keys)]
+        for config in binary.parent.glob("CMakeFiles/*/CMakeCXXCompiler.cmake"):
+            report["compiler"] = dict(re.findall(
+                r'set\(CMAKE_CXX_COMPILER_(ID|VERSION) "([^"]+)"', config.read_text()))
+    log = folder / "index.log"
+    print(f"Running {binary} in {folder}", flush=True)
+    start = time.monotonic()
+    with log.open("w") as stream:
+        run = subprocess.run([binary, "input.nml"], cwd=folder, env=env,
+                             stdout=stream, stderr=subprocess.STDOUT)
+    report["wall_seconds"] = time.monotonic() - start
+    report["exit_code"] = run.returncode
+    text = log.read_text(errors="replace")
+    report["indexer"] = dict(re.findall(
+        r"^\s*(Version String|Thread Count|Batch Size|Bandwidth|Patterns Processed|Kokkos Exec Space) +: (.+)$",
+        text, re.MULTILINE))
+    rate = re.search(r"([\d.]+)s to index \(([\d.]+) pat/s\)", text)
+    if rate:
+        report["index_seconds"], report["patterns_per_second"] = map(float, rate.groups())
+    report["gpu_active"] = "GPU cross-correlation assembly path active" in text
+    report["warnings"] = [s for s in text.splitlines() if "warning" in s.lower()]
+    (folder / "run.json").write_text(json.dumps(report, indent=2) + "\n")
+    if run.returncode or not rate or not (folder / "result.h5").is_file():
+        raise SystemExit(f"Indexing failed, see {log}")
+    if gpu and (not report["gpu_active"] or "falling back to FFTW" in text
+                or "assembly disabled" in text):
+        raise SystemExit(f"CUDA execution could not be confirmed, see {log}")
+    print(rate.group(), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path)
+    parser.add_argument("output", type=Path, help="new directory for this run")
+    baseline = parser.add_mutually_exclusive_group(required=True)
+    baseline.add_argument("--reference", type=Path, help="original IndexEBSD")
+    baseline.add_argument("--baseline", type=Path, help="existing HDF5 result for the same scan and ROI")
+    parser.add_argument("--cpu", type=Path, help="CPU IndexEBSD")
+    parser.add_argument("--cuda", type=Path, help="CUDA IndexEBSD")
+    parser.add_argument("--compare", type=Path, help="defaults to test/compare_ebsd beside the first candidate")
+    parser.add_argument("--roi", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
+    args = parser.parse_args()
+    if args.roi and (min(args.roi[:2]) < 0 or min(args.roi[2:]) < 1):
+        parser.error("ROI requires nonnegative coordinates and positive dimensions")
+    if not (args.cpu or args.cuda):
+        parser.error("Select at least one of --cpu or --cuda")
+    compare = args.compare or (args.cpu or args.cuda).parent / "test" / "compare_ebsd"
+    compare = compare.resolve(strict=True)
+    source = args.input.resolve(strict=True)
+    root = args.output.resolve()
+    try:
+        nml = prepare(source, args.roi)
+    except ValueError as error:
+        parser.error(str(error))
+    if root.exists():
+        parser.error(f"Output directory already exists: {root}")
+    root.mkdir(parents=True, exist_ok=False)
+    host = hardware()
+    if args.baseline:
+        reference = args.baseline.resolve(strict=True)
+    else:
+        benchmark(args.reference, root / "reference", nml, False)
+        reference = root / "reference/result.h5"
+    host["reference"] = str(reference)
+    host["reference_sha256"] = file_hash(reference)
+    (root / "host.json").write_text(json.dumps(host, indent=2) + "\n")
+    failed = False
+    for name, binary in [("cpu", args.cpu), ("cuda", args.cuda)]:
+        if not binary:
+            continue
+        folder = root / name
+        benchmark(binary, folder, nml, name == "cuda")
+        result = subprocess.run([compare, reference, folder / "result.h5"],
+                                stdout=subprocess.PIPE, text=True)
+        (folder / "comparison.json").write_text(result.stdout)
+        print(result.stdout, end="", flush=True)
+        failed |= result.returncode != 0
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

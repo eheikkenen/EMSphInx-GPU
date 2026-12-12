@@ -377,7 +377,7 @@ namespace decompose {
 			//determine pivot
 			size_t iMax = i;//start with current row
 			for(size_t j = i+1; j < n; j++)//loop over remaining rows
-				if( std::norm( s[i] * a[i*n+i] ) < std::norm( s[j] * a[j*n+i] ) )//check if this row is bigger
+				if( std::norm( s[iMax] * a[iMax*n+i] ) < std::norm( s[j] * a[j*n+i] ) )//compare with the best scaled pivot so far
 					iMax =  j;//save biggest row index
 
 			//don't divide by 0

@@ -39,8 +39,6 @@
 ################################################
 
 
-# set(wxWidgets_LIBRARIES "") # store all wxWidgets libraries to link against here
-
 if(EMSPHINX_BUILD_wxWidgets)
 	
 	include(FetchContent)
@@ -62,7 +60,7 @@ if(EMSPHINX_BUILD_wxWidgets)
 		set(wxBUILD_TOOLKIT gtk3 CACHE STRING "Toolkit used by wxWidgets")
 
 		# try to find gtk3 (this is based on wxWidget's cmake: wxWidgets/build/cmake/modules/FindGTK3.cmake)
-		find_package(PkgConfig)
+		find_package(PkgConfig REQUIRED)
 		pkg_check_modules(GTK3 QUIET gtk+-3.0)
 		if(NOT GTK3_FOUND)
 			message(FATAL_ERROR "wxWidgets needs gtk3 and libSM, make sure you have it with e.g.:\n"
@@ -83,10 +81,10 @@ if(EMSPHINX_BUILD_wxWidgets)
 	endif()
 
 	FetchContent_MakeAvailable(wxWidgets)
+	set(EMSPHINX_WX_LIBRARIES propgrid html core base)
 
-else(EMSPHINX_BUILD_wxWidgets)
-	# SET(wxWidgets_ROOT_DIR <wxWidgets Directory>)
-	# SET(wxWidgets_CONFIGURATION mswud)
-	find_package(WxWidgets COMPONENTS core base propgrid REQUIRED)
+else()
+	find_package(wxWidgets REQUIRED COMPONENTS propgrid html core base)
 	include(${wxWidgets_USE_FILE})
-endif(EMSPHINX_BUILD_wxWidgets)
+	set(EMSPHINX_WX_LIBRARIES ${wxWidgets_LIBRARIES})
+endif()

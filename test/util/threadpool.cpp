@@ -58,7 +58,7 @@ int main() {
 //@return: true / false if tests pass / fail
 bool testThreadPool(std::ostream& os) {
 	//build a thread pool
-	ThreadPool pool;
+	ThreadPool pool(4);// Bound the quadratic sleep workload independently of host core count.
 	os << "checking if serial and parallel calculations are consistent\n";
 
 	//make a function to do some work

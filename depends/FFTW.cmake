@@ -38,166 +38,100 @@
 #                                              #
 ################################################
 
-# apply switches for which versions of fftw to use
-if(NOT (${EMSPHINX_FFTW_F} OR ${EMSPHINX_FFTW_D} OR ${EMSPHINX_FFTW_L}) )
-	message(FATAL_ERROR "must link against at least one of fftw_f, fftw, or fftw_l (set EMSPHINX_FFTW_{F,D, or L} to ON")
+if(NOT (EMSPHINX_FFTW_F OR EMSPHINX_FFTW_D OR EMSPHINX_FFTW_L))
+	message(FATAL_ERROR "Enable at least one FFTW precision using EMSPHINX_FFTW_F, EMSPHINX_FFTW_D or EMSPHINX_FFTW_L")
 endif()
 
-# define preprocessor macros to define function that use float/double/long double versions of fftw
-if(${EMSPHINX_FFTW_F})
-	add_definitions(-DEM_USE_F) # if cmake is 3.11+ should use add_compile_definitions(EM_USE_F)
-endif()
-if(${EMSPHINX_FFTW_D})
-	add_definitions(-DEM_USE_D) # if cmake is 3.11+ should use add_compile_definitions(EM_USE_D)
-endif()
-if(${EMSPHINX_FFTW_L})
-	add_definitions(-DEM_USE_L) # if cmake is 3.11+ should use add_compile_definitions(EM_USE_L)
-endif()
+set(FFTW_LIBRARIES "")
+set(FFTW_DEPENDS "")
+set(FFTW_ROOT "" CACHE PATH "Prefix of an existing FFTW installation")
 
-set(FFTW_LIBRARIES "") # store all fftw libraries to link against here
-set(FFTW_DEPENDS "") # store all fftw dependencies here
-
-if(EMSPHINX_BUILD_FFTW) # download + build fftw
-	# version of fftw to build, any version 3+ should be fine
-	set(FFTW_VER "3.3.7")
-	
-	# name to use for projects (folder name for build + internal cmake variable name)
-	set(FFTW_NAME_F fftwf)
-	set(FFTW_NAME_D fftwd)
-	set(FFTW_NAME_L fftwl)
-
-	# URL to fetch FFTW source from
-	set(FFTW_URL "http://www.fftw.org/fftw-${FFTW_VER}.tar.gz")
-
-	# name of file to save fetched source as
-	set(FFTW_SAVE "fftw-${FFTW_VER}.tar.gz")
-	
-	# common ccmake args for fftw versions
-	set(FFTW_OPTIONS -DBUILD_TESTS=OFF -DCMAKE_INSTALL_LIBDIR=lib) # force install to /lib/ (fftw defaults to /lib64/ on some systems)
-	if(EMSPHINX_BUILD_SHARED)
-		set(FFTW_OPTIONS ${FFTW_OPTIONS} -DBUILD_SHARED_LIBS=ON ) # build options (arguments for ccmake)
-	else()
-		set(FFTW_OPTIONS ${FFTW_OPTIONS} -DBUILD_SHARED_LIBS=OFF) # build options (arguments for ccmake)
-	endif()
-
-	# simd ccmake args for fftw versions (only float + double)
-	if(EMSPHINX_FFTW_SIMD)
-		if(EMSPHINX_FFTW_AVX2)
-			set(FFTW_SIMD -DENABLE_SSE=ON -DENABLE_SSE2=ON -DENABLE_AVX=ON -DENABLE_AVX2=ON ) # flags to enable SIMD instructions for fftw
-		else()
-			set(FFTW_SIMD -DENABLE_SSE=ON -DENABLE_SSE2=ON -DENABLE_AVX=ON -DENABLE_AVX2=OFF) # flags to enable SIMD instructions for fftw
-		endif()
-	else()
-		# Disable FFTW SIMD explicitly; leaving these unset allows FFTW to auto-enable AVX/AVX2.
-		set(FFTW_SIMD -DENABLE_SSE=OFF -DENABLE_SSE2=OFF -DENABLE_AVX=OFF -DENABLE_AVX2=OFF)
-	endif()
-
-	# location to install builds
-	set(FFTW_BUILD_DIR_F ${CMAKE_CURRENT_BINARY_DIR}/${FFTW_NAME_F})
-	set(FFTW_BUILD_DIR_D ${CMAKE_CURRENT_BINARY_DIR}/${FFTW_NAME_D})
-	set(FFTW_BUILD_DIR_L ${CMAKE_CURRENT_BINARY_DIR}/${FFTW_NAME_L})
-
-	# now set up each version of fftw required
+if(EMSPHINX_BUILD_FFTW)
 	include(ExternalProject)
-
-	# build float fftw if needed
-	if(${EMSPHINX_FFTW_F})
-		ExternalProject_add(${FFTW_NAME_F} PREFIX ${FFTW_NAME_F} URL ${FFTW_URL} DOWNLOAD_NAME ${FFTW_SAVE}
-			DOWNLOAD_EXTRACT_TIMESTAMP true
-			CMAKE_ARGS ${FFTW_OPTIONS} ${FFTW_SIMD} -DCMAKE_INSTALL_PREFIX=${FFTW_BUILD_DIR_F}/install -DENABLE_FLOAT=ON # agruments for ccmake
-			BUILD_COMMAND ${CMAKE_COMMAND} --build . --parallel ${NCORES}
-		)
-		if(EMSPHINX_BUILD_SHARED) # copy shared library to binary directory if needed
-			ExternalProject_Add_Step(${FFTW_NAME_F} CopyLibs # execute copy command as part of build
-				COMMAND ${CMAKE_COMMAND} -E copy_directory ${FFTW_BUILD_DIR_F}/install/${CPY_DIR}/ ${CMAKE_CURRENT_BINARY_DIR}
-				COMMENT "copying fftwf binarys to build folder"
-				DEPENDEES install # don't copy from install dir until files have been copied into it
-			)
-		endif()
-	endif(${EMSPHINX_FFTW_F})
-
-	# build double fftw if needed
-	if(${EMSPHINX_FFTW_D})
-		ExternalProject_add(${FFTW_NAME_D} PREFIX ${FFTW_NAME_D} URL ${FFTW_URL} DOWNLOAD_NAME ${FFTW_SAVE}
-			DOWNLOAD_EXTRACT_TIMESTAMP true
-			CMAKE_ARGS ${FFTW_OPTIONS} ${FFTW_SIMD} -DCMAKE_INSTALL_PREFIX=${FFTW_BUILD_DIR_D}/install # agruments for ccmake
-			BUILD_COMMAND ${CMAKE_COMMAND} --build . --parallel ${NCORES}
-		)
-		if(EMSPHINX_BUILD_SHARED) # copy shared library to binary directory if needed
-			ExternalProject_Add_Step(${FFTW_NAME_D} CopyLibs # execute copy command as part of build
-				COMMAND ${CMAKE_COMMAND} -E copy_directory ${FFTW_BUILD_DIR_D}/install/${CPY_DIR}/ ${CMAKE_CURRENT_BINARY_DIR}
-				COMMENT "copying fftw binarys to build folder"
-				DEPENDEES install # don't copy from install dir until files have been copied into it
-			)
-		endif()
-	endif(${EMSPHINX_FFTW_D})
-
-	# build long double fftw if needed
-	if(${EMSPHINX_FFTW_L})
-		ExternalProject_add(${FFTW_NAME_L} PREFIX ${FFTW_NAME_L} URL ${FFTW_URL} DOWNLOAD_NAME ${FFTW_SAVE}
-			DOWNLOAD_EXTRACT_TIMESTAMP true
-			CMAKE_ARGS ${FFTW_OPTIONS} -DCMAKE_INSTALL_PREFIX=${FFTW_BUILD_DIR_L}/install -DENABLE_LONG_DOUBLE=ON # agruments for ccmake
-			BUILD_COMMAND ${CMAKE_COMMAND} --build . --parallel ${NCORES}
-		)
-		if(EMSPHINX_BUILD_SHARED) # copy shared library to binary directory if needed
-			ExternalProject_Add_Step(${FFTW_NAME_L} CopyLibs # execute copy command as part of build
-				COMMAND ${CMAKE_COMMAND} -E copy_directory ${FFTW_BUILD_DIR_L}/install/${CPY_DIR}/ ${CMAKE_CURRENT_BINARY_DIR}
-				COMMENT "copying fftwl binarys to build folder"
-				DEPENDEES install # don't copy from install dir until files have been copied into it
-			)
-		endif()
-	endif(${EMSPHINX_FFTW_L})
-
-	# include fftw3.h once
-	if(${EMSPHINX_FFTW_F})
-		include_directories(${FFTW_BUILD_DIR_F}/install/include)
-	elseif(${EMSPHINX_FFTW_D})
-		include_directories(${FFTW_BUILD_DIR_D}/install/include)
-	elseif(${EMSPHINX_FFTW_L})
-		include_directories(${FFTW_BUILD_DIR_L}/install/include)
+	set(EMSPHINX_FFTW_SOURCE_DIR "" CACHE PATH "Local FFTW source tree to build")
+	if(EMSPHINX_FFTW_SOURCE_DIR)
+		set(FFTW_SOURCE SOURCE_DIR "${EMSPHINX_FFTW_SOURCE_DIR}")
+	else()
+		set(FFTW_SOURCE URL "https://www.fftw.org/fftw-3.3.7.tar.gz")
 	endif()
 
-	# build list of fftw libraries / projects
-	if(${EMSPHINX_FFTW_F})
-		list(APPEND FFTW_LIBRARIES ${FFTW_BUILD_DIR_F}/install/lib/${LIB_PRE}fftw3f${LNK_EXT}) # add built library to list for linking
-		list(APPEND FFTW_DEPENDS fftwf) # accumulate dependencies
+	string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" FFTW_PROCESSOR)
+	set(FFTW_SSE OFF)
+	set(FFTW_AVX2 OFF)
+	if(EMSPHINX_FFTW_SIMD AND FFTW_PROCESSOR MATCHES "^(x86_64|amd64|x86|i[3-6]86)$")
+		set(FFTW_SSE ON)
+		set(FFTW_AVX2 "${EMSPHINX_FFTW_AVX2}")
 	endif()
-	if(${EMSPHINX_FFTW_D})
-		list(APPEND FFTW_LIBRARIES ${FFTW_BUILD_DIR_D}/install/lib/${LIB_PRE}fftw3${LNK_EXT} ) # add built library to list for linking
-		list(APPEND FFTW_DEPENDS fftwd) # accumulate dependencies
+else()
+	set(FFTW_SEARCH_OPTIONS)
+	if(FFTW_ROOT)
+		set(FFTW_SEARCH_OPTIONS PATHS "${FFTW_ROOT}" NO_DEFAULT_PATH)
+	elseif(DEFINED ENV{FFTW_ROOT} AND NOT "$ENV{FFTW_ROOT}" STREQUAL "")
+		set(FFTW_SEARCH_OPTIONS PATHS "$ENV{FFTW_ROOT}" NO_DEFAULT_PATH)
 	endif()
-	if(${EMSPHINX_FFTW_L})
-		list(APPEND FFTW_LIBRARIES ${FFTW_BUILD_DIR_L}/install/lib/${LIB_PRE}fftw3l${LNK_EXT}) # add built library to list for linking
-		list(APPEND FFTW_DEPENDS fftwl) # accumulate dependencies
-	endif()
-else(EMSPHINX_BUILD_FFTW) # use existing fftw builds
-	# find float libraries if needed
-	if(${EMSPHINX_FFTW_F})
-		find_library(FFTW_LIBRARY_F fftw3f "fftwfloat library")
-		list(APPEND FFTW_LIBRARIES ${FFTW_LIBRARY_F})
-	endif()
-
-	# find double libraries if needed
-	if(${EMSPHINX_FFTW_D})
-		find_library(FFTW_LIBRARY_D fftw3 "fftw double library")
-		list(APPEND FFTW_LIBRARIES ${FFTW_LIBRARY_D})
-	endif()
-
-	# find long double libraries if needed
-	if(${EMSPHINX_FFTW_L})
-		find_library(FFTW_LIBRARY_L fftw3l "fftw long double library")
-		list(APPEND FFTW_LIBRARIES ${FFTW_LIBRARY_L})
-	endif()
-
-	# find the header
-	find_path(FFTW_INCLUDE fftw3.h
-		HINTS
-			${CMAKE_PREFIX_PATH}
-			$ENV{FFTW_ROOT}
-		PATH_SUFFIXES include
-	)
+	find_path(FFTW_INCLUDE NAMES fftw3.h
+		PATH_SUFFIXES include ${FFTW_SEARCH_OPTIONS})
 	if(NOT FFTW_INCLUDE)
-		message(FATAL_ERROR "failed to find fftw3.h (set CMAKE_PREFIX_PATH or FFTW_ROOT to an FFTW install)")
+		message(FATAL_ERROR "Could not find fftw3.h. Set FFTW_ROOT or CMAKE_PREFIX_PATH to an FFTW installation.")
 	endif()
-	include_directories(${FFTW_INCLUDE})
-endif(EMSPHINX_BUILD_FFTW)
+	include_directories("${FFTW_INCLUDE}")
+endif()
+
+set(FFTW_TARGET_F fftwf)
+set(FFTW_TARGET_D fftwd)
+set(FFTW_TARGET_L fftwl)
+set(FFTW_NAME_F fftw3f)
+set(FFTW_NAME_D fftw3)
+set(FFTW_NAME_L fftw3l)
+foreach(precision F D L)
+	if(NOT EMSPHINX_FFTW_${precision})
+		continue()
+	endif()
+	add_compile_definitions(EM_USE_${precision})
+	set(name "${FFTW_NAME_${precision}}")
+	if(EMSPHINX_BUILD_FFTW)
+		set(target "${FFTW_TARGET_${precision}}")
+		set(install_dir "${CMAKE_CURRENT_BINARY_DIR}/${target}/install")
+		set(library "${install_dir}/lib/${LIB_PRE}${name}${LNK_EXT}")
+		set(float OFF)
+		set(long_double OFF)
+		set(sse OFF)
+		set(sse2 OFF)
+		set(avx2 OFF)
+		if(precision STREQUAL "F")
+			set(float ON)
+			set(sse "${FFTW_SSE}")
+			set(avx2 "${FFTW_AVX2}")
+		elseif(precision STREQUAL "D")
+			set(sse2 "${FFTW_SSE}")
+			set(avx2 "${FFTW_AVX2}")
+		else()
+			set(long_double ON)
+		endif()
+		ExternalProject_Add(${target} PREFIX ${target} ${FFTW_SOURCE}
+			CMAKE_ARGS ${EMSPHINX_EXTERNAL_CMAKE_ARGS}
+				"-DCMAKE_INSTALL_PREFIX=${install_dir}" -DCMAKE_INSTALL_LIBDIR=lib
+				-DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=${EMSPHINX_BUILD_SHARED}
+				-DENABLE_FLOAT=${float} -DENABLE_LONG_DOUBLE=${long_double}
+				-DENABLE_SSE=${sse} -DENABLE_SSE2=${sse2}
+				-DENABLE_AVX=${avx2} -DENABLE_AVX2=${avx2}
+			${EMSPHINX_INSTALL_BYPRODUCTS} "${library}"
+		)
+		if(EMSPHINX_BUILD_SHARED)
+			ExternalProject_Add_Step(${target} CopyLibs
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "${install_dir}/${CPY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
+				DEPENDEES install
+			)
+		endif()
+		include_directories("${install_dir}/include")
+		list(APPEND FFTW_LIBRARIES "${library}")
+		list(APPEND FFTW_DEPENDS ${target})
+	else()
+		find_library(FFTW_LIBRARY_${precision} NAMES "${name}"
+			PATH_SUFFIXES lib lib64 ${FFTW_SEARCH_OPTIONS})
+		if(NOT FFTW_LIBRARY_${precision})
+			message(FATAL_ERROR "Could not find ${name}. Set FFTW_ROOT or CMAKE_PREFIX_PATH to an FFTW installation.")
+		endif()
+		list(APPEND FFTW_LIBRARIES "${FFTW_LIBRARY_${precision}}")
+	endif()
+endforeach()

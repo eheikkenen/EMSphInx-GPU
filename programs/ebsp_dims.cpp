@@ -40,7 +40,7 @@
 #include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
-	ex_init(argc, argv);
+	emsphinx::Runtime runtime(argc, argv);
 	const bool binToFloat = false;//should binned values be converted up to a float or kept as their current type
 
 	//sanity check argument count
@@ -56,7 +56,7 @@ int main(int argc, char *argv[]) {
 
 	std::cout << "found " << pats.numPat() << " patterns in " << argv[1] << ":\n";
 	std::cout << "\twidth : " << pats.width () << '\n';
-	std::cout << "\thegiht: " << pats.height() << '\n';
+	std::cout << "\theight: " << pats.height() << '\n';
 	std::cout << "\ttype  : ";
 	switch(pats.pixelType()) {
 		case emsphinx::ImageSource::Bits::U8 : std::cout << "8 bit\n"  ; break;
@@ -104,6 +104,5 @@ int main(int argc, char *argv[]) {
 		std::cout << "\n";
 	}
 
-	ex_finalize();
 	return EXIT_SUCCESS;
 }

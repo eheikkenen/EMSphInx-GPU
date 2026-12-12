@@ -32,14 +32,24 @@
  *                                                                     *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#ifdef __CUDACC__
+// nvcc's host pass needs these declarations before wx/longlong.h.
+class wxTextInputStream;
+class wxTextOutputStream;
+#endif
+
 #include <wx/app.h>
 
+#include <optional>
+
+#include "portability/runtime.hpp"
 #include "wx/IndexingFrame.h"
 
 class MyApp: public wxApp {
 	IndexingFrame* frame;
+	std::optional<emsphinx::Runtime> runtime;
 
-	bool OnInit();
+	bool OnInit() override;
 
 	public:
 		DECLARE_EVENT_TABLE()
@@ -54,24 +64,23 @@ BEGIN_EVENT_TABLE(MyApp, wxApp)
 	EVT_MENU(wxID_ABOUT, MyApp::OnAbout)
 END_EVENT_TABLE()
 
+#ifndef __APPLE__
 #include "sphinx.xpm"
+#endif
 
 bool MyApp::OnInit() {
-	frame = new IndexingFrame(NULL);
+	// wxWidgets has already parsed the GUI command line.
+	char programName[] = "EMSphInxEBSD";
+	char* runtimeArgs[] = {programName, nullptr};
+	char** runtimeArgv = runtimeArgs;
+	int runtimeArgc = 1;
+	runtime.emplace(runtimeArgc, runtimeArgv);
 
-#if defined(WIN32) || defined(_WIN32) || defined(__WIN32) && !defined(__CYGWIN__)
-	static const bool setIcon = true;
-#elif __APPLE__ || __linux__ || __unix__ || defined(_POSIX_VERSION)
-	#if __APPLE__
-		static const bool setIcon = false;//already handled by  bundle
-	#else
-		static const bool setIcon = true;
-	#endif
+	frame = new IndexingFrame(nullptr);
+#ifndef __APPLE__
+	frame->SetIcon(wxICON(sphinx));
 #endif
-	if(setIcon) frame->SetIcon( wxICON(sphinx) );
-	
 	frame->Show();
 
 	return true;
 }
-

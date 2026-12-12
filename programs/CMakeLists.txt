@@ -44,7 +44,8 @@ add_executable(mp2sht        ${CMAKE_CURRENT_LIST_DIR}/mp2sht.cpp        )
 add_executable(sht2png       ${CMAKE_CURRENT_LIST_DIR}/sht2png.cpp       )
 add_executable(ShtWisdom     ${CMAKE_CURRENT_LIST_DIR}/sht_wisdom.cpp    )
 
-install(TARGETS IndexEBSD MasterXcorr mp2sht sht2png ShtWisdom COMPONENT clt DESTINATION bin) # command line tools
+set(cli_targets IndexEBSD MasterXcorr PatternRepack EBSPDims mp2sht sht2png ShtWisdom)
+install(TARGETS ${cli_targets} RUNTIME DESTINATION bin COMPONENT clt)
 
 if(${EMSPHINX_BUILD_GUIS})
 
@@ -59,7 +60,9 @@ if(${EMSPHINX_BUILD_GUIS})
 	add_executable(EMSphInxEBSD WIN32 MACOSX_BUNDLE ${CMAKE_CURRENT_LIST_DIR}/ebsd_wizard.cpp ${SPHINX_ICON})
 	set_target_properties(EMSphInxEBSD PROPERTIES
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_LIST_DIR}/MacOSXBundleInfo.plist.in)
-	install(TARGETS EMSphInxEBSD COMPONENT gui BUNDLE DESTINATION .) # command line tools
+	install(TARGETS EMSphInxEBSD
+		RUNTIME DESTINATION bin COMPONENT gui
+		BUNDLE DESTINATION . COMPONENT gui)
 endif()
 
 ################################
@@ -104,31 +107,18 @@ target_link_libraries(sht2png          ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
 target_link_libraries(ShtWisdom        ${FFTW_LIBRARIES}                  )
 
 if(${EMSPHINX_BUILD_GUIS})
-	target_link_libraries(EMSphInxEBSD ${FFTW_LIBRARIES} ${HDF5_LIBRARIES} core base propgrid html)
+	target_link_libraries(EMSphInxEBSD ${FFTW_LIBRARIES} ${HDF5_LIBRARIES} ${EMSPHINX_WX_LIBRARIES})
 endif()
 
-if(EMSPHINX_CUFFT_LIBRARIES)
-	target_link_libraries(IndexEBSD     ${EMSPHINX_CUFFT_LIBRARIES})
-	target_link_libraries(MasterXcorr   ${EMSPHINX_CUFFT_LIBRARIES})
-	target_link_libraries(PatternRepack ${EMSPHINX_CUFFT_LIBRARIES})
-	target_link_libraries(EBSPDims      ${EMSPHINX_CUFFT_LIBRARIES})
-	target_link_libraries(mp2sht        ${EMSPHINX_CUFFT_LIBRARIES})
-	target_link_libraries(sht2png       ${EMSPHINX_CUFFT_LIBRARIES})
-	target_link_libraries(ShtWisdom     ${EMSPHINX_CUFFT_LIBRARIES})
-	if(${EMSPHINX_BUILD_GUIS})
-		target_link_libraries(EMSphInxEBSD ${EMSPHINX_CUFFT_LIBRARIES})
+set(program_targets ${cli_targets})
+if(EMSPHINX_BUILD_GUIS)
+	list(APPEND program_targets EMSphInxEBSD)
+endif()
+foreach(target IN LISTS program_targets)
+	if(EMSPHINX_CUFFT_LIBRARIES)
+		target_link_libraries(${target} ${EMSPHINX_CUFFT_LIBRARIES})
 	endif()
-endif()
-
-if(EMSPHINX_ENABLE_KOKKOS)
-  target_link_libraries(IndexEBSD        Kokkos::kokkos)
-  target_link_libraries(MasterXcorr      Kokkos::kokkos)
-  target_link_libraries(PatternRepack    Kokkos::kokkos)
-  target_link_libraries(EBSPDims         Kokkos::kokkos)
-  target_link_libraries(mp2sht           Kokkos::kokkos)
-  target_link_libraries(sht2png          Kokkos::kokkos)
-  target_link_libraries(ShtWisdom        Kokkos::kokkos)
-  if(${EMSPHINX_BUILD_GUIS})
-    target_link_libraries(EMSphInxEBSD Kokkos::kokkos)
-  endif()
-endif()
+	if(EMSPHINX_ENABLE_KOKKOS)
+		target_link_libraries(${target} Kokkos::kokkos)
+	endif()
+endforeach()

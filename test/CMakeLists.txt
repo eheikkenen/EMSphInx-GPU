@@ -37,6 +37,7 @@
 ################################
 
 # high level tests
+add_executable(TestEBSP   ${CMAKE_CURRENT_LIST_DIR}/ebsp.cpp      )
 add_executable(TestDict   ${CMAKE_CURRENT_LIST_DIR}/dict.cpp      )
 add_executable(TestDiag   ${CMAKE_CURRENT_LIST_DIR}/diagram.cpp   )
 
@@ -75,6 +76,7 @@ if(${EMSPHINX_BUILD_FFTW})
 endif()
 if(${EMSPHINX_BUILD_HDF5})
 	# high level tests
+	add_dependencies(TestEBSP  hdf5)
 	add_dependencies(TestDict  hdf5)
 	add_dependencies(TestDiag  hdf5)
 
@@ -94,6 +96,7 @@ endif()
 ################################
 
 # high level tests
+target_link_libraries(TestEBSP   ${HDF5_LIBRARIES})
 target_link_libraries(TestDict   ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
 target_link_libraries(TestDiag   ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
 
@@ -104,40 +107,24 @@ target_link_libraries(TestXCorr  ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
 # include/util/*
 target_link_libraries(TestNML                      ${HDF5_LIBRARIES})
 
-if(EMSPHINX_CUFFT_LIBRARIES)
-  target_link_libraries(TestDict   ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestDiag   ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestWigner ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestSquare ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestXCorr  ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestBase64 ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestLinAlg ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestThread ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestTimer  ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestColor  ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestNML    ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestRot    ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestQuat   ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestSym    ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestPos    ${EMSPHINX_CUFFT_LIBRARIES})
-  target_link_libraries(TestHM     ${EMSPHINX_CUFFT_LIBRARIES})
-endif()
+# TestDict and TestDiag are standalone tools, not self-checking tests.
+set(unit_tests TestEBSP TestWigner TestSquare TestXCorr TestBase64 TestLinAlg TestThread
+               TestTimer TestColor TestNML TestRot TestQuat TestSym TestPos TestHM)
+foreach(target IN LISTS unit_tests)
+    # Each test can generate its own FFTW wisdom and temporary data.
+    set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${target}")
+    file(MAKE_DIRECTORY "${work}")
+    add_test(NAME ${target} COMMAND ${target} WORKING_DIRECTORY "${work}")
+    set_tests_properties(${target} PROPERTIES ENVIRONMENT "XDG_DATA_HOME=${work}")
+endforeach()
 
-if(EMSPHINX_ENABLE_KOKKOS)
-  target_link_libraries(TestDict   Kokkos::kokkos)
-  target_link_libraries(TestDiag   Kokkos::kokkos)
-  target_link_libraries(TestWigner Kokkos::kokkos)
-  target_link_libraries(TestSquare Kokkos::kokkos)
-  target_link_libraries(TestXCorr  Kokkos::kokkos)
-  target_link_libraries(TestBase64 Kokkos::kokkos)
-  target_link_libraries(TestLinAlg Kokkos::kokkos)
-  target_link_libraries(TestThread Kokkos::kokkos)
-  target_link_libraries(TestTimer  Kokkos::kokkos)
-  target_link_libraries(TestColor  Kokkos::kokkos)
-  target_link_libraries(TestNML    Kokkos::kokkos)
-  target_link_libraries(TestRot    Kokkos::kokkos)
-  target_link_libraries(TestQuat   Kokkos::kokkos)
-  target_link_libraries(TestSym    Kokkos::kokkos)
-  target_link_libraries(TestPos    Kokkos::kokkos)
-  target_link_libraries(TestHM     Kokkos::kokkos)
-endif()
+foreach(target IN ITEMS ${unit_tests} TestDict TestDiag)
+    if(EMSPHINX_CUFFT_LIBRARIES)
+        target_link_libraries(${target} ${EMSPHINX_CUFFT_LIBRARIES})
+    endif()
+    if(EMSPHINX_ENABLE_KOKKOS)
+        target_link_libraries(${target} Kokkos::kokkos)
+    endif()
+endforeach()
+
+add_subdirectory(benchmark)

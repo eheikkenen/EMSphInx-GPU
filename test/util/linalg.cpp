@@ -679,6 +679,17 @@ bool testLinAlg(std::ostream& os) {
 
 	//test LU decomposition for a range of sizes and condition numbers
 	os << "\ttesting LU" << std::endl;
+	{
+		// Scaled first-column magnitudes are 0.1, 1, 0.5. The last row
+		// improves on the original pivot but must not displace the best one.
+		Real a[] = {3, 30, 0, 2, 0, 1, 1, 0, 2};
+		size_t p[3];
+		decompose::lu(a, p, 3);
+		if(p[0] != 1) {
+			os << "LU selected row " << p[0] << " instead of row 1 as the first pivot\n";
+			return false;
+		}
+	}
 	for(size_t n = 1; n < 64; n++) {
 		for(const ReVal<Real>& c : cond) {
 			if(!testLU<Real>(os, n, c, gen)) return false;

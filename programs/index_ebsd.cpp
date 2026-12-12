@@ -49,7 +49,7 @@
 #include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
-	ex_init(argc, argv);
+	emsphinx::Runtime runtime(argc, argv);
 
 try {
 
@@ -61,10 +61,9 @@ try {
 
 	//check argument count
 	if(2 != argc) {
-		std::cout << "useage: ";
+		std::cout << "usage: ";
 		std::cout << "\tindex using a nml file : " << argv[0] << " input.nml\n";
 		std::cout << "\tgenerate a template nml: " << argv[0] << " -t\n";
-		ex_finalize();
 		return EXIT_FAILURE;
 	}
 
@@ -75,7 +74,6 @@ try {
 		emsphinx::ebsd::Namelist nml;
 		nml.defaults();
 		os << nml.to_string();
-		ex_finalize();
 		return EXIT_SUCCESS;
 	}
 
@@ -178,21 +176,23 @@ try {
 			//get the time elapsed since we started (without resetting the reference point)
 			const double elapsed = t.poll(false);
 			const double percent = double(idxData.idxCtr) / idxData.numIdx;
-			const double rate = elapsed / percent;//estimate seconds per %
-			const double remaining = rate * (1.0 - percent);//estimate seconds left
 
 			//print update
 			std::cout << '\r';
 			Timer::Timer::PrintSeconds(elapsed  , std::cout);
 			std::cout << " elapsed, " << std::fixed << std::setprecision(1) << percent * 100          << "% complete, ";
-			Timer::Timer::PrintSeconds(remaining, std::cout);
-			std::cout << " remaining   ";
+			if(percent > 0) {
+				Timer::Timer::PrintSeconds(elapsed * (1.0 - percent) / percent, std::cout);
+				std::cout << " remaining   ";
+			} else {
+				std::cout << "estimating time remaining   ";
+			}
 			std::cout.flush();
 		}
 
 			const double total = t.poll();
 			time_t tmEnd = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-			std::cout << '\n' << total << "s to index (" << double(idxData.numIdx) / total << " pat/s)\n";
+			std::cout << '\n' << std::fixed << std::setprecision(3) << total << "s to index (" << double(idxData.numIdx) / total << " pat/s)\n";
 
 			//optional hot-stage profiling summary (enable with EMSPHINX_PROFILE_STAGES=1)
 			{
@@ -245,12 +245,10 @@ try {
 	}
 
 	//done
-	ex_finalize();
 	return 0;
 
 } catch (std::exception& e) {
 	std::cout << e.what() << '\n';
-	ex_finalize();
 	return EXIT_FAILURE;
 }
 

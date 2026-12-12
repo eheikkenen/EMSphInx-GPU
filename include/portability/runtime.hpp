@@ -36,3 +36,14 @@ inline void ex_finalize() {
   Kokkos::finalize();
 #endif
 }
+
+// Declare before any objects that might own device memory.
+namespace emsphinx {
+class Runtime {
+public:
+    Runtime(int& argc, char**& argv) { ex_init(argc, argv); }
+    ~Runtime() { ex_finalize(); }
+    Runtime(const Runtime&) = delete;
+    Runtime& operator=(const Runtime&) = delete;
+};
+}

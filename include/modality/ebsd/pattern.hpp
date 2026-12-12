@@ -752,37 +752,15 @@ namespace emsphinx {
 		//@brief     : open an oxford pattern file and get order
 		//@param name: name of file to map
 		OxfordPatternFile::OxfordPatternFile(std::string name) : ifs(name, std::ios::in | std::ios::binary) {//open the input file
-			//the oxford format starts an 8 bytes header followed by a sequence of uint64_t's with the offset to the data for each pattern
-			//the first pattern is always immediately after the offsets
-			//start by reading the header and first offset to determine the pattern count
-			//
-			// Modification on 02/21/2023 by MDG: allow for ebsp version 4 format, which has
-			// 9 bytes in the header instead of 8 ... We'll check the value of the first byte;
-			// if it is 0xFC, then we have version 4, otherwise it is an earlier version
-			uint64_t offset;
+			// Version 4 adds one byte before the table of pattern offsets.
 			uint8_t header[8];
-			uint8_t header2[9];
-			uint8_t single_byte[1];
-			ifs.read((char*)header, 8);//read 8-byte header
-			if (0xFC == header[0]) {
-				// this is a version 4 .ebsp file so we have a 9 byte header (don't care what they are)
-				ifs.seekg(0, ifs.beg);
-				ifs.read((char*)header2, 9);//read 9 header bytes
-			}
-			// The following lines are disabled and replaced by the preceding test.
-			// if(//0xFF != header[0] || sometimes this is 0xFE...
-			//    0xFF != header[1] ||
-			//    0xFF != header[2] ||
-			//    0xFF != header[3] ||
-			//    0xFF != header[4] ||
-			//    0xFF != header[5] ||
-			//    0xFF != header[6] ||
-			//    0xFF != header[7]) throw std::runtime_error("unexpected header for " + name);//check header
-			if(!ifs.read((char*)&offset, sizeof(offset))) throw std::runtime_error("failed to read first pattern position from " + name);//read offset to first pattern
-
-			//ISSUE! Order of offset values is only APPROXIMATELY linear, sometimes they are "out of order". 
-			//Old code crashes if first offset is not first pattern; commented this out.
-			//Shifted pattern header read block earlier to allow reliable numPats calculation from file size and pattern size.
+			if(!ifs.read(reinterpret_cast<char*>(header), sizeof(header)))
+				throw std::runtime_error("failed to read Oxford header from " + name);
+			const size_t headerSize = sizeof(header) + (header[0] == 0xFC ? 1 : 0);
+			ifs.seekg(headerSize);
+			uint64_t offset;
+			if(!ifs.read(reinterpret_cast<char*>(&offset), sizeof(offset)))
+				throw std::runtime_error("failed to read first pattern position from " + name);
 
 			//Seek to the first pattern and get some info
 			//each pattern block has a 16 byte header, some (maybe 0) padding space, the pattern, and then 18 tail bytes:
@@ -797,24 +775,14 @@ namespace emsphinx {
 			if (!ifs.read((char*)&width, sizeof(uint32_t))) throw std::runtime_error("failed to read height of first pattern in " + name);
 			if (!ifs.read((char*)&bytes, sizeof(uint32_t))) throw std::runtime_error("failed to read bytes of first pattern in " + name);
 
-			//experimental code below
+			// The first offset need not be the smallest. Each pattern contributes
+			// one table entry, a block header, padding, pixels and a coordinate pair.
 			ifs.seekg(0, std::ios::end);
 			const size_t filesize = ifs.tellg();
-			size_t fsize;
-			if (0xFC == header[0]) {
-				fsize = filesize - 1;
-			} else {
-				fsize = filesize;
-			}
-			//each pattern has 8 byte offset, 16 byte header, and 18 byte footer = 42 bytes + pattern bytes
-			const size_t numPat = size_t(fsize / (bytes + 42));//compute pattern count from file size
-
-			//now read all the offsets at once
-			if (0xFC != header[0]) {
-				ifs.seekg(8);//go back to first index
-			} else {
-				ifs.seekg(9);
-			}
+			const uint64_t blockBytes = 16ULL + leadIn + bytes + 18;
+			const size_t numPat = (filesize - headerSize) / (sizeof(uint64_t) + blockBytes);
+			if(!numPat) throw std::runtime_error("no complete Oxford patterns in " + name);
+			ifs.seekg(headerSize);
 			std::vector<uint64_t> offsets(numPat);//save space to hold all offsets
 			if(!ifs.read((char*)offsets.data(), sizeof(uint64_t) * offsets.size())) throw std::runtime_error("failed to read offsets from " + name);
 
@@ -831,18 +799,13 @@ namespace emsphinx {
 				throw std::runtime_error("couldn't determine pixel type for patterns in " + name);
 			}
 
-			//next compute the size of a the first pattern
-			uint64_t blockBytes = 16     +  //4 * uint32_t for leadIn, width, height, + bytes
-			                      leadIn + //padding bytes between the header + data
-			                      bytes  + //actual image data
-			                      18     ; //tail data
-
 			//now convert from offsets to index of each pattern in order
 			idx.assign(numPat, numPat);//save space to hold all offsets	d fill with numPat (largest index + 1)
 			for(size_t i = 0; i < numPat; i++) {//loop over offsets
 				uint64_t off = offsets[i] - offset;//convert from absolute offset to offset to from first pattern
 				if(0 != off % blockBytes) throw std::runtime_error("inconsistent block sizes aren't currently supported for .ebsp files");
 				off /= blockBytes;//we know of the offset of pattern i (in patterns)
+				if(off >= numPat) throw std::runtime_error("invalid Oxford pattern offset in " + name);
 				idx[(size_t)off] = i;//what we actually need to know is which pattern is at each position
 			}
 
@@ -869,39 +832,23 @@ namespace emsphinx {
 		//@return   : vector of the indices of each pattern extracted (e.g. {0,2,1,3} for the first 4 patterns but out of order)
 		//@note     : implementations should be thread safe (only for other extract calls)
 		std::vector<size_t> OxfordPatternFile::extract(char * const out, const size_t cnt, std::vector<double>* vx, std::vector<double>* vy) const {
-			if(nxt == idx.cend()) return std::vector<size_t>();//handle trivial case (nothing available)
-
-			//extract as many patterns as possible (up to cnt)
-			std::lock_guard<std::mutex> lock(mut);//only 1 thread can get patterns at once
+			std::lock_guard<std::mutex> lock(mut);
 			std::vector<size_t> ret;
-			uint32_t leadIn, width, height, bytes;
 			const size_t pByt = imBytes();
-			for(size_t i = 0; i < cnt; i++) {//loop over requested values
-				//read block header
-				ifs.read((char*)&leadIn, sizeof(uint32_t));
-				ifs.read((char*)&height, sizeof(uint32_t));
-				ifs.read((char*)&width , sizeof(uint32_t));
-				ifs.read((char*)&bytes , sizeof(uint32_t));
-
-				// disabled this test because it causes an issue with version 4 files... [MDG, 02/21/2023]
-				//make sure the pattern is the same shape as the first one
-				// if(width != this->width() || height != this->height() || bytes != pByt) {
-				// 	std::stringstream ss;
-				// 	ss << "pattern " << std::distance(idx.cbegin(), nxt) << " isn't the same shape as the first pattern";
-				// 	throw std::runtime_error(ss.str());
-				// }
-
-				//skip lead in and read
-				ifs.ignore(leadIn);//skip padding space
-				ifs.read(out + i * pByt, pByt);//read the pattern
-				// ifs.ignore(18);//skip tail data
+			for(size_t i = 0; i < cnt && nxt != idx.cend(); ++i) {
+				uint32_t padding;
+				if(!ifs.read(reinterpret_cast<char*>(&padding), sizeof(padding)))
+					throw std::runtime_error("truncated Oxford pattern header");
+				ifs.ignore(12); // height, width and byte count
+				ifs.ignore(padding);
+				ifs.read(out + i * pByt, pByt);
 
 				double x, y;
-				uint8_t ix, iy;
-				ifs.read((char*)&ix, sizeof(uint8_t));
-				ifs.read((char*)& x, sizeof(double ));
-				ifs.read((char*)&iy, sizeof(uint8_t));
-				ifs.read((char*)& y, sizeof(double ));
+				ifs.ignore(1);
+				ifs.read(reinterpret_cast<char*>(&x), sizeof(x));
+				ifs.ignore(1);
+				if(!ifs.read(reinterpret_cast<char*>(&y), sizeof(y)))
+					throw std::runtime_error("truncated Oxford pattern");
 				if(NULL != vx) vx->push_back(x);
 				if(NULL != vy) vy->push_back(y);
 

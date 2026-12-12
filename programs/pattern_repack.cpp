@@ -114,7 +114,7 @@ void flipPat(char*buf, const size_t w, const size_t h, const size_t b) {
 }
 
 int main(int argc, char *argv[]) {
-	ex_init(argc, argv);
+	emsphinx::Runtime runtime(argc, argv);
 	const bool binToFloat = false;//should binned values be converted up to a float or kept as their current type
 	const bool flip = true;//should binned values be converted up to a float or kept as their current type
 
@@ -155,7 +155,7 @@ int main(int argc, char *argv[]) {
 	//now print some info
 	std::cout << "found " << pats->numPat() << " patterns in " << inputFile << ":\n";
 	std::cout << "\twidth : " << pats->width () << '\n';
-	std::cout << "\thegiht: " << pats->height() << '\n';
+	std::cout << "\theight: " << pats->height() << '\n';
 	std::cout << "\ttype  : ";
 	switch(pats->pixelType()) {
 		case emsphinx::ImageSource::Bits::U8 : std::cout << "8 bit\n"  ; break;
@@ -294,6 +294,5 @@ int main(int argc, char *argv[]) {
 		}
 	}
 	std::cout << t.poll() << "s to repack patterns\n";
-	ex_finalize();
 	return EXIT_SUCCESS;
 }
