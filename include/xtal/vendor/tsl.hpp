@@ -336,7 +336,6 @@ namespace tsl {
 		bool   readPhaseLattice  = true;
 		bool   readPhaseHkl      = true;
 		size_t phaseElasticCount = 6   ;
-		bool readPhaseCategories = true;
 
 		//initialize values that don't exist in angs
 		sampTlt = camTlt = NAN;
@@ -381,14 +380,13 @@ namespace tsl {
 					if(    !readPhaseLattice  ) throw std::runtime_error("ang missing lattice constants for phase " + ss.str());
 					if(    !readPhaseHkl      ) throw std::runtime_error("ang missing hkl families for phase "      + ss.str());
 					// if(6 != phaseElasticCount ) throw std::runtime_error("ang missing elastic constants for phase " + ss.str());//elastic constants are optional
-					// if(    !readPhaseCategories) throw std::runtime_error("ang missing categories for phase "       + ss.str());//categories are optional
 					if(    !phaseList.empty()  ) {
 						if(targetFamilies < phaseList.back().hklFam.size())
 							throw std::runtime_error("ang missing some hkl families for phase " + ss.str());
 					}
 					targetFamilies = phaseElasticCount = 0;
 					readPhaseSymmetry = readPhaseMaterial = readPhaseFormula = readPhaseInfo = false;
-					readPhaseLattice = readPhaseHkl = readPhaseCategories = false;
+					readPhaseLattice = readPhaseHkl = false;
 
 					//add a new blank phase to the list
 					phaseList.resize(phaseList.size() + 1);
@@ -429,7 +427,6 @@ namespace tsl {
 					//rewind to first character after categories key
 					iss.seekg((size_t) iss.tellg() + 10 - token.length());
 					std::copy(std::istream_iterator<size_t>(iss), std::istream_iterator<size_t>(), std::back_inserter(phaseList.back().cats));
-					readPhaseCategories = true;
 				} else {
 					if("VERSION"          == token ||
 					   "HEADER:"          == token ||
@@ -464,7 +461,6 @@ namespace tsl {
 		if(    !readPhaseLattice   ) throw std::runtime_error("ang missing lattice constants for phase " + ss.str());
 		if(    !readPhaseHkl       ) throw std::runtime_error("ang missing hkl families for phase "      + ss.str());
 		// if(6 != phaseElasticCount  ) throw std::runtime_error("ang missing elastic constants for phase " + ss.str());//elastic constants are optional
-		// if(    !readPhaseCategories) throw std::runtime_error("ang missing categories for phase "        + ss.str());//categories are optional
 		if(    !phaseList.empty()  ) {
 			if(targetFamilies < phaseList.back().hklFam.size())
 				throw std::runtime_error("ang missing some hkl families for phase " + ss.str());
@@ -522,7 +518,6 @@ namespace tsl {
 		};
 
 		//read all point (can be in arbitrary order)
-		size_t pointsRead = 0;
 		std::vector<PixData> pixelData;
 		const size_t totalPoints = iq.size();
 		pixelData.resize(totalPoints);

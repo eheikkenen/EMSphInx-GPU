@@ -477,7 +477,6 @@ namespace xtal {
 	//@brief : convert the stored symbol to a string
 	//@return: string representation of Hermann-Maguin notation
 	std::string HermannMaguin::to_string() const {
-		const bool abbrev = false;//should abbreiated notation be used? (not implemented yet)
 		std::ostringstream os;
 
 		//print lattice type

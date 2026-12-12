@@ -345,7 +345,6 @@ namespace bmp {
 			default: throw std::runtime_error("unsupported bits per pixel");
 		}
 		const size_t padBytes = (4 - (rowBytes % 4)) % 4;//rows in the file are padded to multiples of 32 bits
-		const size_t bmpRowBytes = rowBytes + padBytes;
 
 		//read data (if we made it this far we have 8, 16, 24, or 32 bit pixels)
 		is.seekg(offset);

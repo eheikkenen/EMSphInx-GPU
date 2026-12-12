@@ -258,9 +258,8 @@ namespace hkl {
 	std::vector<uint16_t> OrientationMap::readCtfHeader(std::istream& is) {
 		std::string line;
 		std::string token;
-		bool readProject   = false, readAuthor    = false, readJobMode  = false;
 		bool readXCells    = false, readYCells    = false, readZCells   = false;
-		bool readXStep     = false, readYStep     = false, readZStep    = false;
+		bool readXStep     = false, readYStep     = false;
 		bool readacqE1     = false, readacqE2     = false, readacqE3    = false;
 		bool readEulerLine = false;
 		bool readMag       = false, readCoverage  = false, readDevice   = false;
@@ -310,15 +309,15 @@ namespace hkl {
 					bool allEulers = euPresent[0] && euPresent[1] && euPresent[2];
 					bool anyEulers = euPresent[0] || euPresent[1] || euPresent[2];
 					if(anyEulers && !allEulers) throw std::runtime_error("only some euler angles present in column headers");
-				} else if(0 == token.compare("Prj"      )) { std::getline(iss >> std::ws, project); readProject   = true;
-				} else if(0 == token.compare("Author"   )) { std::getline(iss >> std::ws, author ); readAuthor    = true;
-				} else if(0 == token.compare("JobMode"  )) { std::getline(iss >> std::ws, jobMode); readJobMode   = true;
+				} else if(0 == token.compare("Prj"      )) { std::getline(iss >> std::ws, project);
+				} else if(0 == token.compare("Author"   )) { std::getline(iss >> std::ws, author );
+				} else if(0 == token.compare("JobMode"  )) { std::getline(iss >> std::ws, jobMode);
 				} else if(0 == token.compare("XCells"   )) {              iss >> xCells           ; readXCells    = true;
 				} else if(0 == token.compare("YCells"   )) {              iss >> yCells           ; readYCells    = true;
 				} else if(0 == token.compare("ZCells"   )) {              iss >> zCells           ; readZCells    = true;
 				} else if(0 == token.compare("XStep"    )) {              iss >> xStep            ; readXStep     = true;
 				} else if(0 == token.compare("YStep"    )) {              iss >> yStep            ; readYStep     = true;
-				} else if(0 == token.compare("ZStep"    )) {              iss >> zStep            ; readZStep     = true;
+				} else if(0 == token.compare("ZStep"    )) {              iss >> zStep            ;
 				} else if(0 == token.compare("AcqE1"    )) {              iss >> acqE1            ; readacqE1     = true;
 				} else if(0 == token.compare("AcqE2"    )) {              iss >> acqE1            ; readacqE2     = true;
 				} else if(0 == token.compare("AcqE3"    )) {              iss >> acqE2            ; readacqE3     = true;

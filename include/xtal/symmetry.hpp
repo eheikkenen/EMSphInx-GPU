@@ -38,6 +38,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <limits>
 
 namespace xtal {
 
@@ -644,7 +645,7 @@ namespace xtal {
 			case PG::_b43m: return 31;
 			case PG::_mb3m: return 32;
 		}
-		return -1;
+		return std::numeric_limits<uint_fast8_t>::max();
 	}
 
 	//@brief : determine if there are multiple axis choices for this point group (e.g. 112 vs 121 or -4m2 vs -42m)

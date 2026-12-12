@@ -355,7 +355,6 @@ namespace emsphinx {
 
 				//now compute a^m_{m+1}
 				const size_t m2 = m * m;//we'll need this value a bunch of times
-				size_t n12 = m2;//(n-1)^2 for n = m+1
 				size_t n2 = (m+1) * (m+1);//n^2 for n = m+1
 				size_t n2m2 = n2 - m2;//n^2 - m^2 for n = m+1
 				Real n12m2 = 0;//(n-1)^2 - m^2 for n = m+1 (not actually needed here but will be for recursion)
@@ -363,7 +362,6 @@ namespace emsphinx {
 				
 				//now compute remaining a^m_n and b^m_n values
 				for(size_t n = m+2; n < maxL; n++) {//l is more commonly used but I'll stick with paper's notation
-					n12 = n2;//use previously computed value of n^2 for (n-1)^2
 					n12m2 = (Real)n2m2;//use previously computed values of n^2 - m^2 for (n-1)^2 - m^2
 					n2 = n * n;//compute n^2
 					n2m2 = n2 - m2;//compute n^2 - m^2
@@ -883,7 +881,6 @@ namespace emsphinx {
 
 				//get the index of the north pole
 				const size_t idxPole = (dim * dim) / 2;//index of north pole
-				const bool pole = rN == 0;//are we next to the north pole?
 
 				//compute fractional progress around ring
 				const Real ax = std::fabs(n[0]);

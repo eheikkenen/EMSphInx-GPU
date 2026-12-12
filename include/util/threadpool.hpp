@@ -22,6 +22,7 @@
 #ifndef _THREADPOOL_H_
 #define _THREADPOOL_H_
 
+#include <algorithm>
 #include <vector>
 #include <queue>
 #include <thread>
@@ -146,10 +147,11 @@ ThreadPool::ThreadPool(const size_t threadCount) : live(true) {
 //@brief: clean up thread pool (waits for all tasks to finish as written)
 ThreadPool::~ThreadPool() {
 	waitAll();//wait for workers to finish waiting and in progress tasks (could call tQue.clear() before to remove remaining tasks)
-	wMut.lock();//lock mutex so threads currently checking for work don't start sleeping before live is set to false
-	live = false;//tell the workers to stop looking for new work
+	{
+		std::lock_guard<std::mutex> lock(wMut);
+		live = false;//tell the workers to stop looking for new work
+	}
 	wCv.notify_all();//wake up any workers waiting for a work item
-	wMut.unlock();//release mutex so sleeping threads can wake up
 	for(std::thread& t: pool) if(t.joinable()) t.join();//clean up workers
 }
 

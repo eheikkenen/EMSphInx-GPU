@@ -424,7 +424,6 @@ namespace emsphinx {
 		//sanity check grid type
 		if(square::Layout::Lambert == lyt) return *this;//already lambert
 		else if(square::Layout::Legendre != lyt) throw std::logic_error("unknown square grid type");
-		const bool even = 0 == (dim % 2);
 
 		//compute cosines of legendre grid once
 		std::vector<Real> cLat = square::cosLats<Real>(dim, square::Layout::Legendre);

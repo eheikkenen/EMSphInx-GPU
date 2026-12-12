@@ -56,8 +56,8 @@ namespace xtal {
 
 		//@brief : get a pointer to the underlying data as {w, x, y, z}
 		//@return: pointer to data
-		Real      *const data()      ;
-		Real const*const data() const;
+		Real      *      data()      ;
+		Real const*      data() const;
 
 		//unary operations
 		Quat  conj       ()             const;
@@ -224,8 +224,8 @@ namespace xtal {
 
 	//@brief : get a pointer to the underlying data as {w, x, y, z}
 	//@return: pointer to data
-	template <typename Real> Real      *const Quat<Real>::data ()       {return (Real      *const)this;}
-	template <typename Real> Real const*const Quat<Real>::data () const {return (Real const*const)this;}
+	template <typename Real> Real      * Quat<Real>::data ()       {return &w;}
+	template <typename Real> Real const* Quat<Real>::data () const {return &w;}
 
 	//unary operations
 	template <typename Real> Quat<Real> Quat<Real>::conj       ()              const {Quat q; quat::conj     (data(),           q.data()); return q;    }

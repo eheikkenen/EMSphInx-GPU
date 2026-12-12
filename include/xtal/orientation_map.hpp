@@ -705,7 +705,7 @@ namespace xtal {
 	//@param h2r: hsl2rgb like coloring function to use with h, s, and l in [0,1] and output as [0,1] rgb: void(Real const * const hsl, Real * const rgb)
 	//@param alpha : true to write an RGBA image, false for RGB
 	template <typename Real>
-	void OrientationMap<Real>::ipfColor(uint8_t * const rgb, Real const * const refDir, std::function<void(Real const*const, Real*const)> h2r, const bool alpha) const {
+	void OrientationMap<Real>::ipfColor(uint8_t * const rgb, Real const * const refDir, std::function<void(Real const*const, Real*const)> h2r, const bool /*alpha*/) const {
 		//normalize reference direction
 		const Real mag = std::sqrt(std::inner_product(refDir, refDir+3, refDir, Real(0)));
 		const Real n[3] = {refDir[0] / mag, refDir[1] / mag, refDir[2] / mag};
@@ -717,7 +717,6 @@ namespace xtal {
 		//loop over pixels
 		Real nx[3], color[4];
 		color[3] = 255.0;
-		const size_t NUM = alpha ? 4 : 3;
 		for(size_t i = 0; i < qu.size(); i++) {
 			if(phase[i] < phsList.size()) {
 				qu[i].rotateVector(n, nx);//get direction in crystal frame
@@ -734,8 +733,8 @@ namespace xtal {
 	//@return      : red, green, blue (, alpha) values
 	template <typename Real>
 	std::vector<uint8_t> OrientationMap<Real>::ipfColor(Real const * const refDir, std::function<void(Real const*const, Real*const)> h2r, const bool alpha) const {
-		const std::vector<uint8_t> rgb(qu.size() * (alpha ? 4 : 3));
-		ipfColor((uint8_t * const)rgb.data(), refDir, h2r, alpha);
+		std::vector<uint8_t> rgb(qu.size() * (alpha ? 4 : 3));
+		ipfColor(rgb.data(), refDir, h2r, alpha);
 		return rgb;
 	}
 }
