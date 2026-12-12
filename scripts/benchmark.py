@@ -63,9 +63,11 @@ def hardware():
     return info
 
 
-def benchmark(binary, folder, nml, gpu):
+def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None):
     binary = binary.resolve(strict=True)
     folder.mkdir()
+    if wisdom:
+        shutil.copyfile(wisdom, folder / "fftw.wisdom")
     (folder / "input.nml").write_text(nml)
     env = {k: v for k, v in os.environ.items() if not k.startswith("EMSPHINX_")}
     env.update(XDG_DATA_HOME=str(folder), EMSPHINX_PROFILE_STAGES="1",
@@ -90,8 +92,17 @@ def benchmark(binary, folder, nml, gpu):
     print(f"Running {binary} in {folder}", flush=True)
     start = time.monotonic()
     with log.open("w") as stream:
-        run = subprocess.run([binary, "input.nml"], cwd=folder, env=env,
-                             stdout=stream, stderr=subprocess.STDOUT)
+        command = [*prefix, binary, "input.nml"]
+        if monitor is None:
+            run = subprocess.run(command, cwd=folder, env=env, stdout=stream, stderr=subprocess.STDOUT)
+        else:
+            # The CLI flushes its configuration immediately before starting the indexing timer.
+            with subprocess.Popen(command, cwd=folder, env=env, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as run:
+                for line in run.stdout:
+                    stream.write(line)
+                    if line.strip().startswith("Batch Size"):
+                        monitor.index_start = time.time()
     report["wall_seconds"] = time.monotonic() - start
     report["exit_code"] = run.returncode
     text = log.read_text(errors="replace")
@@ -101,6 +112,10 @@ def benchmark(binary, folder, nml, gpu):
     rate = re.search(r"([\d.]+)s to index \(([\d.]+) pat/s\)", text)
     if rate:
         report["index_seconds"], report["patterns_per_second"] = map(float, rate.groups())
+    report["worker_seconds"] = {key: float(value) for key, value in re.findall(
+        r"^\s*(process|unproject|SHT|correlate|refine) sec +: ([\d.]+)", text, re.MULTILINE)}
+    if monitor is not None and rate:
+        report["gpu_samples"] = monitor.summary(report["index_seconds"])
     report["gpu_active"] = "GPU cross-correlation assembly path active" in text
     report["warnings"] = [s for s in text.splitlines() if "warning" in s.lower()]
     (folder / "run.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -110,6 +125,7 @@ def benchmark(binary, folder, nml, gpu):
                 or "assembly disabled" in text):
         raise SystemExit(f"CUDA execution could not be confirmed, see {log}")
     print(rate.group(), flush=True)
+    return report
 
 
 def main():

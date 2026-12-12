@@ -63,6 +63,85 @@ run without other workloads, repeat in new directories and compare the median
 throughput. Small ROIs are useful for correctness checks but can spend most
 of their time reading the scan or setting up the GPU.
 
+## Repeat GPU benchmarks
+
+See the [phase 3.4 baseline](phase-3.4.md) for measured results and limitations.
+
+Run from the repository root using Python 3.8 or newer. Each `--case`
+sets bandwidth, worker count and batch size. A batch size of zero enables
+automatic selection. Use a rectangle that fits your scan. Keep enough
+patterns in each run to sample several seconds of indexing.
+
+```sh
+python3 -B scripts/profile_ebsd.py /path/to/scan.nml build-validation/profile \
+  --cuda build-validation/gpu/IndexEBSD --reference build-validation/cpu/IndexEBSD \
+  --compare build-validation/cpu/test/compare_ebsd --roi 0 0 548 8 \
+  --case 113 12 48 --case 113 6 48 --case 113 12 12 --case 88 12 48 \
+  --repeats 5 --seed 34
+```
+
+Add `--previous /path/to/older/IndexEBSD` to include a second CUDA build
+at the first setting. The runner creates a CPU reference per bandwidth.
+To reuse matching results from the same scan, mask and scientific settings,
+replace `--reference` with `--references /path/to/references` containing
+`bw113/result.h5`, `bw88/result.h5`, etc. A mismatch stops the run and
+leaves the failed comparison on disk. Allow space for one set of maps and
+output files per invocation.
+
+Round 00 warms every case. The first warm-up for each bandwidth supplies
+the same FFTW wisdom to every subsequent process at that bandwidth.
+Each timed round runs every case once in a seeded random order. Each
+invocation starts a fresh process and includes first-use costs inside the
+indexing loop. Compare the same bandwidth across cases. Changing bandwidth
+also changes the scientific calculation.
+
+- `runs.csv` records the launch order, executable hashes, effective batch
+  sizes, indexing and wall times, worker stage totals and GPU telemetry.
+  Worker seconds overlap across threads. Correlation includes any refinement
+  performed inside that call.
+- `summary.json` excludes warm-ups and gives the median, mean, sample standard
+  deviation, minimum and maximum for each measure. `paired.json` reports the
+  percentage change from the previous build in each timed round.
+- If available, `nvidia-smi` samples every 250 ms. Raw CSV files cover the
+  whole process. Only samples in the estimated indexing window contribute
+  to the averages and peak memory. The window starts when the CLI flushes
+  its batch size and lasts for the reported indexing duration. Samples
+  include other activity on the device. Use `--device` to select the physical
+  GPU index or UUID for monitoring. Set `CUDA_VISIBLE_DEVICES` separately
+  to control the GPU used by the application. Missing counters are left blank.
+
+## Trace CUDA activity
+
+Use a separate run for tracing. The profiler can substantially change
+timings. Choose a validated run directory from the previous step and keep
+its binary in place. Supply `--nsys /path/to/nsys` if needed.
+
+```sh
+python3 -B scripts/trace_ebsd.py build-validation/profile/01-bw113-t12-b48 \
+  build-validation/trace --compare build-validation/cpu/test/compare_ebsd
+```
+
+The script verifies the executable hash and reuses the namelist and FFTW
+wisdom. The example compares the traced output against the untraced one.
+It requires Nsight Systems with CUDA tracing and SQLite export. To process
+an existing export, use `python3 -B scripts/trace_ebsd.py --sqlite trace.sqlite
+build-validation/trace-summary`. If a WSL trace contains only host APIs,
+check for a newer Linux Nsight CLI with device tracing support.
+
+`trace.json` summarizes worker threads that launched a spectrum kernel,
+excluding the main thread's setup and denominator calculation. It groups
+device kernels by short name, transfers by direction, and host calls by API,
+including synchronization waits. The `transfer_details` table separates
+host API duration from device copy duration by payload size. A host call can
+wait for earlier work in its stream. Individual calls remain in the SQLite
+file. Durations can overlap. The union of kernel, copy and memset intervals
+gives device active time across streams. The worker API span runs from the
+first to last CUDA call on those threads. Neither is an unprofiled throughput
+measurement.
+
+Test the analysis helpers without GPU hardware using
+`python3 -B test/benchmark/test_profile.py`.
+
 ## Comparing existing results
 
 Run `compare_ebsd reference.h5 candidate.h5` on two normalized IndexEBSD

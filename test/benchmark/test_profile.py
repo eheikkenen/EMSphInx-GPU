@@ -1,0 +1,116 @@
+"""Run with python3 -B test/benchmark/test_profile.py. No GPU required."""
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import profile_ebsd as profile
+import trace_ebsd as trace
+
+
+class ProfileTests(unittest.TestCase):
+    def test_overrides(self):
+        original = "\n BW=113,\n nthread = 12,\n batchsize=0,\n normed=.TRUE.,\n"
+        changed = profile.configure(original, 88, 6, 24)
+        self.assertEqual(changed, "\n bw = 88,\n nthread = 6,\n batchsize = 24,\n normed=.TRUE.,\n")
+        for invalid in (original + " bw=5,\n", " nthread=1,\n"):
+            with self.assertRaises(ValueError):
+                profile.configure(invalid, 88, 6, 24)
+
+    def test_rounds(self):
+        rows = [dict(round=i, case="test", pat_s=v, gpu_percent=None)
+                for i, v in enumerate([1, 8, 10, 12])]
+        summary = profile.summarize(rows)["test"]
+        self.assertEqual(summary["pat_s"], dict(n=3, mean=10, median=10, minimum=8, maximum=12, stdev=2))
+        self.assertNotIn("gpu_percent", summary)
+
+    def test_pairing_uses_round_numbers(self):
+        rows = [dict(round=i, case=c, pat_s=v) for i, c, v in (
+            (0, "x", 5), (1, "previous-x", 8), (1, "x", 12),
+            (2, "x", 4), (2, "previous-x", 8))]
+        paired = profile.paired_changes(rows, "x")
+        self.assertEqual(paired["percent_by_round"], [50, -50])
+        self.assertEqual(paired["percent"]["mean"], 0)
+
+    def test_samples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "telemetry.csv"
+            path.write_text("".join(f"2026/01/02 03:04:0{i}.000, 0, {i}, {10*i}, 200, N/A, 43\n"
+                                    for i in range(5)))
+            monitor = profile.Monitor(path, "0")
+            monitor.index_start = datetime(2026, 1, 2, 3, 4, 1).timestamp()
+            summary = monitor.summary(2)
+            self.assertEqual(summary["gpu_percent"]["mean"], 2)
+            self.assertEqual(summary["memory_mib"]["maximum"], 30)
+            self.assertNotIn("power_w", summary)
+
+    @patch("shutil.which", return_value=None)
+    def test_run_with_fake_binaries(self, _which):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "test.nml"
+            source.write_text("\n bw=88,\n batchsize=0,\n nthread=1,\n")
+            exe = root / "IndexEBSD"
+            exe.write_text("""#!/bin/sh
+if [ "$EMSPHINX_GPU_COMPUTE" = 1 ]; then
+    echo 'GPU cross-correlation assembly path active'
+fi
+echo 'Bandwidth : 88'
+echo 'Batch Size : 2'
+echo 'Thread Count : 1'
+echo '2.0s to index (10.0 pat/s)'
+echo 'correlate sec : 1.0'
+touch result.h5 fftw.wisdom
+""")
+            compare = root / "compare"
+            compare.write_text("""#!/bin/sh\necho '{"pass":true}'\n""")
+            for binary in (exe, compare):
+                binary.chmod(0o700)
+            args = SimpleNamespace(input=source, output=root / "results", cuda=exe, previous=exe,
+                                   reference=exe, references=None, compare=compare, device="0",
+                                   roi=None, case=[(88, 1, 2)], seed=34, repeats=2)
+            with patch("builtins.print"):
+                profile.run(args)
+            summary = json.loads((args.output / "summary.json").read_text())
+            self.assertEqual(summary["bw88-t1-b2"]["correlate_worker_s"]["n"], 2)
+            paired = json.loads((args.output / "paired.json").read_text())
+            self.assertEqual(paired["percent_by_round"], [0, 0])
+            self.assertEqual(len(list(args.output.glob("*/comparison.json"))), 6)
+
+    def test_worker_trace(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE PROCESSES(globalPid,pid);
+            INSERT INTO PROCESSES VALUES(100,1);
+            CREATE TABLE StringIds(id,value);
+            INSERT INTO StringIds VALUES(1,'buildSpectrum'),(2,'cudaLaunchKernel'),
+                (3,'cudaStreamSynchronize'),(4,'cudaMemcpyAsync');
+            CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME(start,end,globalTid,correlationId,nameId);
+            INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES
+                (1,2,101,1,2),(10,12,102,2,2),(11,13,102,3,4),(14,30,102,4,3);
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL(start,end,globalPid,correlationId,shortName);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (3,7,100,1,1),(12,20,100,2,1);
+            CREATE TABLE ENUM_CUDA_MEMCPY_OPER(id,label);
+            INSERT INTO ENUM_CUDA_MEMCPY_OPER VALUES(1,'Host-to-Device');
+            CREATE TABLE CUPTI_ACTIVITY_KIND_MEMCPY(start,end,globalPid,correlationId,copyKind,bytes);
+            INSERT INTO CUPTI_ACTIVITY_KIND_MEMCPY VALUES(15,24,100,3,1,500);
+        """)
+        report = trace.analyze(db)
+        self.assertEqual(report["workers"], 1)
+        self.assertEqual(report["kernels"][0]["calls"], 1)
+        self.assertEqual(report["copies"][0]["bytes"], 500)
+        self.assertEqual(report["transfer_details"][0]["host_ms"], 2e-6)
+        self.assertEqual(report["transfer_details"][0]["device_ms"], 9e-6)
+        self.assertEqual(report["device_active_ms"], 12e-6)
+        self.assertEqual(report["host_api"][0]["name"], "cudaStreamSynchronize")
+
+
+if __name__ == "__main__":
+    unittest.main()
