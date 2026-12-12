@@ -1,0 +1,83 @@
+#pragma once
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+namespace emsphinx {
+
+enum class FFTBackend { FFTW, CuFFTPreferred };
+enum class ComputeBackend { CPU, GPU };
+enum class ShtPrecision { Native, Mixed };
+
+// Runtime preferences. Build and device checks still determine availability.
+// Scientific inputs and per-run settings are owned by the modality namelist.
+struct RuntimeOptions {
+    const FFTBackend fftBackend;
+    const ComputeBackend computeBackend;
+    const ShtPrecision shtPrecision;
+    const bool cufftFull3d;
+    const bool gpuDebug;
+    const bool gpuGnShared;
+    const bool precomputeFm;
+    const bool gpuNormFast;
+    const bool gpuBackproject;
+    const bool profileStages;
+    const bool ompAffinityDefaults;
+    const int gpuThreadsPerBlock;
+    const double batchScale;
+
+    // A supplied lookup allows independent resolution without changing the process environment.
+    template <typename Lookup>
+    explicit RuntimeOptions(Lookup lookup) :
+        fftBackend(preferredFft(lookup("EMSPHINX_USE_CUFFT"))),
+        computeBackend(isOne(lookup("EMSPHINX_GPU_COMPUTE")) ? ComputeBackend::GPU : ComputeBackend::CPU),
+        shtPrecision(isOne(lookup("EMSPHINX_MIXED_SHT")) ? ShtPrecision::Mixed : ShtPrecision::Native),
+        cufftFull3d(!isZero(lookup("EMSPHINX_CUFFT_FULL3D"))),
+        gpuDebug(isOne(lookup("EMSPHINX_GPU_DEBUG"))),
+        gpuGnShared(!isZero(lookup("EMSPHINX_GPU_GN_PRE"))),
+        precomputeFm(!isZero(lookup("EMSPHINX_PRECOMP_FM"))),
+        gpuNormFast(!isZero(lookup("EMSPHINX_GPU_NORM_FAST"))),
+        gpuBackproject(isOne(lookup("EMSPHINX_GPU_BACKPROJECT"))),
+        profileStages(isOne(lookup("EMSPHINX_PROFILE_STAGES"))),
+        ompAffinityDefaults(!isZero(lookup("EMSPHINX_OMP_AFFINITY_DEFAULTS"))),
+        gpuThreadsPerBlock(threadsPerBlock(lookup("EMSPHINX_GPU_TPB"))),
+        batchScale(autoBatchScale(lookup("EMSPHINX_BATCH_SCALE"), computeBackend))
+    {}
+
+private:
+    static bool isOne(const char* value) { return value && std::strcmp(value, "1") == 0; }
+    static bool isZero(const char* value) { return value && std::strcmp(value, "0") == 0; }
+
+    static FFTBackend preferredFft(const char* value) {
+#ifdef EMSPHINX_USE_CUFFT
+        if(!isZero(value)) return FFTBackend::CuFFTPreferred;
+#else
+        (void)value;
+#endif
+        return FFTBackend::FFTW;
+    }
+
+    static int threadsPerBlock(const char* value) {
+        // Retain the legacy numeric prefix syntax.
+        const long threads = value ? std::strtol(value, nullptr, 10) : 0;
+        if(threads >= 32 && threads <= 1024 && threads % 32 == 0) return static_cast<int>(threads);
+        return 256;
+    }
+
+    static double autoBatchScale(const char* value, const ComputeBackend backend) {
+        const double scale = value ? std::strtod(value, nullptr) : 1.0;
+        if(std::isfinite(scale) && scale > 0.0 && scale != 1.0) return scale;
+        // The GPU heuristic also applies when the configured scale is exactly one.
+        return backend == ComputeBackend::GPU ? 16.0 : 1.0;
+    }
+};
+
+// The normal entry points resolve preferences at startup. Direct library users
+// resolve them lazily on first use.
+inline const RuntimeOptions& runtimeOptions() {
+    static const RuntimeOptions options([](const char* key) { return std::getenv(key); });
+    return options;
+}
+
+}

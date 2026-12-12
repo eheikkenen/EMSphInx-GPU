@@ -39,10 +39,10 @@
 #include <complex>
 #include <memory>
 #include <string>
-#include <cstdlib>
 #include <iostream>
 #include <mutex>
 
+#include "portability/options.hpp"
 #include "util/fft.hpp"
 
 namespace emsphinx {
@@ -65,7 +65,6 @@ namespace emsphinx {
 				//@param bandWidth: maximum bandwidth of spherical harmonic to use in correlation (exclusive)
 				Correlator(const size_t bandWidth);
 				Correlator(const Correlator& rhs);
-				~Correlator();
 
 			//@brief    : compute the rotation of the maximum cross correlation between two spherical functions
 			//@param flm: spherical harmonic coefficients for the first function
@@ -189,15 +188,9 @@ namespace emsphinx {
 					mutable bool                              xcDevValid;//is current xc stored on device
 					mutable bool                              xcHostValid;//is current xc stored in host xc vector
 					bool                                      gpuComputeEnabled;//experimental full device assembly path
-					bool                                      gpuGnSharedEnabled;//true to use fused shared-memory gn path for fm-pre kernel
-					int                                       gpuThreadsPerBlock;//CUDA threads-per-block for spectrum kernels
-					mutable bool                              gpuComputeReady  ;//true when device assembly buffers are initialized
-					mutable std::complex<Real> const *       gpuFlmHost      ;//host pointer currently cached in dFlm
-					mutable std::complex<Real> const *       gpuFmPreHost    ;//host pointer currently cached in dFmPre
-					mutable cufftDoubleComplex*              dFlm            ;//device copy of flm [bw*bw]
-					mutable cufftDoubleComplex*              dGln            ;//device copy of gln [bw*bw]
-					mutable double*                          dWigD           ;//device copy of wigD [bw*bw*bw]
-					mutable cufftDoubleComplex*              dFmPre          ;//device copy of precomputed fm [bw*bw*bw]
+					std::complex<Real> const* gpuMasterHost = nullptr;
+					cuda::DeviceBuffer<cufftDoubleComplex> dMaster, dGln;
+					cuda::DeviceBuffer<double> dWigD;
 #endif
 				};
 
@@ -351,7 +344,7 @@ namespace emsphinx {
 			bool                              mr  ;//does flm have a mirror plane at the equator
 			size_t                            nf  ;//rotational symmetry of flm about z axis
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-			double*                           dRDen;//optional device copy of rDen (double path)
+			cuda::DeviceBuffer<double> dRDen;//shared read-only normalization factors
 #endif
 
 			//@brief     : construct a spherical correlator for a given bandwidth
@@ -362,9 +355,6 @@ namespace emsphinx {
 			//@param fNf : rotational symmetry about z axis in reference function (1 for no rotational symmetry)
 			//@param mlm : spherical harmonic coefficients for the mask function
 			Constants(NormalizedCorrelator<Real>* cor, std::complex<Real> const * const flm, std::complex<Real> const * const flm2, const bool fMr, const size_t fNf, std::complex<Real> const * const mlm);
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-			~Constants();
-#endif
 
 			//@brief    : compute the normalization denominator at an arbitrary rotation
 			//@param cor: correlator object
@@ -396,13 +386,8 @@ namespace emsphinx {
 				Real interpolateMaxima(PixelType p[3][3][3], Real x[3]);
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-				inline bool gpuDebugEnabled() {
-					const char* env = std::getenv("EMSPHINX_GPU_DEBUG");
-					return nullptr != env && std::string(env) == "1";
-				}
-
 				inline void logGpuDebug(const std::string& msg) {
-					if(!gpuDebugEnabled()) return;
+					if(!runtimeOptions().gpuDebug) return;
 					std::cerr << "gpu-debug: " << msg << '\n';
 				}
 
@@ -441,7 +426,8 @@ namespace emsphinx {
 					if(m >= bw) return;
 
 					const int start0 = max(m, max(k, n));
-					const int wigKmBase = (k * bw + m) * bw;
+					// Match ensurePrecomputedFm: the master reads [m][k][j], the pattern [k][n][j].
+					const int wigKmBase = (m * bw + k) * bw;
 					const int wigKnBase = (k * bw + n) * bw;
 					const int flmBase = m * bw;
 					const int glnBase = n * bw;
@@ -835,7 +821,7 @@ namespace emsphinx {
 			xcLut(std::make_shared<const Constants>(bw, slP)),
 			plan (slP, fft::flag::Plan::Patient             ),
 			fm   (bw * bw                                   ),
-			precomputeFmEnabled(true                        ),
+			precomputeFmEnabled(runtimeOptions().precomputeFm),
 			fmPrePtr(nullptr                                ),
 			fmPre (),
 			gn   (bw                                        ),
@@ -847,39 +833,9 @@ namespace emsphinx {
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			, xcDevValid(false)
 			, xcHostValid(true )
-			, gpuComputeEnabled(false)
-			, gpuGnSharedEnabled(true)
-			, gpuThreadsPerBlock(256)
-			, gpuComputeReady(false)
-			, gpuFlmHost(nullptr)
-			, gpuFmPreHost(nullptr)
-				, dFlm(nullptr)
-				, dGln(nullptr)
-				, dWigD(nullptr)
-				, dFmPre(nullptr)
+			, gpuComputeEnabled(runtimeOptions().computeBackend == ComputeBackend::GPU)
 #endif
-			{
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-			if constexpr(std::is_same<Real, double>::value) {
-				const char* env = std::getenv("EMSPHINX_GPU_COMPUTE");
-				gpuComputeEnabled = nullptr != env && std::string(env) == "1";
-				if(gpuComputeEnabled) detail::logGpuDebug("Correlator constructed with GPU cross-correlation assembly enabled");
-
-				// Keep legacy env name for compatibility with existing run scripts.
-				const char* gnEnv = std::getenv("EMSPHINX_GPU_GN_PRE");
-				gpuGnSharedEnabled = nullptr == gnEnv || std::string(gnEnv) != "0";
-
-				if(const char* tpbEnv = std::getenv("EMSPHINX_GPU_TPB")) {
-					const int v = std::atoi(tpbEnv);
-					if(v >= 32 && v <= 1024 && (v % 32) == 0) gpuThreadsPerBlock = v;
-				}
-			}
-#endif
-			{
-				const char* env = std::getenv("EMSPHINX_PRECOMP_FM");
-				precomputeFmEnabled = nullptr == env || std::string(env) != "0";
-			}
-		}
+		{}
 
 		template <typename Real>
 		Correlator<Real>::Correlator(const Correlator<Real>& rhs) :
@@ -903,17 +859,8 @@ namespace emsphinx {
 			, xcDevValid(false)
 			, xcHostValid(true )
 			, gpuComputeEnabled(rhs.gpuComputeEnabled)
-			, gpuGnSharedEnabled(rhs.gpuGnSharedEnabled)
-			, gpuThreadsPerBlock(rhs.gpuThreadsPerBlock)
-			, gpuComputeReady(false)
-			, gpuFlmHost(nullptr)
-			, gpuFmPreHost(nullptr)
-				, dFlm(nullptr)
-				, dGln(nullptr)
-				, dWigD(nullptr)
-				, dFmPre(nullptr)
 #endif
-					{}
+		{}
 
 		template <typename Real>
 		void Correlator<Real>::ensurePrecomputedFm(std::complex<Real> const * const flm, const size_t mBw) {
@@ -935,24 +882,6 @@ namespace emsphinx {
 			fmPrePtr = flm;
 		}
 
-		template <typename Real>
-		Correlator<Real>::~Correlator() {
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-				if constexpr(std::is_same<Real, double>::value) {
-					if(nullptr != dFlm) cudaFree(dFlm);
-					if(nullptr != dGln) cudaFree(dGln);
-					if(nullptr != dWigD) cudaFree(dWigD);
-					if(nullptr != dFmPre) cudaFree(dFmPre);
-					dFlm = dGln = nullptr;
-					dWigD = nullptr;
-					dFmPre = nullptr;
-					gpuComputeReady = false;
-					gpuFlmHost = nullptr;
-					gpuFmPreHost = nullptr;
-			}
-#endif
-		}
-
 		//@brief : ensure host xc buffer is synchronized from device when needed
 		//@return: true if host xc is valid after return
 		template <typename Real>
@@ -960,7 +889,7 @@ namespace emsphinx {
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			if constexpr(std::is_same<Real, double>::value) {
 				if(!xcDevValid || xcHostValid) return true;
-				auto st = std::static_pointer_cast<fft::detail::CufftSepRealFFT3DDoubleState>(plan.gpuState);
+				auto* st = plan.gpuState.get();
 				if(st && st->copyToHost(xc.data())) {
 					xcHostValid = true;
 					return true;
@@ -975,7 +904,7 @@ namespace emsphinx {
 		//@return: cross correlation grid
 		template <typename Real>
 		const fft::vector<Real>& Correlator<Real>::getXC() const {
-			syncXcHost();
+			if(!syncXcHost()) throw std::runtime_error("failed to download correlation grid");
 			return xc;
 		}
 
@@ -1042,7 +971,7 @@ namespace emsphinx {
 			bool fromDevice = false;
 			if constexpr(std::is_same<Real, double>::value) {
 				if(xcDevValid) {
-					auto st = std::static_pointer_cast<fft::detail::CufftSepRealFFT3DDoubleState>(plan.gpuState);
+					auto* st = plan.gpuState.get();
 					if(st) {
 						double vals[W * W * W];
 						if(st->gatherNeighborhood(ind0, nullptr, vals)) {
@@ -1063,7 +992,7 @@ namespace emsphinx {
 				}
 			}
 			if(!fromDevice) {
-				syncXcHost();
+				if(!syncXcHost()) throw std::runtime_error("failed to download correlation grid");
 				c = 0;
 				for(size_t k = 0; k < W; k++) {
 					for(size_t n = 0; n < W; n++) {
@@ -1077,7 +1006,7 @@ namespace emsphinx {
 				}
 			}
 #else
-			syncXcHost();
+			if(!syncXcHost()) throw std::runtime_error("failed to download correlation grid");
 			c = 0;
 			for(size_t k = 0; k < W; k++) {
 				for(size_t n = 0; n < W; n++) {
@@ -1181,7 +1110,7 @@ namespace emsphinx {
 		template <typename Real>
 		template <size_t N>
 		void Correlator<Real>::extractNeighborhood(const size_t idx, Real (&nh)[N*2+1][N*2+1][N*2+1]) const {
-			syncXcHost();
+			if(!syncXcHost()) throw std::runtime_error("failed to download correlation grid");
 
 			//convert from vectored index to k,n,m indices
 			size_t knm[3];
@@ -1272,7 +1201,7 @@ namespace emsphinx {
 		//@note     : phi1 (rotation about Z) increments fastest, phi2 (rotation about Z'') middle, and Phi (rotation about X') slowest
 		template <typename Real>
 		void Correlator<Real>::extractBunge(Real * const zxz) const {
-			syncXcHost();
+			if(!syncXcHost()) throw std::runtime_error("failed to download correlation grid");
 
 			/*
 			//this is extremely poorly implemented as written to keep things obvious
@@ -1378,7 +1307,7 @@ namespace emsphinx {
 			//save some useful values
 			const std::complex<Real> cz(0);
 			const size_t mBw     = bw          ;//maximum bandwidth to use in calculation (better be <= bw but could be smaller for slight speedup, effectively a top hat filter size)
-			const size_t flmFold = fNf         ;//rotational symmetry of flm about z axis (flm[m*bw+j] == 0 if m % flmFold != 0)
+			const size_t flmFold = std::max(size_t(1), fNf);//rotational symmetry of flm about z axis (flm[m*bw+j] == 0 if m % flmFold != 0)
 			const size_t glnFold = 1           ;//rotational symmetry of gln about z axis (gln[n*bw+j] == 0 if n % glnFold != 0)
 			const bool   fMir    = fMr         ;//true/false if (flm[m*bw+j] == 0 if (m+j) % 2 != 0)
 			const bool   gMir    = false       ;//true/false if (gln[n*bw+j] == 0 if (n+j) % 2 != 0)
@@ -1389,188 +1318,82 @@ namespace emsphinx {
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			if constexpr(std::is_same<Real, double>::value) {
-				static std::once_flag gpuPathOkOnce;
-				static std::once_flag gpuPathInitFailOnce;
-				static std::once_flag gpuPathCopyFailOnce;
-				static std::once_flag gpuPathKernelFailOnce;
-				static std::once_flag gpuPathUnavailableOnce;
-				if(gpuComputeEnabled) {
-					auto st = std::static_pointer_cast<fft::detail::CufftSepRealFFT3DDoubleState>(plan.gpuState);
-						if(st && st->ready && nullptr != st->dSpec) {
-							const size_t coeffCount = mBw * mBw;
-							const size_t wigCount = mBw * mBw * mBw;
-							const bool useGpuFmPre = useFmPre && fmPre.size() == wigCount;
-							const bool useGpuGnShared = useGpuFmPre && gpuGnSharedEnabled;
-							bool gpuOk = true;
+				auto* st = plan.gpuState.get();
+				if(gpuComputeEnabled && st && st->ready) {
+					const size_t coeffCount = mBw * mBw;
+					const size_t wigCount = coeffCount * mBw;
+					const size_t masterCount = useFmPre ? wigCount : coeffCount;
+					const int mStep = int(flmFold);
+					const auto stream = st->stream.get();
+					auto* spectrum = st->dSpec.get();
+					const auto& options = runtimeOptions();
+					const bool shared = useFmPre && options.gpuGnShared;
 
-									if(!gpuComputeReady) {
-										const size_t specCount = slP * slP * bwP;
-										if(cudaSuccess != cudaMalloc((void**)&dFlm, coeffCount * sizeof(cufftDoubleComplex)) ||
-										   cudaSuccess != cudaMalloc((void**)&dGln, coeffCount * sizeof(cufftDoubleComplex)) ||
-										   cudaSuccess != cudaMalloc((void**)&dWigD, wigCount * sizeof(double)) ||
-										   cudaSuccess != cudaMalloc((void**)&dFmPre, wigCount * sizeof(cufftDoubleComplex))) {
-											gpuOk = false;
-										} else if(cudaSuccess != cudaMemcpy(dWigD, xcLut->wigD.data(), wigCount * sizeof(double), cudaMemcpyHostToDevice)) {
-											gpuOk = false;
-									} else if(cudaSuccess != cudaMemsetAsync(st->dSpec, 0, specCount * sizeof(cufftDoubleComplex), st->stream)) {
-										gpuOk = false;
-									} else {
-										gpuComputeReady = true;
-								}
-							if(!gpuOk) {
-									if(nullptr != dFlm) cudaFree(dFlm);
-									if(nullptr != dGln) cudaFree(dGln);
-									if(nullptr != dWigD) cudaFree(dWigD);
-										if(nullptr != dFmPre) cudaFree(dFmPre);
-										dFlm = dGln = nullptr;
-										dWigD = nullptr;
-										dFmPre = nullptr;
-										gpuComputeReady = false;
-										gpuComputeEnabled = false;
-										gpuFlmHost = nullptr;
-									gpuFmPreHost = nullptr;
-								std::call_once(gpuPathInitFailOnce, []() {
-									detail::logGpuDebug("GPU cross-correlation assembly disabled after device buffer init failure");
-								});
-								fft::detail::warnCufftFallback("GPU cross-correlation assembly disabled (device buffer init failed)");
-							}
+					// Each worker owns its stream and scratch. Only the master changes between phases.
+					auto assemble = [&]() -> cudaError_t {
+						if(!gpuMasterHost) {
+							auto err = dMaster.reserve(masterCount);
+							if(err != cudaSuccess) return err;
+							err = dGln.reserve(coeffCount);
+							if(err != cudaSuccess) return err;
+							err = dWigD.reserve(wigCount);
+							if(err != cudaSuccess) return err;
+							err = cudaMemcpyAsync(dWigD.get(), xcLut->wigD.data(), wigCount * sizeof(double), cudaMemcpyHostToDevice, stream);
+							if(err != cudaSuccess) return err;
 						}
+						if(!gpuMasterHost || bwP > mBw || slP > 2 * mBw - 1 || mStep > 1) {
+							auto err = cudaMemsetAsync(spectrum, 0, slP * slP * bwP * sizeof(*spectrum), stream);
+							if(err != cudaSuccess) return err;
+						}
+						if(gpuMasterHost != flm) {
+							auto err = cudaMemcpyAsync(dMaster.get(), useFmPre ? fmPre.data() : flm,
+							                           masterCount * sizeof(*flm), cudaMemcpyHostToDevice, stream);
+							if(err != cudaSuccess) return err;
+							gpuMasterHost = flm;
+						}
+						auto err = cudaMemcpyAsync(dGln.get(), gln, coeffCount * sizeof(*gln), cudaMemcpyHostToDevice, stream);
+						if(err != cudaSuccess) return err;
 
-						if(gpuComputeReady) {
-							if(useGpuFmPre) {
-								if(gpuFmPreHost != flm) {
-									if(cudaSuccess != cudaMemcpyAsync(dFmPre, (cufftDoubleComplex const*)fmPre.data(), wigCount * sizeof(cufftDoubleComplex), cudaMemcpyHostToDevice, st->stream)) {
-										gpuOk = false;
-									} else {
-										gpuFmPreHost = flm;
-									}
-								}
-							} else if(gpuFlmHost != flm) {
-								if(cudaSuccess != cudaMemcpyAsync(dFlm, (cufftDoubleComplex const*)flm, coeffCount * sizeof(cufftDoubleComplex), cudaMemcpyHostToDevice, st->stream)) {
-									gpuOk = false;
-								} else {
-									gpuFlmHost = flm;
-								}
-							}
-							if(gpuOk && cudaSuccess != cudaMemcpyAsync(dGln, (cufftDoubleComplex const*)gln, coeffCount * sizeof(cufftDoubleComplex), cudaMemcpyHostToDevice, st->stream)) {
-								gpuOk = false;
-							}
-							if(!gpuOk) {
-								gpuComputeEnabled = false;
-								std::call_once(gpuPathCopyFailOnce, []() {
-									detail::logGpuDebug("GPU cross-correlation assembly disabled after H2D copy failure");
-								});
-								fft::detail::warnCufftFallback("GPU cross-correlation assembly disabled (H2D copy failed)");
-							}
+						const int threads = options.gpuThreadsPerBlock;
+						const size_t mCount = (mBw + mStep - 1) / mStep;
+						const int blocks = int((coeffCount * mCount + threads - 1) / threads);
+						if(shared) {
+							const dim3 grid{unsigned(mBw), unsigned(mBw), 1};
+							const int fusedThreads = std::min(threads, 128);
+							detail::buildSpectrumFmPreGnSharedKernel<<<grid, fusedThreads, mBw * sizeof(cufftDoubleComplex), stream>>>(
+								dMaster.get(), dGln.get(), dWigD.get(), spectrum, int(mBw), int(slP), int(bwP), mStep, fMir);
+						} else if(useFmPre) {
+							detail::buildSpectrumFmPreKernel<<<blocks, threads, 0, stream>>>(
+								dMaster.get(), dGln.get(), dWigD.get(), spectrum, int(mBw), int(slP), int(bwP), mStep, fMir);
+						} else {
+							detail::buildSpectrumNaiveKernel<<<blocks, threads, 0, stream>>>(
+								dMaster.get(), dGln.get(), dWigD.get(), spectrum, int(mBw), int(slP), int(bwP), mStep, fMir);
 						}
+						return cudaGetLastError();
+					};
 
-									if(gpuComputeReady && gpuOk) {
-										const int mStep = int(flmFold > 1 ? flmFold : 1);
-										const size_t mCount = (mBw + size_t(mStep) - 1) / size_t(mStep);
-										const bool needZeroPad = (bwP > mBw) || (slP > 2 * mBw - 1) || (mStep > 1);
-									if(needZeroPad) {
-										const size_t specCount = slP * slP * bwP;
-										if(cudaSuccess != cudaMemsetAsync(st->dSpec, 0, specCount * sizeof(cufftDoubleComplex), st->stream)) {
-											gpuOk = false;
-										}
-										}
-										const int tpb = gpuThreadsPerBlock;
-										const int tpbFused = tpb > 128 ? 128 : tpb;
-										const size_t specCount = mBw * mBw * mCount;
-										const int specBlocks = int((specCount + size_t(tpb) - 1) / size_t(tpb));
-										cudaError_t kerErr = cudaSuccess;
-										if(gpuOk) {
-											if(useGpuFmPre) {
-											if(useGpuGnShared) {
-													const dim3 gnGrid(unsigned(mBw), unsigned(mBw), 1);
-													const size_t sharedBytes = mBw * sizeof(cufftDoubleComplex);
-													detail::buildSpectrumFmPreGnSharedKernel<<<gnGrid, tpbFused, sharedBytes, st->stream>>>(
-														dFmPre,
-														dGln,
-														dWigD,
-														st->dSpec,
-														int(mBw),
-														int(slP),
-														int(bwP),
-														mStep,
-														fMir
-													);
-												} else {
-													detail::buildSpectrumFmPreKernel<<<specBlocks, tpb, 0, st->stream>>>(
-														dFmPre,
-													dGln,
-													dWigD,
-													st->dSpec,
-													int(mBw),
-													int(slP),
-													int(bwP),
-													mStep,
-													fMir
-												);
-											}
-										} else {
-											detail::buildSpectrumNaiveKernel<<<specBlocks, tpb, 0, st->stream>>>(
-												dFlm,
-											dGln,
-											dWigD,
-											st->dSpec,
-											int(mBw),
-											int(slP),
-											int(bwP),
-											mStep,
-												fMir
-											);
-										}
-									if(gpuOk) kerErr = cudaGetLastError();
-								}
-								if(gpuOk && cudaSuccess == kerErr) {
-									if(outIsLocalXc) {
-										if(st->inverseDevice(nullptr, flmFold, false)) {
-												std::call_once(gpuPathOkOnce, [useGpuFmPre, useGpuGnShared]() {
-												detail::logGpuDebug(
-													useGpuFmPre
-															? (useGpuGnShared
-																	? "GPU cross-correlation assembly path active (fm-pre+gn-shared + device inverse)"
-																	: "GPU cross-correlation assembly path active (fm-pre + device inverse)")
-														: "GPU cross-correlation assembly path active (device spectrum + device inverse)"
-												);
-											});
-											xcDevValid = true;
-											xcHostValid = false;
-										return;
-									}
-									} else {
-										if(st->inverseDevice((double*)pXc, flmFold, true)) {
-												std::call_once(gpuPathOkOnce, [useGpuFmPre, useGpuGnShared]() {
-												detail::logGpuDebug(
-													useGpuFmPre
-															? (useGpuGnShared
-																	? "GPU cross-correlation assembly path active (fm-pre+gn-shared + host copy-out)"
-																	: "GPU cross-correlation assembly path active (fm-pre + host copy-out)")
-														: "GPU cross-correlation assembly path active (device spectrum + host copy-out)"
-												);
-											});
-											xcDevValid = false;
-											xcHostValid = false;
-										return;
-									}
-								}
-							} else {
-								gpuComputeEnabled = false;
-								std::call_once(gpuPathKernelFailOnce, []() {
-									detail::logGpuDebug("GPU cross-correlation assembly disabled after kernel launch failure");
-								});
-								fft::detail::warnCufftFallback(std::string("GPU cross-correlation assembly kernel launch failed: ") + cudaGetErrorString(kerErr));
-							}
-						}
-					} else {
-						std::call_once(gpuPathUnavailableOnce, []() {
-							detail::logGpuDebug("GPU cross-correlation assembly unavailable (cuFFT state not ready)");
+					const auto error = assemble();
+					if(error == cudaSuccess && st->inverseDevice(outIsLocalXc ? nullptr : pXc, flmFold, !outIsLocalXc)) {
+						static std::once_flag active;
+						std::call_once(active, [=]() {
+							const char* mode = shared ? "fm-pre+gn-shared" : (useFmPre ? "fm-pre" : "device spectrum");
+							detail::logGpuDebug(std::string("GPU cross-correlation assembly path active (") + mode + " + device inverse)");
 						});
+						xcDevValid = outIsLocalXc;
+						xcHostValid = false;
+						return;
 					}
+
+					if(st->ready) cudaStreamSynchronize(stream);
+					dMaster.reset();
+					dGln.reset();
+					dWigD.reset();
+					gpuComputeEnabled = false;
+					fft::detail::warnCufftFallback(std::string("GPU cross-correlation assembly disabled: ") +
+						(error == cudaSuccess ? "inverse failed" : cudaGetErrorString(error)));
 				}
 			}
-			#endif
+#endif
 
 			//one value for each column for n % 2 == 0 and n % 2 == 1
 			//true if cross correlation at n, m is nonzero, false if it is a systemic zero
@@ -1632,7 +1455,7 @@ namespace emsphinx {
 							const size_t indMatch = (m + n) % 2;
 							if(nonZero[m]) {//checking for systemic zeros from double mirror and parity mismatch here makes subsequent logic easy
 								//build a pair of values as dot product
-								const size_t m2 = m % 2;
+
 								v = vnc = std::complex<Real>(0);
 								size_t start = std::max<size_t>(m, maxKN);//first valid j
 								if(mirror) {//there is a single mirror or double mirror with parity matching
@@ -1721,7 +1544,7 @@ namespace emsphinx {
 			//compute cross correlation via fft
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			if constexpr(std::is_same<Real, double>::value) {
-				auto st = std::static_pointer_cast<fft::detail::CufftSepRealFFT3DDoubleState>(plan.gpuState);
+				auto* st = plan.gpuState.get();
 				if(st) {
 					if(outIsLocalXc) {
 						if(st->inverse((std::complex<double>*)fxc.data(), nullptr, flmFold, false)) {
@@ -1753,19 +1576,18 @@ namespace emsphinx {
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			if constexpr(std::is_same<Real, double>::value) {
 				if(xcDevValid) {
-					auto st = std::static_pointer_cast<fft::detail::CufftSepRealFFT3DDoubleState>(plan.gpuState);
+					auto* st = plan.gpuState.get();
 					if(st) {
 						size_t iMax = 0;
 						double vMax = 0;
 						if(st->maxIndex(iMax, vMax)) return iMax;
 					}
-					syncXcHost();
 				}
 			}
 #endif
 
 			//profiler says this is noticeably faster than std::max_element:
-			syncXcHost();
+			if(!syncXcHost()) throw std::runtime_error("failed to download correlation grid");
 			size_t iMax = 0;
 			Real   vMax = xc.front();
 			for(size_t i = 0; i < xc.size(); i++) {
@@ -1819,7 +1641,6 @@ namespace emsphinx {
 			const size_t glnFold = 1  ;//rotational symmetry of gln about z axis (gln[n*bw+j] == 0 if n % glnFold != 0)
 			const bool fMir = fMr  ;//true/false if (flm[m*bw+j] == 0 if (m+j) % 2 != 0)
 			const bool gMir = false;//true/false if (gln[n*bw+j] == 0 if (n+j) % 2 != 0)
-			const bool  mirror = fMir || gMir;//is there at least 1 mirror
 			const bool bMirror = fMir && gMir;//do both functions have a mirror
 			const int  dJ = fMir ? 2 : 1;
 
@@ -2045,15 +1866,13 @@ namespace emsphinx {
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			//fast path for normalized correlation: keep normalization and argmax on device
-			const char* fastNormEnv = std::getenv("EMSPHINX_GPU_NORM_FAST");
-			const bool useFastNorm = (nullptr == fastNormEnv || std::string(fastNormEnv) != "0");
-				if(useFastNorm && std::is_same<Real, double>::value) {
-					if(Correlator<Real>::xcDevValid && nullptr != ncLut->dRDen) {
-						auto st = std::static_pointer_cast<fft::detail::CufftSepRealFFT3DDoubleState>(Correlator<Real>::plan.gpuState);
+				if(runtimeOptions().gpuNormFast && std::is_same_v<Real, double>) {
+					if(Correlator<Real>::xcDevValid && nullptr != ncLut->dRDen.get()) {
+						auto* st = Correlator<Real>::plan.gpuState.get();
 						size_t iMax = 0;
 						double vMax = 0;
 						double vals[27];
-						if(st && st->maxScaledNeighborhood(ncLut->dRDen, iMax, vMax, vals)) {
+						if(st && st->maxScaledNeighborhood(ncLut->dRDen.get(), iMax, vMax, vals)) {
 							const size_t N = 1;
 							const size_t W = N * 2 + 1;
 							Real xCorr[W][W][W];
@@ -2086,11 +1905,9 @@ namespace emsphinx {
 
 			//fallback path: host-side normalization
 			if(!Correlator<Real>::syncXcHost()) {
-				Correlator<Real>::plan.inverse(Correlator<Real>::fxc.data(), Correlator<Real>::xc.data(), ncLut->nf);
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-				Correlator<Real>::xcDevValid = false;
-				Correlator<Real>::xcHostValid = true;
-#endif
+				// Device assembly leaves the host spectrum stale. Rebuild it after a device failure.
+				Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, Correlator<Real>::xc.data());
+				if(!Correlator<Real>::syncXcHost()) throw std::runtime_error("failed to download correlation grid");
 			}
 
 			//normalize and find peak in single pass
@@ -2137,16 +1954,13 @@ namespace emsphinx {
 			mlm (mlm , mlm  + cor->bw * cor->bw                              ),//save mask spectra
 			mr  (fMr                                                         ),//save reference mirror
 			nf  (fNf                                                         ) //save reference rotational symmetry
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-			, dRDen(nullptr)
-#endif
 		{
 			//first compute window function correlated with reference function
 			cor->compute(flm, mlm, mr, nf, rDen.data());//store result in rDen array
 
 			//next compute window function correlated with reference function^2
 			cor->compute(flm2, mlm, mr, nf, cor->xc.data());//store result in working array of cor
-			cor->syncXcHost();//constructor uses host xc values below
+			if(!cor->syncXcHost()) throw std::runtime_error("failed to download normalization grid");
 
 			//finally compute the integral of the window function
 			const Real s2m = mlm[0].real() * std::sqrt(emsphinx::Constants<Real>::pi * Real(4));//assumes the window function is a binary mask [0,4pi]
@@ -2159,28 +1973,16 @@ namespace emsphinx {
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			if constexpr(std::is_same<Real, double>::value) {
-				int devCount = 0;
-				const cudaError_t devErr = cudaGetDeviceCount(&devCount);
-				if(cudaSuccess == devErr && devCount > 0) {
-					if(cudaSuccess != cudaMalloc((void**)&dRDen, rDen.size() * sizeof(double))) {
-						fft::detail::warnCufftFallback("cudaMalloc failed for normalized denominator buffer");
-						dRDen = nullptr;
-					} else if(cudaSuccess != cudaMemcpy(dRDen, rDen.data(), rDen.size() * sizeof(double), cudaMemcpyHostToDevice)) {
-						fft::detail::warnCufftFallback("cudaMemcpy(H2D) failed for normalized denominator buffer");
-						cudaFree(dRDen);
-						dRDen = nullptr;
+				if(runtimeOptions().gpuNormFast && cor->plan.gpuState && cor->plan.gpuState->ready) {
+					if(cudaSuccess != dRDen.reserve(rDen.size()) ||
+					   cudaSuccess != cudaMemcpy(dRDen.get(), rDen.data(), rDen.size() * sizeof(double), cudaMemcpyHostToDevice)) {
+						dRDen.reset();
+						fft::detail::warnCufftFallback("failed to upload normalized denominator");
 					}
 				}
 			}
 #endif
 		}
-
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-		template <typename Real>
-		NormalizedCorrelator<Real>::Constants::~Constants() {
-			if(nullptr != dRDen) cudaFree(dRDen);
-		}
-#endif
 
 		//@brief    : compute the normalization denominator at an arbitrary rotation
 		//@param cor: correlator object

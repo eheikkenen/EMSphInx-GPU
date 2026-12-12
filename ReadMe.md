@@ -64,6 +64,11 @@ backprojection, or `--bin` to select a different executable.
 
 ## Runtime environment variables
 
+Set these before launching the program. The CLI reads them once at startup.
+Library users get the same immutable settings on first use of
+`emsphinx::runtimeOptions()` from `portability/options.hpp`. Scientific inputs
+and explicit batch sizes still come from the namelist.
+
 - `EMSPHINX_USE_CUFFT` (default: `1` when built with cuFFT support): set `0` to force FFTW fallback.
 - `EMSPHINX_GPU_COMPUTE` (default: `0`): set `1` to enable GPU cross-correlation assembly.
 - `EMSPHINX_GPU_BACKPROJECT` (default: `0`): set `1` to enable GPU backprojection (requires CUDA-enabled Kokkos build).
@@ -76,7 +81,7 @@ backprojection, or `--bin` to select a different executable.
 - `EMSPHINX_CUFFT_FULL3D` (default: `1`): set `0` to disable full 3D inverse and use separable inverse.
 - `EMSPHINX_GPU_TPB` (default: `256`): CUDA thread-block size for spectrum kernels (`32` to `1024`, multiple of 32).
 - `EMSPHINX_PRECOMP_FM` (default: `1`): set `0` to disable fm precompute cache.
-- `EMSPHINX_BATCH_SCALE` (default: `1`): scales automatic `batchsize=0` estimate.
+- `EMSPHINX_BATCH_SCALE` (default: `1`): scales the automatic `batchsize=0` estimate. With GPU computation enabled, the default or an explicit `1` selects a scale of 16.
 - `EMSPHINX_MIXED_SHT` (default: `0`): set `1` to enable mixed-precision SHT path.
 - `EMSPHINX_GPU_DEBUG` (default: `0`): set `1` to print GPU path debug messages.
 

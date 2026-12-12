@@ -39,12 +39,12 @@
 #include <type_traits>
 #include <vector>
 #include <array>
-#include <cstdlib>
-#include <string>
 #include <chrono>
+#include <limits>
 
 #include "idx/base.hpp"
 #include "idx/master.hpp"
+#include "portability/options.hpp"
 #include "sht/square_sht.hpp"
 #include "sht/sht_xcorr.hpp"
 #include "xtal/quaternion.hpp"
@@ -83,14 +83,15 @@ namespace emsphinx {
 			double   refineSec   = 0;
 		};
 
-		//storage values values
+		//configuration and phase data
 		const size_t                                                    mBw ;//bandwidth to use for indexing
 		const size_t                                                    dim ;//side length of square legendre grid for spherical harmonic transformer
 		const std::array<Real, 4>                                       quNp;//quaternion to rotate detector such that is centered around the north pole (correction in orientation is then required)
 		Real                                                            sum2;//sumsq of the back projected image in sph (integral over the window of sph^2 * dOmega)
 		std::vector <std::vector< xtal::Quat<Real> > >                  pSym;//psuedosymmetric orientations to check for each phase	
 		
-		//larger work spaces
+		//per-worker scratch buffers
+		std::vector<Result<Real>> batchResults;
 		std::vector<Real>                                               wrk ;//space to hold processed image
 		std::vector<Real>                                               sph ;//space to hold image back projected onto sphere
 		std::vector< std::complex<Real> >                               gln ;//space to hold SHT of image begin indexed
@@ -207,16 +208,13 @@ namespace emsphinx {
 		, glnF(mBw * mBw                               )
 #endif
 			{
+				const auto& options = runtimeOptions();
 #if defined(EM_USE_F)
 				if constexpr(std::is_same<Real, double>::value) {
-					const char* env = std::getenv("EMSPHINX_MIXED_SHT");
-					useMixedSht = nullptr != env && std::string(env) == "1";
+					useMixedSht = options.shtPrecision == ShtPrecision::Mixed;
 				}
 #endif
-				{
-					const char* env = std::getenv("EMSPHINX_PROFILE_STAGES");
-					stageStats.enabled = nullptr != env && std::string(env) == "1";
-				}
+				stageStats.enabled = options.profileStages;
 				pSym.reserve(corrs.size());
 				xc  .reserve(corrs.size());
 			for(const std::unique_ptr< sphere::PhaseCorrelator<Real> >& ptr : corrs) {
@@ -233,35 +231,24 @@ namespace emsphinx {
 	template <typename Real>
 	size_t Indexer<Real>::BatchEstimate(const size_t bw, const size_t nt, const size_t np) {
 		//first compute an estimate assuming a large number of patterns to index compared to the available thread count
-		const double bw3 = double(bw * bw * bw);
-		const double scl = bw3 * std::log(bw3);//complexity scaling is O(n^3 * ln(n^3))
-		const double k = 1E-8;//scaling factor on my laptop (should be a good enough estimate for all modern computers)
-		const double tPat = scl * k;//estimate time per pattern per thread
-		const double pps = 1.0 / tPat;//number of patterns that can be indexed in 1 second on 1 thread
+		if(np == 0 || bw < 2) return 1;
+		const double bw3 = double(bw) * bw * bw;
+		const double secondsPerPattern = 1e-8 * bw3 * std::log(bw3);
+		constexpr double targetSeconds = 0.6180339887498948482;
+		const double scale = runtimeOptions().batchScale;
+		const double estimate = (1.0 / secondsPerPattern) * targetSeconds * scale;
 
-		//optional global scaling knob, useful for faster GPU-backed paths
-		double batchScale = 1.0;
-		if(const char* env = std::getenv("EMSPHINX_BATCH_SCALE")) {
-			const double v = std::atof(env);
-			if(std::isfinite(v) && v > 0) batchScale = v;
-		}
+		// The namelist stores batch sizes in a signed 32-bit field.
+		constexpr auto limit = std::numeric_limits<int32_t>::max();
+		size_t batchSize = static_cast<size_t>(std::min(estimate, double(limit)));
+		batchSize = std::max<size_t>(batchSize, scale > 1.0 ? 32 : 1);
 
-		//GPU compute path is much faster per pattern than the CPU-era heuristic above.
-		//Bias auto-batch upward so batchsize=0 doesn't default to tiny jobs.
-		if(1.0 == batchScale) {
-			const char* env = std::getenv("EMSPHINX_GPU_COMPUTE");
-			if(nullptr != env && std::string(env) == "1") batchScale = 16.0;
-		}
-
-		size_t batchSize = std::max<size_t>(1, (size_t) (pps * 0.61803398874989484820458683436564 * batchScale));//start with a batch that takes ~1/golden ratio seconds (that way it won't sync with updates which could make early time estimates inaccurate)
-		if(batchScale > 1.0) batchSize = std::max<size_t>(batchSize, 32);
-
-		//next make sure that we don't have unused threads for small numbers of patterns
-		const size_t numBatch = (size_t) std::ceil(double(np) / batchSize);//total number of batches
-		if(numBatch < nt * nt) {//make sure there are enough batches for load balancing
-			double newBatch = double(np) / (nt * nt);
-			batchSize = (size_t) std::ceil(newBatch);
-		}
+		// Aim for at least one batch per pair of workers for load balancing.
+		const size_t workers = std::max<size_t>(1, nt);
+		if(workers > np / workers) return 1;
+		const size_t targetBatches = workers * workers;
+		const size_t numBatches = 1 + (np - 1) / batchSize;
+		if(numBatches < targetBatches) return 1 + (np - 1) / targetBatches;
 		return batchSize;
 	}
 

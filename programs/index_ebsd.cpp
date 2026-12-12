@@ -46,6 +46,7 @@
 #include "modality/ebsd/nml.hpp"
 
 #include "modality/ebsd/idx.hpp"
+#include "portability/options.hpp"
 #include "portability/runtime.hpp"
 
 int main(int argc, char *argv[]) {
@@ -196,9 +197,7 @@ try {
 
 			//optional hot-stage profiling summary (enable with EMSPHINX_PROFILE_STAGES=1)
 			{
-				const char* env = std::getenv("EMSPHINX_PROFILE_STAGES");
-				const bool prof = nullptr != env && std::string(env) == "1";
-				if(prof) {
+				if(emsphinx::runtimeOptions().profileStages) {
 					uint64_t harmCalls = 0;
 					uint64_t corrCalls = 0;
 					uint64_t refineCalls = 0;

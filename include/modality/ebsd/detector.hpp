@@ -45,9 +45,22 @@
 #include "util/image.hpp"
 #include "idx/base.hpp"
 
+#ifdef EMSPHINX_USE_KOKKOS
+#include <Kokkos_Core.hpp>
+#include <mutex>
+#endif
+
 namespace emsphinx {
 
 	namespace ebsd {
+#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
+		// Kokkos reductions on the default execution space share scratch storage.
+		inline std::mutex& kokkosLaunchMutex() {
+			static std::mutex mutex;
+			return mutex;
+		}
+#endif
+
 		//@brief: helper for describing the geometry of a detector
 		template <typename Real>
 		struct Geometry {
@@ -214,7 +227,7 @@ namespace emsphinx {
 
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
 			//@brief: initialize GPU buffers for interpolation and normalization
-			void initGpuViews();
+			void initGpuViews(const BackProjector* source = nullptr);
 #endif
 		};
 
@@ -246,18 +259,14 @@ namespace emsphinx {
 #include <cmath>
 #include <stdexcept>
 #include <algorithm>
-#include <cstdlib>
 #include <string>
 
 #include "constants.hpp"
+#include "portability/options.hpp"
 #include "sht/square_sht.hpp"
 #include "sht/sht_xcorr.hpp"
 #include "xtal/rotations.hpp"
 #include "xtal/quaternion.hpp"
-
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-#include <Kokkos_Core.hpp>
-#endif
 
 namespace emsphinx {
 
@@ -629,26 +638,35 @@ namespace emsphinx {
 #endif
 			{
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-				initGpuViews();
+				initGpuViews(&rhs);
 #endif
 			}
 
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
 			//@brief: initialize GPU buffers for interpolation and normalization
 			template <typename Real>
-			void BackProjector<Real>::initGpuViews() {
-				const char* env = std::getenv("EMSPHINX_GPU_BACKPROJECT");
-				useGpuUnproject = nullptr != env && std::string(env) == "1";
+			void BackProjector<Real>::initGpuViews(const BackProjector* source) {
+				useGpuUnproject = runtimeOptions().gpuBackproject;
 				if(!useGpuUnproject) return;
 
 				const size_t nIpt = pLut->iPts.size();
+				dPat     = Kokkos::View<Real*>     ("emsphinx_bp_pat" , rPat.size());
+				dIVal    = Kokkos::View<Real*>     ("emsphinx_bp_ival", nIpt);
+				dSph     = Kokkos::View<Real*>     ("emsphinx_bp_sph" , sphN);
+
+				// Clones share the geometry and own their pattern and output buffers.
+				if(source) {
+					dIptInds = source->dIptInds;
+					dIptWgts = source->dIptWgts;
+					dIptOut = source->dIptOut;
+					dIptOmg = source->dIptOmg;
+					return;
+				}
 				dIptInds = Kokkos::View<size_t*[4]>("emsphinx_bp_inds", nIpt);
 				dIptWgts = Kokkos::View<Real  *[4]>("emsphinx_bp_wgts", nIpt);
 				dIptOut  = Kokkos::View<size_t*>   ("emsphinx_bp_out" , nIpt);
 				dIptOmg  = Kokkos::View<Real*>     ("emsphinx_bp_omg" , nIpt);
-				dPat     = Kokkos::View<Real*>     ("emsphinx_bp_pat" , rPat.size());
-				dIVal    = Kokkos::View<Real*>     ("emsphinx_bp_ival", nIpt);
-				dSph     = Kokkos::View<Real*>     ("emsphinx_bp_sph" , sphN);
+
 
 				auto hInds = Kokkos::create_mirror_view(dIptInds);
 				auto hWgts = Kokkos::create_mirror_view(dIptWgts);
@@ -682,44 +700,53 @@ namespace emsphinx {
 
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
 				if(useGpuUnproject) {
+					std::lock_guard<std::mutex> lock(kokkosLaunchMutex());
 					const size_t nIpt = pLut->iPts.size();
 					Kokkos::View<Real*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> > hPat(rPat.data(), rPat.size());
 					Kokkos::deep_copy(dPat, hPat);
 
+					// Capture device views by value so kernels never dereference the host object.
+					const auto indices = dIptInds;
+					const auto weights = dIptWgts;
+					const auto angles = dIptOmg;
+					const auto pattern = dPat;
+					const auto values = dIVal;
+					const auto sphere = dSph;
+					const auto output = dIptOut;
 					Kokkos::parallel_for("emsphinx_bp_interp", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i) {
 						Real v = 0;
-						for(size_t j = 0; j < 4; j++) v += dPat(dIptInds(i, j)) * dIptWgts(i, j);
-						dIVal(i) = v;
+						for(size_t j = 0; j < 4; j++) v += pattern(indices(i, j)) * weights(i, j);
+						values(i) = v;
 					});
 
 					Real sum = 0;
 					Kokkos::parallel_reduce("emsphinx_bp_mean", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i, Real& lsum) {
-						lsum += dIVal(i) * dIptOmg(i);
+						lsum += values(i) * angles(i);
 					}, sum);
 					const Real mean = sum / pLut->omgW;
 
 					Real stdev = 0;
 					Kokkos::parallel_reduce("emsphinx_bp_stdev", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i, Real& lsum) {
-						const Real dv = dIVal(i) - mean;
-						lsum += dv * dv * dIptOmg(i);
+						const Real dv = values(i) - mean;
+						lsum += dv * dv * angles(i);
 					}, stdev);
 					stdev = std::sqrt(stdev / pLut->omgW);
 
 					if(Real(0) == stdev) {//the back projected image had no contrast
 						Kokkos::parallel_for("emsphinx_bp_fill1", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i) {
-							dSph(dIptOut(i)) = Real(1);
+							sphere(output(i)) = Real(1);
 						});
 						Kokkos::View<Real*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> > hSph(sph, sphN);
-						Kokkos::deep_copy(hSph, dSph);
+						Kokkos::deep_copy(hSph, sphere);
 						return 0;
 					}
 
 					const Real invStdev = Real(1) / stdev;
 					Kokkos::parallel_for("emsphinx_bp_norm", Kokkos::RangePolicy<>(0, nIpt), KOKKOS_LAMBDA(const size_t i) {
-						dSph(dIptOut(i)) = (dIVal(i) - mean) * invStdev;
+						sphere(output(i)) = (values(i) - mean) * invStdev;
 					});
 					Kokkos::View<Real*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> > hSph(sph, sphN);
-					Kokkos::deep_copy(hSph, dSph);
+					Kokkos::deep_copy(hSph, sphere);
 
 					static const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
 					return var;

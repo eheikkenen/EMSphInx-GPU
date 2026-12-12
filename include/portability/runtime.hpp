@@ -1,16 +1,10 @@
 #pragma once
 #include <cstdlib>
-#include <cstring>
+#include "portability/options.hpp"
 
 #ifdef EMSPHINX_USE_KOKKOS
   #include <Kokkos_Core.hpp>
 #endif
-
-inline bool ex_env_enabled(const char* key, const bool defaultValue) {
-  const char* value = std::getenv(key);
-  if(nullptr == value || '\0' == value[0]) return defaultValue;
-  return std::strcmp(value, "0") != 0;
-}
 
 inline void ex_set_default_env(const char* key, const char* value) {
   if(std::getenv(key) != nullptr) return;
@@ -22,13 +16,16 @@ inline void ex_set_default_env(const char* key, const char* value) {
 }
 
 inline void ex_init(int& argc, char**& argv) {
+  const auto& options = emsphinx::runtimeOptions();
 #ifdef EMSPHINX_USE_KOKKOS
   // Use sane OpenMP affinity defaults unless disabled or already set by the user.
-  if(ex_env_enabled("EMSPHINX_OMP_AFFINITY_DEFAULTS", true)) {
+  if(options.ompAffinityDefaults) {
     ex_set_default_env("OMP_PROC_BIND", "spread");
     ex_set_default_env("OMP_PLACES", "threads");
   }
   Kokkos::initialize(argc, argv);
+#else
+  (void)options;
 #endif
 }
 inline void ex_finalize() {

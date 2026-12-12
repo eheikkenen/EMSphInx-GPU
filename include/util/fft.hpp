@@ -42,8 +42,12 @@
 
 #include "fftw3.h"
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #ifdef EMSPHINX_USE_CUFFT
-#include <cuda_runtime_api.h>
+#include <atomic>
+#include "cuda_resources.hpp"
+#include "portability/options.hpp"
 #include <cufft.h>
 #include <thrust/device_ptr.h>
 #include <thrust/execution_policy.h>
@@ -175,12 +179,22 @@ namespace fft {
 		void inverse(std::complex<Real>* spectra, Real* signal) const;
 	};
 
-	//templated helper to wrap a inverse transformation of 3D real data (seperated into components for each dimension)
+	namespace detail {
+		struct CufftSepRealFFT3DDoubleState;
+		inline int checkedSide(size_t n) {
+			// FFTW and cuFFT many-transform strides are signed ints.
+			if(n < 2 || n > size_t(std::numeric_limits<int>::max()) / (n / 2 + 1))
+				throw std::invalid_argument("invalid separable FFT side length");
+			return static_cast<int>(n);
+		}
+	}
+
+	// Inverse transform with a separate plan for each dimension.
 	template <typename Real> struct SepRealFFT3D {
 		const int vN, vH;//full and halfcomplex sizes
 		detail::Plan<Real> pX, pY, pZ;//planes for transforms along x, y, and z axis
 #ifdef EMSPHINX_USE_CUFFT
-		std::shared_ptr<void> gpuState;//optional cuFFT backend state (double specialization)
+		std::unique_ptr<detail::CufftSepRealFFT3DDoubleState> gpuState;//optional cuFFT backend state (double specialization)
 #endif
 
 		//@brief      : construct the FFT plans
@@ -236,64 +250,46 @@ namespace fft {
 #include <vector>
 #include <fstream>
 #include <iostream>
-#include <stdexcept>
 #include <mutex>
 #include <set>
 #include <algorithm>
-#include <limits>
 #include <csignal>
-#include <cstdlib>
 
 #include "sysnames.hpp"
 
 namespace fft {
 	namespace detail {
-		//float
+		inline std::mutex& fftwPlannerMutex() {
+			static std::mutex mutex;
+			return mutex;
+		}
+
+		template <typename Handle, void (*Destroy)(Handle)>
+		struct FftwPlan {
+			Handle p = nullptr;
+
+			FftwPlan() = default;
+			void adopt(Handle handle) {
+				if(!handle) throw std::runtime_error("FFTW plan creation failed");
+				p = handle;
+			}
+			FftwPlan(const FftwPlan&) = delete;
+			FftwPlan& operator=(const FftwPlan&) = delete;
+			~FftwPlan() {
+				if(p == nullptr) return;
+				std::lock_guard<std::mutex> lock(fftwPlannerMutex());
+				Destroy(p);
+			}
+		};
+
 	#ifdef EM_USE_F
-		template <> struct Plan <float> {
-			fftwf_plan p  ;//fftw plane
-			std::mutex mut;//mutex for cleanup when plan is shared across threads
-
-			Plan() : p(NULL) {}//make sure we don't try to clean up random memory on destruction
-
-			//destructor (needs to be thread safe)
-			~Plan() {
-				std::unique_lock<std::mutex> lock(mut);//make sure another thread isn't currently calling the destructor
-				if(NULL != p) fftwf_destroy_plan(p);//don't destroy plan if it was already cleaned up of never allocoated
-			}
-		};
+		template <> struct Plan<float> : FftwPlan<fftwf_plan, fftwf_destroy_plan> {};
 	#endif
-
-		//double
 	#ifdef EM_USE_D
-		template <> struct Plan <double> {
-			fftw_plan  p  ;//fftw plane 
-			std::mutex mut;//mutex for cleanup when plan is shared across threads
-
-			Plan() : p(NULL) {}//make sure we don't try to clean up random memory on destruction
-
-			//destructor (needs to be thread safe)
-			~Plan() {
-				std::unique_lock<std::mutex> lock(mut);//make sure another thread isn't currently calling the destructor
-				if(NULL != p) fftw_destroy_plan(p);}//don't destroy plan if it was already cleaned up of never allocoated
-
-		};
+		template <> struct Plan<double> : FftwPlan<fftw_plan, fftw_destroy_plan> {};
 	#endif
-
-		//long double
 	#ifdef EM_USE_L
-		template <> struct Plan <long double> {
-			fftwl_plan p  ;//fftw plane
-			std::mutex mut;//mutex for cleanup when plan is shared across threads
-
-			Plan() : p(NULL) {}//make sure we don't try to clean up random memory on destruction
-
-			//destructor (needs to be thread safe)
-			~Plan() {
-				std::unique_lock<std::mutex> lock(mut);//make sure another thread isn't currently calling the destructor
-				if(NULL != p) fftwl_destroy_plan(p);//don't destroy plan if it was already cleaned up of never allocoated
-			}
-		};
+		template <> struct Plan<long double> : FftwPlan<fftwl_plan, fftwl_destroy_plan> {};
 	#endif
 
 			//@brief    : custom signal handler for file reading
@@ -351,6 +347,7 @@ namespace fft {
 		//@return           : true on successful import
 		template <typename ImportFn>
 		bool importWisdomFile(const std::string& fileName, ImportFn importFn, SigIllGuard::Handler sigIllHandler, const bool throwOnFail) {
+			std::lock_guard<std::mutex> lock(fftwPlannerMutex());
 			if(!fileExists(fileName)) return false;
 			SigIllGuard guard(sigIllHandler);
 			const bool imported = importFn(fileName.c_str());
@@ -363,10 +360,8 @@ namespace fft {
 		}
 
 #ifdef EMSPHINX_USE_CUFFT
-			//@brief: check if cuFFT acceleration is enabled by environment
 			inline bool cufftRequested() {
-				const char* env = std::getenv("EMSPHINX_USE_CUFFT");
-				return nullptr == env || std::string(env) != "0";
+				return emsphinx::runtimeOptions().fftBackend == emsphinx::FFTBackend::CuFFTPreferred;
 			}
 
 			struct DeviceScaledValueTransform {
@@ -508,31 +503,62 @@ namespace fft {
 			}
 
 			//@brief: optional cuFFT state for SepRealFFT3D<double>
+			class CufftPlan {
+			public:
+				CufftPlan() = default;
+				CufftPlan(const CufftPlan&) = delete;
+				CufftPlan& operator=(const CufftPlan&) = delete;
+				~CufftPlan() { reset(); }
+
+				cufftHandle get() const noexcept { return handle; }
+
+				cufftResult planMany(int rank, int* dimensions, int* inputShape, int inputStride, int inputDistance,
+				                    int* outputShape, int outputStride, int outputDistance, cufftType type, int batch) {
+					auto result = cufftCreate(&handle);
+					if(result != CUFFT_SUCCESS) return result;
+					size_t workSize = 0;
+					return cufftMakePlanMany(handle, rank, dimensions, inputShape, inputStride, inputDistance,
+					                         outputShape, outputStride, outputDistance, type, batch, &workSize);
+				}
+
+				cufftResult plan3d(int n, cufftType type) {
+					auto result = cufftCreate(&handle);
+					if(result != CUFFT_SUCCESS) return result;
+					size_t workSize = 0;
+					return cufftMakePlan3d(handle, n, n, n, type, &workSize);
+				}
+
+				void reset() noexcept {
+					if(handle != 0) cufftDestroy(handle);
+					handle = 0;
+				}
+
+			private:
+				cufftHandle handle = 0;
+			};
+
 			struct CufftSepRealFFT3DDoubleState {
 				int vN = 0;
 				int vH = 0;
 				size_t realCount = 0;
-				cufftHandle pX = 0;
-				cufftHandle pY = 0;
-				cufftHandle pZ = 0;
-				cufftHandle pXYZ = 0;
-				cudaStream_t stream = nullptr;
-				double* dReal = nullptr;
-				cufftDoubleComplex* dSpec = nullptr;
-				size_t* dGatherIdx = nullptr;
-				double* dGatherVal = nullptr;
-				size_t gatherCap = 0;
-				void* dReduceTmp = nullptr;
+				emsphinx::cuda::DeviceBuffer<double> dReal;
+				emsphinx::cuda::DeviceBuffer<cufftDoubleComplex> dSpec;
+				emsphinx::cuda::DeviceBuffer<size_t> dGatherIdx;
+				emsphinx::cuda::DeviceBuffer<double> dGatherVal;
+				emsphinx::cuda::DeviceBuffer<unsigned char> dReduceTmp;
+				emsphinx::cuda::DeviceBuffer<cub::KeyValuePair<int, double>> dReduceOut;
 				size_t reduceTmpBytes = 0;
-				cub::KeyValuePair<int, double>* dReduceOut = nullptr;
+				emsphinx::cuda::Stream stream;
+				CufftPlan pX;
+				CufftPlan pY;
+				CufftPlan pZ;
+				CufftPlan pXYZ;
 				bool enableFull3d = true;
-				bool ready = false;
+				std::atomic<bool> ready{false};
 				std::mutex mtx;
 
 				CufftSepRealFFT3DDoubleState(const int n, const int h) : vN(n), vH(h) {
-					if(!cufftRequested()) return;
-					const char* full3dEnv = std::getenv("EMSPHINX_CUFFT_FULL3D");
-					enableFull3d = nullptr == full3dEnv || std::string(full3dEnv) != "0";
+					enableFull3d = emsphinx::runtimeOptions().cufftFull3d;
 
 					int devCount = 0;
 					const cudaError_t devErr = cudaGetDeviceCount(&devCount);
@@ -543,16 +569,12 @@ namespace fft {
 
 					const size_t specCount = size_t(vN) * vN * vH;
 					realCount = size_t(vN) * vN * vH;
-					if(cudaSuccess != cudaMalloc((void**)&dSpec, specCount * sizeof(cufftDoubleComplex))) {
+					if(cudaSuccess != dSpec.reserve(specCount)) {
 						warnCufftFallback("cudaMalloc failed for cuFFT spectra buffer");
 						cleanup();
 						return;
 					}
-					if(cudaSuccess != cudaMalloc((void**)&dReal, realCount * sizeof(double))) {
-						warnCufftFallback("cudaMalloc failed for cuFFT real buffer");
-						cleanup();
-						return;
-					}
+					const size_t planeCount = size_t(vN) * vN;
 
 					const int rank = 1;
 					int nn[1] = {vN};
@@ -564,7 +586,7 @@ namespace fft {
 					// cuFFT advanced strides require explicit embed arrays; nullptr can ignore stride settings.
 					int inembedZ[1] = {vN};
 					int onembedZ[1] = {vN};
-					cufftResult res = cufftPlanMany(&pZ, rank, nn, inembedZ, istride, idist, onembedZ, ostride, odist, CUFFT_Z2Z, howmany);
+					cufftResult res = pZ.planMany(rank, nn, inembedZ, istride, idist, onembedZ, ostride, odist, CUFFT_Z2Z, howmany);
 					if(CUFFT_SUCCESS != res) {
 						warnCufftFallback(std::string("cufftPlanMany(Z) failed: ") + cufftStatusStr(res));
 						cleanup();
@@ -578,7 +600,7 @@ namespace fft {
 					odist = vN * vH;
 					int inembedY[1] = {vN};
 					int onembedY[1] = {vN};
-					res = cufftPlanMany(&pY, rank, nn, inembedY, istride, idist, onembedY, ostride, odist, CUFFT_Z2Z, howmany);
+					res = pY.planMany(rank, nn, inembedY, istride, idist, onembedY, ostride, odist, CUFFT_Z2Z, howmany);
 					if(CUFFT_SUCCESS != res) {
 						warnCufftFallback(std::string("cufftPlanMany(Y) failed: ") + cufftStatusStr(res));
 						cleanup();
@@ -593,41 +615,47 @@ namespace fft {
 					// For C2R, cuFFT needs explicit packed-complex input extent.
 					int inembedX[1] = {vH};
 					int onembedX[1] = {vN};
-					res = cufftPlanMany(&pX, rank, nn, inembedX, istride, idist, onembedX, ostride, odist, CUFFT_Z2D, howmany);
+					res = pX.planMany(rank, nn, inembedX, istride, idist, onembedX, ostride, odist, CUFFT_Z2D, howmany);
 					if(CUFFT_SUCCESS != res) {
 						warnCufftFallback(std::string("cufftPlanMany(X) failed: ") + cufftStatusStr(res));
 						cleanup();
 						return;
 					}
 
-					if(cudaSuccess != cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)) {
+					if(cudaSuccess != stream.create(cudaStreamNonBlocking)) {
 						warnCufftFallback("cudaStreamCreateWithFlags failed for cuFFT backend");
 						cleanup();
 						return;
 					}
-					if(CUFFT_SUCCESS != cufftSetStream(pZ, stream) ||
-					   CUFFT_SUCCESS != cufftSetStream(pY, stream) ||
-					   CUFFT_SUCCESS != cufftSetStream(pX, stream)) {
+					if(CUFFT_SUCCESS != cufftSetStream(pZ.get(), stream.get()) ||
+					   CUFFT_SUCCESS != cufftSetStream(pY.get(), stream.get()) ||
+					   CUFFT_SUCCESS != cufftSetStream(pX.get(), stream.get())) {
 						warnCufftFallback("cufftSetStream failed for cuFFT backend");
 						cleanup();
 						return;
 					}
 					if(enableFull3d) {
-						res = cufftPlan3d(&pXYZ, vN, vN, vN, CUFFT_Z2D);
-						if(CUFFT_SUCCESS == res) {
-							if(CUFFT_SUCCESS != cufftSetStream(pXYZ, stream)) {
-								cufftDestroy(pXYZ);
-								pXYZ = 0;
-							}
-						} else {
-							pXYZ = 0;
+						res = pXYZ.plan3d(vN, CUFFT_Z2D);
+						// The full inverse writes a cube, even though callers consume only realCount values.
+						if(res != CUFFT_SUCCESS ||
+						   cufftSetStream(pXYZ.get(), stream.get()) != CUFFT_SUCCESS ||
+						   dReal.reserve(planeCount * std::max(vN, 2)) != cudaSuccess) {
+							pXYZ.reset();
 						}
+					}
+					// The separable inverse reuses this buffer for a complex plane.
+					if(pXYZ.get() == 0 && cudaSuccess != dReal.reserve(std::max(realCount, 2 * planeCount))) {
+						warnCufftFallback("cudaMalloc failed for cuFFT real buffer");
+						cleanup();
+						return;
 					}
 
 					ready = true;
 				}
 
-				~CufftSepRealFFT3DDoubleState() {cleanup();}
+				~CufftSepRealFFT3DDoubleState() {
+					if(stream.get() != nullptr) cudaStreamSynchronize(stream.get());
+				}
 
 				//@brief        : run inverse transform on cuFFT backend
 				//@param spectra: host spectra input
@@ -636,13 +664,12 @@ namespace fft {
 				//@param copyOut: true/false to copy/not copy output back to host
 				//@return       : true if cuFFT execution succeeded
 				bool inverse(std::complex<double>* spectra, double* signal, const size_t dx, const bool copyOut = true) {
-					if(!ready) return false;
 					std::lock_guard<std::mutex> lock(mtx);
+					if(!ready) return false;
 
 					const size_t specCount = size_t(vN) * vN * vH;
-					if(cudaSuccess != cudaMemcpyAsync(dSpec, (cufftDoubleComplex*)spectra, specCount * sizeof(cufftDoubleComplex), cudaMemcpyHostToDevice, stream)) {
+					if(cudaSuccess != cudaMemcpyAsync(dSpec.get(), (cufftDoubleComplex*)spectra, specCount * sizeof(cufftDoubleComplex), cudaMemcpyHostToDevice, stream.get())) {
 						warnCufftFallback("cudaMemcpy(H2D) failed in cuFFT execution");
-						ready = false;
 						cleanup();
 						return false;
 					}
@@ -655,54 +682,48 @@ namespace fft {
 				//@param copyOut: true/false to copy/not copy output back to host
 				//@return     : true if cuFFT execution succeeded
 				bool inverseDevice(double* signal, const size_t dx, const bool copyOut = true) {
-					if(!ready) return false;
 					std::lock_guard<std::mutex> lock(mtx);
+					if(!ready) return false;
 					return runInverseLocked(signal, dx, copyOut);
 				}
 
 					private:
 					bool runInverseLocked(double* signal, const size_t dx, const bool copyOut) {
-						const int delta = (int)dx;
+						const int delta = int(std::clamp<size_t>(dx, 1, vH));
 						bool transformed = false;
-						if(enableFull3d && 1 == delta && 0 != pXYZ) {
-							const cufftResult fullRes = cufftExecZ2D(pXYZ, dSpec, dReal);
+						if(enableFull3d && 1 == delta && 0 != pXYZ.get()) {
+							const cufftResult fullRes = cufftExecZ2D(pXYZ.get(), dSpec.get(), dReal.get());
 							if(CUFFT_SUCCESS == fullRes) {
 								transformed = true;
 							} else {
-								static std::once_flag full3dFailOnce;
-								std::call_once(full3dFailOnce, [fullRes]() {
-									std::cerr << "warning: cuFFT full 3D inverse disabled, using separable inverse (" << cufftStatusStr(fullRes) << ")\n";
-								});
-								cufftDestroy(pXYZ);
-								pXYZ = 0;
-								enableFull3d = false;
+								// A failed Z2D may already have overwritten the spectrum.
+								warnCufftFallback(std::string("cuFFT full inverse failed: ") + cufftStatusStr(fullRes));
+								cleanup();
+								return false;
 							}
 						}
 						if(!transformed) {
 							for(int i = 0; i < vH; i += delta) {
-								cufftResult res = cufftExecZ2Z(pZ, dSpec + i, (cufftDoubleComplex*)dReal, CUFFT_INVERSE);
+								cufftResult res = cufftExecZ2Z(pZ.get(), dSpec.get() + i, (cufftDoubleComplex*)dReal.get(), CUFFT_INVERSE);
 								if(CUFFT_SUCCESS != res) {
 									warnCufftFallback(std::string("cufftExecZ2Z(Z) failed: ") + cufftStatusStr(res));
-									ready = false;
 									cleanup();
 									return false;
 								}
-								res = cufftExecZ2Z(pY, (cufftDoubleComplex*)dReal, dSpec + i, CUFFT_INVERSE);
+								res = cufftExecZ2Z(pY.get(), (cufftDoubleComplex*)dReal.get(), dSpec.get() + i, CUFFT_INVERSE);
 								if(CUFFT_SUCCESS != res) {
 									warnCufftFallback(std::string("cufftExecZ2Z(Y) failed: ") + cufftStatusStr(res));
-									ready = false;
 									cleanup();
 									return false;
 								}
 							}
-							cufftResult res = cufftExecZ2D(pX, dSpec, dReal);
+							cufftResult res = cufftExecZ2D(pX.get(), dSpec.get(), dReal.get());
 							if(CUFFT_SUCCESS != res) {
 								warnCufftFallback(
 									std::string("cufftExecZ2D(X) failed: ") + cufftStatusStr(res) +
 									" (vN=" + std::to_string(vN) +
 									", vH=" + std::to_string(vH) + ")"
 								);
-								ready = false;
 								cleanup();
 								return false;
 							}
@@ -711,19 +732,16 @@ namespace fft {
 						if(copyOut) {
 							if(nullptr == signal) {
 								warnCufftFallback("cuFFT copyOut requested with null host buffer");
-								ready = false;
 								cleanup();
 								return false;
 							}
-							if(cudaSuccess != cudaMemcpyAsync(signal, dReal, realCount * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+							if(cudaSuccess != cudaMemcpyAsync(signal, dReal.get(), realCount * sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
 								warnCufftFallback("cudaMemcpy(D2H) failed in cuFFT execution");
-								ready = false;
 								cleanup();
 								return false;
 							}
-							if(cudaSuccess != cudaStreamSynchronize(stream)) {
+							if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
 								warnCufftFallback("cudaStreamSynchronize failed after cuFFT copyOut");
-								ready = false;
 								cleanup();
 								return false;
 							}
@@ -737,17 +755,15 @@ namespace fft {
 					//@param signal: host destination (size realCount)
 					//@return     : true if copy succeeded
 					bool copyToHost(double* signal) {
-						if(!ready || nullptr == signal) return false;
 						std::lock_guard<std::mutex> lock(mtx);
-						if(cudaSuccess != cudaMemcpyAsync(signal, dReal, realCount * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+						if(!ready || nullptr == signal) return false;
+						if(cudaSuccess != cudaMemcpyAsync(signal, dReal.get(), realCount * sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
 							warnCufftFallback("cudaMemcpy(D2H) failed while syncing xc");
-							ready = false;
 							cleanup();
 							return false;
 						}
-						if(cudaSuccess != cudaStreamSynchronize(stream)) {
+						if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
 							warnCufftFallback("cudaStreamSynchronize failed while syncing xc");
-							ready = false;
 							cleanup();
 							return false;
 						}
@@ -760,41 +776,38 @@ namespace fft {
 				//@param out : host output buffer of length n
 				//@return    : true if gather succeeded
 				bool gather(const size_t* idx, const size_t n, double* out) {
-					if(!ready || nullptr == idx || nullptr == out) return false;
 					std::lock_guard<std::mutex> lock(mtx);
+					if(!ready || nullptr == idx || nullptr == out) return false;
+					if(n == 0) return true;
 
 					for(size_t i = 0; i < n; ++i) {
 						if(idx[i] >= realCount) {
 							warnCufftFallback("device gather index out of range");
-							ready = false;
 							cleanup();
 							return false;
 						}
 					}
 
 					if(!ensureGatherCapacity(n)) return false;
-					if(cudaSuccess != cudaMemcpyAsync(dGatherIdx, idx, n * sizeof(size_t), cudaMemcpyHostToDevice, stream)) {
+					if(cudaSuccess != cudaMemcpyAsync(dGatherIdx.get(), idx, n * sizeof(size_t), cudaMemcpyHostToDevice, stream.get())) {
 						warnCufftFallback("cudaMemcpy(H2D) failed while uploading gather indices");
-						ready = false;
 						cleanup();
 						return false;
 					}
 
-					thrust::device_ptr<size_t> idxBegin(dGatherIdx);
-					thrust::device_ptr<size_t> idxEnd  (dGatherIdx + n);
-					thrust::device_ptr<double> srcBegin(dReal);
-					thrust::device_ptr<double> dstBegin(dGatherVal);
-					thrust::gather(thrust::cuda::par.on(stream), idxBegin, idxEnd, srcBegin, dstBegin);
+					thrust::device_ptr<size_t> idxBegin(dGatherIdx.get());
+					thrust::device_ptr<size_t> idxEnd  (dGatherIdx.get() + n);
+					thrust::device_ptr<double> srcBegin(dReal.get());
+					thrust::device_ptr<double> dstBegin(dGatherVal.get());
+					thrust::gather(thrust::cuda::par.on(stream.get()), idxBegin, idxEnd, srcBegin, dstBegin);
 
-					if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal, n * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+					if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal.get(), n * sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
 						warnCufftFallback("cudaMemcpy(D2H) failed while gathering xc");
-						ready = false;
 						cleanup();
 						return false;
 					}
-					if(cudaSuccess != cudaStreamSynchronize(stream)) {
+					if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
 						warnCufftFallback("cudaStreamSynchronize failed while gathering xc");
-						ready = false;
 						cleanup();
 						return false;
 					}
@@ -807,40 +820,36 @@ namespace fft {
 				//@param out  : host output buffer of length 27
 				//@return     : true if gather succeeded
 				bool gatherNeighborhood(const size_t ind0, const double* scale, double* out) {
+					std::lock_guard<std::mutex> lock(mtx);
 					if(!ready || nullptr == out) return false;
 					if(ind0 >= realCount) {
 						warnCufftFallback("device neighborhood gather index out of range");
-						ready = false;
 						cleanup();
 						return false;
 					}
-					std::lock_guard<std::mutex> lock(mtx);
 
 					const size_t n = 27;
 					if(!ensureGatherCapacity(n)) return false;
-					gatherNeighborhood3x3x3Kernel<<<1, 32, 0, stream>>>(
-						dReal,
+					gatherNeighborhood3x3x3Kernel<<<1, 32, 0, stream.get()>>>(
+						dReal.get(),
 						scale,
-						dGatherVal,
+						dGatherVal.get(),
 						ind0,
 						vN,
 						vH
 					);
 					if(cudaSuccess != cudaGetLastError()) {
 						warnCufftFallback("neighborhood gather kernel launch failed");
-						ready = false;
 						cleanup();
 						return false;
 					}
-					if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal, n * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+					if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal.get(), n * sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
 						warnCufftFallback("cudaMemcpy(D2H) failed while gathering xc neighborhood");
-						ready = false;
 						cleanup();
 						return false;
 					}
-					if(cudaSuccess != cudaStreamSynchronize(stream)) {
+					if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
 						warnCufftFallback("cudaStreamSynchronize failed while gathering xc neighborhood");
-						ready = false;
 						cleanup();
 						return false;
 					}
@@ -853,25 +862,23 @@ namespace fft {
 					//@param val  : location to write max value
 					//@return     : true if scaling and max search succeeded
 					bool scaleAndMax(const double* scale, size_t& idx, double& val) {
-						if(!ready || 0 == realCount || nullptr == scale) return false;
 						std::lock_guard<std::mutex> lock(mtx);
+						if(!ready || 0 == realCount || nullptr == scale) return false;
 
-					thrust::device_ptr<double> dataBegin(dReal);
-					thrust::device_ptr<double> dataEnd  (dReal + realCount);
+					thrust::device_ptr<double> dataBegin(dReal.get());
+					thrust::device_ptr<double> dataEnd  (dReal.get() + realCount);
 					thrust::device_ptr<const double> sclBegin(scale);
-					thrust::transform(thrust::cuda::par.on(stream), dataBegin, dataEnd, sclBegin, dataBegin, thrust::multiplies<double>());
+					thrust::transform(thrust::cuda::par.on(stream.get()), dataBegin, dataEnd, sclBegin, dataBegin, thrust::multiplies<double>());
 
-					auto iter = thrust::max_element(thrust::cuda::par.on(stream), dataBegin, dataEnd);
+					auto iter = thrust::max_element(thrust::cuda::par.on(stream.get()), dataBegin, dataEnd);
 					idx = size_t(iter - dataBegin);
-					if(cudaSuccess != cudaMemcpyAsync(&val, dReal + idx, sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+					if(cudaSuccess != cudaMemcpyAsync(&val, dReal.get() + idx, sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
 						warnCufftFallback("cudaMemcpy(D2H) failed while reading scaled xc peak");
-						ready = false;
 						cleanup();
 						return false;
 					}
-					if(cudaSuccess != cudaStreamSynchronize(stream)) {
+					if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
 						warnCufftFallback("cudaStreamSynchronize failed while reading scaled xc peak");
-						ready = false;
 						cleanup();
 						return false;
 						}
@@ -884,43 +891,39 @@ namespace fft {
 					//@param val  : location to write max value
 					//@return     : true if scaled max search succeeded
 					bool maxScaledIndex(const double* scale, size_t& idx, double& val) {
+						std::lock_guard<std::mutex> lock(mtx);
 						if(!ready || 0 == realCount || nullptr == scale) return false;
 						if(realCount > size_t(std::numeric_limits<int>::max())) {
 							warnCufftFallback("scaled max reduction exceeded supported index range");
-							ready = false;
 							cleanup();
 							return false;
 						}
-						std::lock_guard<std::mutex> lock(mtx);
 						if(!ensureReduceCapacity(scale)) return false;
 
 						auto begin = thrust::make_counting_iterator<int>(0);
-						auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal, scale});
+						auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal.get(), scale});
 						const cudaError_t redErr = cub::DeviceReduce::ArgMax(
-							dReduceTmp,
+							static_cast<void*>(dReduceTmp.get()),
 							reduceTmpBytes,
 							scaledBegin,
-							dReduceOut,
+							dReduceOut.get(),
 							int(realCount),
-							stream
+							stream.get()
 						);
 						if(cudaSuccess != redErr || cudaSuccess != cudaGetLastError()) {
 							warnCufftFallback("DeviceReduce::ArgMax failed while finding scaled xc peak");
-							ready = false;
 							cleanup();
 							return false;
 						}
 
 						cub::KeyValuePair<int, double> outPair;
-						if(cudaSuccess != cudaMemcpyAsync(&outPair, dReduceOut, sizeof(outPair), cudaMemcpyDeviceToHost, stream)) {
+						if(cudaSuccess != cudaMemcpyAsync(&outPair, dReduceOut.get(), sizeof(outPair), cudaMemcpyDeviceToHost, stream.get())) {
 							warnCufftFallback("cudaMemcpy(D2H) failed while reading scaled xc argmax");
-							ready = false;
 							cleanup();
 							return false;
 						}
-						if(cudaSuccess != cudaStreamSynchronize(stream)) {
+						if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
 							warnCufftFallback("cudaStreamSynchronize failed while reading scaled xc peak");
-							ready = false;
 							cleanup();
 							return false;
 						}
@@ -936,65 +939,59 @@ namespace fft {
 					//@param out  : host output buffer of length 27 (k-major then n then m)
 					//@return     : true if reduction+gather succeeded
 					bool maxScaledNeighborhood(const double* scale, size_t& idx, double& val, double* out) {
+						std::lock_guard<std::mutex> lock(mtx);
 						if(!ready || 0 == realCount || nullptr == scale || nullptr == out) return false;
 						if(realCount > size_t(std::numeric_limits<int>::max())) {
 							warnCufftFallback("scaled max reduction exceeded supported index range");
-							ready = false;
 							cleanup();
 							return false;
 						}
-						std::lock_guard<std::mutex> lock(mtx);
 						if(!ensureReduceCapacity(scale)) return false;
 						if(!ensureGatherCapacity(27)) return false;
 
 						auto begin = thrust::make_counting_iterator<int>(0);
-						auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal, scale});
+						auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal.get(), scale});
 						const cudaError_t redErr = cub::DeviceReduce::ArgMax(
-							dReduceTmp,
+							static_cast<void*>(dReduceTmp.get()),
 							reduceTmpBytes,
 							scaledBegin,
-							dReduceOut,
+							dReduceOut.get(),
 							int(realCount),
-							stream
+							stream.get()
 						);
 						if(cudaSuccess != redErr || cudaSuccess != cudaGetLastError()) {
 							warnCufftFallback("DeviceReduce::ArgMax failed while finding scaled xc peak");
-							ready = false;
 							cleanup();
 							return false;
 						}
 
-						gatherNeighborhood3x3x3FromPairKernel<<<1, 32, 0, stream>>>(
-							dReal,
+						gatherNeighborhood3x3x3FromPairKernel<<<1, 32, 0, stream.get()>>>(
+							dReal.get(),
 							scale,
-							dGatherVal,
-							dReduceOut,
+							dGatherVal.get(),
+							dReduceOut.get(),
 							vN,
 							vH
 						);
 						if(cudaSuccess != cudaGetLastError()) {
 							warnCufftFallback("neighborhood gather kernel launch failed after scaled argmax");
-							ready = false;
 							cleanup();
 							return false;
 						}
 
 						cub::KeyValuePair<int, double> outPair;
-						if(cudaSuccess != cudaMemcpyAsync(&outPair, dReduceOut, sizeof(outPair), cudaMemcpyDeviceToHost, stream)) {
+						if(cudaSuccess != cudaMemcpyAsync(&outPair, dReduceOut.get(), sizeof(outPair), cudaMemcpyDeviceToHost, stream.get())) {
 							warnCufftFallback("cudaMemcpy(D2H) failed while reading scaled xc argmax");
-							ready = false;
 							cleanup();
 							return false;
 						}
-						if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal, 27 * sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+						if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal.get(), 27 * sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
 							warnCufftFallback("cudaMemcpy(D2H) failed while gathering scaled xc neighborhood");
-							ready = false;
 							cleanup();
 							return false;
 						}
-						if(cudaSuccess != cudaStreamSynchronize(stream)) {
+						if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
 							warnCufftFallback("cudaStreamSynchronize failed while reading scaled xc neighborhood");
-							ready = false;
 							cleanup();
 							return false;
 						}
@@ -1008,21 +1005,19 @@ namespace fft {
 				//@param val: location to write max value
 				//@return   : true if max search succeeded
 					bool maxIndex(size_t& idx, double& val) {
-						if(!ready || 0 == realCount) return false;
 						std::lock_guard<std::mutex> lock(mtx);
-						thrust::device_ptr<double> begin(dReal);
-						thrust::device_ptr<double> end(dReal + realCount);
-					auto iter = thrust::max_element(thrust::cuda::par.on(stream), begin, end);
+						if(!ready || 0 == realCount) return false;
+						thrust::device_ptr<double> begin(dReal.get());
+						thrust::device_ptr<double> end(dReal.get() + realCount);
+					auto iter = thrust::max_element(thrust::cuda::par.on(stream.get()), begin, end);
 					idx = size_t(iter - begin);
-					if(cudaSuccess != cudaMemcpyAsync(&val, dReal + idx, sizeof(double), cudaMemcpyDeviceToHost, stream)) {
+					if(cudaSuccess != cudaMemcpyAsync(&val, dReal.get() + idx, sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
 						warnCufftFallback("cudaMemcpy(D2H) failed while reading xc peak");
-						ready = false;
 						cleanup();
 						return false;
 					}
-					if(cudaSuccess != cudaStreamSynchronize(stream)) {
+					if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
 						warnCufftFallback("cudaStreamSynchronize failed while reading xc peak");
-						ready = false;
 						cleanup();
 						return false;
 					}
@@ -1031,59 +1026,42 @@ namespace fft {
 
 						private:
 						bool ensureGatherCapacity(const size_t n) {
-							if(n <= gatherCap) return true;
-							if(nullptr != dGatherIdx) cudaFree(dGatherIdx);
-							if(nullptr != dGatherVal) cudaFree(dGatherVal);
-							dGatherIdx = nullptr;
-							dGatherVal = nullptr;
-							gatherCap = 0;
-							if(cudaSuccess != cudaMalloc((void**)&dGatherIdx, n * sizeof(size_t))) {
-								warnCufftFallback("cudaMalloc failed for gather index buffer");
-								ready = false;
+							if(cudaSuccess != dGatherIdx.reserve(n) || cudaSuccess != dGatherVal.reserve(n)) {
+								warnCufftFallback("cudaMalloc failed for gather buffers");
 								cleanup();
 								return false;
 							}
-							if(cudaSuccess != cudaMalloc((void**)&dGatherVal, n * sizeof(double))) {
-								warnCufftFallback("cudaMalloc failed for gather value buffer");
-								ready = false;
-								cleanup();
-								return false;
-							}
-							gatherCap = n;
 							return true;
 						}
 
 						bool ensureReduceCapacity(const double* scale) {
-							if(nullptr == dReduceOut) {
-								if(cudaSuccess != cudaMalloc((void**)&dReduceOut, sizeof(cub::KeyValuePair<int, double>))) {
+							if(nullptr == dReduceOut.get()) {
+								if(cudaSuccess != dReduceOut.reserve(1)) {
 									warnCufftFallback("cudaMalloc failed for scaled argmax output buffer");
-									ready = false;
 									cleanup();
 									return false;
 								}
 							}
-							if(nullptr != dReduceTmp && reduceTmpBytes > 0) return true;
+							if(nullptr != dReduceTmp.get() && reduceTmpBytes > 0) return true;
 
 							auto begin = thrust::make_counting_iterator<int>(0);
-							auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal, scale});
+							auto scaledBegin = thrust::make_transform_iterator(begin, DeviceScaledValueTransform{dReal.get(), scale});
 							size_t tmpBytes = 0;
 							const cudaError_t redErr = cub::DeviceReduce::ArgMax(
 								nullptr,
 								tmpBytes,
 								scaledBegin,
-								dReduceOut,
+								dReduceOut.get(),
 								int(realCount),
-								stream
+								stream.get()
 							);
 							if(cudaSuccess != redErr) {
 								warnCufftFallback("failed to size scaled argmax reduction workspace");
-								ready = false;
 								cleanup();
 								return false;
 							}
-							if(cudaSuccess != cudaMalloc((void**)&dReduceTmp, tmpBytes)) {
+							if(cudaSuccess != dReduceTmp.reserve(tmpBytes)) {
 								warnCufftFallback("cudaMalloc failed for scaled argmax reduction workspace");
-								ready = false;
 								cleanup();
 								return false;
 							}
@@ -1091,28 +1069,20 @@ namespace fft {
 							return true;
 						}
 
-						void cleanup() {
-							if(nullptr != stream) cudaStreamSynchronize(stream);
-							if(0 != pX) cufftDestroy(pX);
-							if(0 != pY) cufftDestroy(pY);
-							if(0 != pZ) cufftDestroy(pZ);
-							if(0 != pXYZ) cufftDestroy(pXYZ);
-							pX = pY = pZ = pXYZ = 0;
-							if(nullptr != stream) cudaStreamDestroy(stream);
-							stream = nullptr;
-							if(nullptr != dReal) cudaFree(dReal);
-							if(nullptr != dSpec) cudaFree(dSpec);
-							if(nullptr != dGatherIdx) cudaFree(dGatherIdx);
-							if(nullptr != dGatherVal) cudaFree(dGatherVal);
-							if(nullptr != dReduceTmp) cudaFree(dReduceTmp);
-							if(nullptr != dReduceOut) cudaFree(dReduceOut);
-							dReal = nullptr;
-							dSpec = nullptr;
-							dGatherIdx = nullptr;
-							dGatherVal = nullptr;
-							dReduceTmp = nullptr;
-							dReduceOut = nullptr;
-							gatherCap = 0;
+						void cleanup() noexcept {
+							ready = false;
+							if(stream.get() != nullptr) cudaStreamSynchronize(stream.get());
+							pX.reset();
+							pY.reset();
+							pZ.reset();
+							pXYZ.reset();
+							stream.reset();
+							dReal.reset();
+							dSpec.reset();
+							dGatherIdx.reset();
+							dGatherVal.reset();
+							dReduceTmp.reset();
+							dReduceOut.reset();
 							reduceTmpBytes = 0;
 						}
 			};
@@ -1142,6 +1112,7 @@ namespace fft {
 	#ifdef EM_USE_F
 		template <> void Wisdom<     float >::write() {
 			const std::string fileName = getSharedDataDir() + "fftwf.wisdom";
+			std::lock_guard<std::mutex> lock(fftwPlannerMutex());
 			if(!fftwf_export_wisdom_to_filename(fileName.c_str()))
 				std::cerr << "failed to write wisdom to " << fileName << '\n';//destructor can't throw, at least print a warning
 		}
@@ -1149,6 +1120,7 @@ namespace fft {
 	#ifdef EM_USE_D
 		template <> void Wisdom<     double>::write() {
 			const std::string fileName = getSharedDataDir() + "fftw.wisdom";
+			std::lock_guard<std::mutex> lock(fftwPlannerMutex());
 			if(!fftw_export_wisdom_to_filename (fileName.c_str()))
 				std::cerr << "failed to write wisdom to " << fileName << '\n';//destructor can't throw, at least print a warning
 		}
@@ -1156,6 +1128,7 @@ namespace fft {
 	#ifdef EM_USE_L
 		template <> void Wisdom<long double>::write() {
 			const std::string fileName = getSharedDataDir() + "fftwl.wisdom";
+			std::lock_guard<std::mutex> lock(fftwPlannerMutex());
 			if(!fftwl_export_wisdom_to_filename(fileName.c_str()))
 				std::cerr << "failed to write wisdom to " << fileName << '\n';//destructor can't throw, at least print a warning
 		}
@@ -1165,50 +1138,68 @@ namespace fft {
 #ifdef EM_USE_F
 	//@brief   : load FFT wisdom
 	//@param fn: file to import wisdom from
-	template <typename Real> void loadWisdom(char const * fn) {
+	template <> inline void loadWisdom<float>(char const * fn) {
 		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
 		detail::importWisdomFile(std::string(fn), fftwf_import_wisdom_from_filename, &detail::Wisdom<     float >::IllegalInstructionHandler, true);
 	}
 
 	//@brief   : export FFT wisdom
 	//@param fn: file to export wisdom to
-	template <typename Real> void saveWisdom(char const * fn) {if(!fftwf_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");}
+	template <> inline void saveWisdom<float>(char const * fn) {
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		if(!fftwf_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");
+	}
 
 	//@brief: remove FFT wisdom
-	template <typename Real> void clearWisdom() {fftwf_forget_wisdom();}
+	template <> inline void clearWisdom<float>() {
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		fftwf_forget_wisdom();
+	}
 #endif
 
 #ifdef EM_USE_D
 	//@brief   : load FFT wisdom
 	//@param fn: file to import wisdom from
-	template <typename Real> void loadWisdom(char const * fn) {
+	template <> inline void loadWisdom<double>(char const * fn) {
 		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
 		detail::importWisdomFile(std::string(fn), fftw_import_wisdom_from_filename , &detail::Wisdom<     double>::IllegalInstructionHandler, true);
 	}
 
 	//@brief   : export FFT wisdom
 	//@param fn: file to export wisdom to
-	template <typename Real> void saveWisdom(char const * fn) {if(!fftw_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");}
+	template <> inline void saveWisdom<double>(char const * fn) {
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		if(!fftw_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");
+	}
 
 	//@brief: remove FFT wisdom
-	template <typename Real> void clearWisdom() {fftw_forget_wisdom();}
+	template <> inline void clearWisdom<double>() {
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		fftw_forget_wisdom();
+	}
 
 #endif
 
 #ifdef EM_USE_L
 	//@brief   : load FFT wisdom
 	//@param fn: file to import wisdom from
-	template <typename Real> void loadWisdom(char const * fn) {
+	template <> inline void loadWisdom<long double>(char const * fn) {
 		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
 		detail::importWisdomFile(std::string(fn), fftwl_import_wisdom_from_filename, &detail::Wisdom<long double>::IllegalInstructionHandler, true);
 	}
 
 	//@brief   : export FFT wisdom
 	//@param fn: file to export wisdom to
-	template <typename Real> void saveWisdom(char const * fn) {if(!fftwl_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");}
+	template <> inline void saveWisdom<long double>(char const * fn) {
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		if(!fftwl_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");
+	}
 
 	//@brief: remove FFT wisdom
-	template <typename Real> void clearWisdom() {fftwl_forget_wisdom();}
+	template <> inline void clearWisdom<long double>() {
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		fftwl_forget_wisdom();
+	}
 #endif
 
 	//@brief: find the closest FFT size that is fast
@@ -1277,24 +1268,27 @@ namespace fft {
 	template <> RealFFT<     float >::RealFFT(const size_t n, const flag::Plan pFlag, const bool destroy) {
 		std::vector<     float > work1(n);
 		std::vector< std::complex<     float > > work2(n);
-		pFor.p = fftwf_plan_dft_r2c_1d((int)n, work1.data(), (fftwf_complex*)work2.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
-		pInv.p = fftwf_plan_dft_c2r_1d((int)n, (fftwf_complex*)work2.data(), work1.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		pFor.adopt(fftwf_plan_dft_r2c_1d((int)n, work1.data(), (fftwf_complex*)work2.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
+		pInv.adopt(fftwf_plan_dft_c2r_1d((int)n, (fftwf_complex*)work2.data(), work1.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
 	}
 #endif
 #ifdef EM_USE_D
 	template <> RealFFT<     double>::RealFFT(const size_t n, const flag::Plan pFlag, const bool destroy) {
 		std::vector<     double> work1(n);
 		std::vector< std::complex<     double> > work2(n);
-		pFor.p = fftw_plan_dft_r2c_1d ((int)n, work1.data(), (fftw_complex *)work2.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
-		pInv.p = fftw_plan_dft_c2r_1d ((int)n, (fftw_complex *)work2.data(), work1.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		pFor.adopt(fftw_plan_dft_r2c_1d ((int)n, work1.data(), (fftw_complex *)work2.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
+		pInv.adopt(fftw_plan_dft_c2r_1d ((int)n, (fftw_complex *)work2.data(), work1.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
 	}
 #endif
 #ifdef EM_USE_L
 	template <> RealFFT<long double>::RealFFT(const size_t n, const flag::Plan pFlag, const bool destroy) {
 		std::vector<long double> work1(n);
 		std::vector< std::complex<long double> > work2(n);
-		pFor.p = fftwl_plan_dft_r2c_1d((int)n, work1.data(), (fftwl_complex*)work2.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
-		pInv.p = fftwl_plan_dft_c2r_1d((int)n, (fftwl_complex*)work2.data(), work1.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		pFor.adopt(fftwl_plan_dft_r2c_1d((int)n, work1.data(), (fftwl_complex*)work2.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
+		pInv.adopt(fftwl_plan_dft_c2r_1d((int)n, (fftwl_complex*)work2.data(), work1.data(), (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
 	}
 #endif
 
@@ -1331,21 +1325,24 @@ namespace fft {
 	template <> RealFFT3D<     float >::RealFFT3D(const size_t n, const flag::Plan pFlag) {
 		std::vector<     float > work1(n*n*n);
 		std::vector< std::complex<     float > > work2(n*n*n);
-		pInv.p = fftwf_plan_dft_c2r_3d((int)n, (int)n, (int)n, (fftwf_complex*)work2.data(), work1.data(), (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		pInv.adopt(fftwf_plan_dft_c2r_3d((int)n, (int)n, (int)n, (fftwf_complex*)work2.data(), work1.data(), (int)pFlag));
 	}
 #endif
 #ifdef EM_USE_D
 	template <> RealFFT3D<     double>::RealFFT3D(const size_t n, const flag::Plan pFlag) {
 		std::vector<     double> work1(n*n*n);
 		std::vector< std::complex<     double> > work2(n*n*n);
-		pInv.p = fftw_plan_dft_c2r_3d ((int)n, (int)n, (int)n, (fftw_complex *)work2.data(), work1.data(), (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		pInv.adopt(fftw_plan_dft_c2r_3d ((int)n, (int)n, (int)n, (fftw_complex *)work2.data(), work1.data(), (int)pFlag));
 	}
 #endif
 #ifdef EM_USE_L
 	template <> RealFFT3D<long double>::RealFFT3D(const size_t n, const flag::Plan pFlag) {
 		std::vector<long double> work1(n*n*n);
 		std::vector< std::complex<long double> > work2(n*n*n);
-		pInv.p = fftwl_plan_dft_c2r_3d((int)n, (int)n, (int)n, (fftwl_complex*)work2.data(), work1.data(), (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		pInv.adopt(fftwl_plan_dft_c2r_3d((int)n, (int)n, (int)n, (fftwl_complex*)work2.data(), work1.data(), (int)pFlag));
 	}
 #endif
 
@@ -1366,9 +1363,9 @@ namespace fft {
 	//@param n    : side length of 3D FFT
 	//@param pFlag: fft planning flag
 #ifdef EM_USE_F
-	template <> SepRealFFT3D<     float >::SepRealFFT3D(const size_t n, const flag::Plan pFlag) : vN(int(n)), vH(int(n)/2 + 1) {
-		std::vector<                   float   > work1(vN*vN*vN);
-		std::vector< std::complex<     float > > work2(vN*vN*vH);
+	template <> SepRealFFT3D<     float >::SepRealFFT3D(const size_t n, const flag::Plan pFlag) : vN(detail::checkedSide(n)), vH(vN / 2 + 1) {
+		std::vector<                   float   > work1(2*n*n);
+		std::vector< std::complex<     float > > work2(n*n*vH);
 		int rank           = 1                                   ;//individual transforms are all 1D
 		int nn[1]          = {vN}                                ;//individual transforms are all of length n
 		int howmany        = vN                                  ;//how many transformations will be performed (one down each z for each y at a single x)
@@ -1382,15 +1379,16 @@ namespace fft {
 		int odist          = vN                                  ;//kth fft outputs to out + k * odist
 		int sign           = FFTW_BACKWARD                       ;//inverse transform
 		unsigned flags     = FFTW_DESTROY_INPUT | (unsigned)pFlag;//planning flags
-		pZ.p = fftwf_plan_many_dft    (rank, nn, howmany, in , inembed, istride, idist, out         , oenembed, ostride, odist  , sign, flags);//1st: transform down z for all y at a single x (into output array)
-		pX.p = fftwf_plan_many_dft_c2r(rank, nn, howmany, in , inembed, 1      , idist, work1.data(), oenembed, ostride, odist  ,       flags);//3rd: transform down x for all y at a single z (into output array)
-		pY.p = fftwf_plan_many_dft    (rank, nn, vH     , out, inembed, vN     , 1    , in          , oenembed, vH     , vN * vH, sign, flags);//2nd: transform down y for all z at a single x (into original 3d input from output)
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		pZ.adopt(fftwf_plan_many_dft    (rank, nn, howmany, in , inembed, istride, idist, out         , oenembed, ostride, odist  , sign, flags));//1st: transform down z for all y at a single x (into output array)
+		pX.adopt(fftwf_plan_many_dft_c2r(rank, nn, howmany, in , inembed, 1      , idist, work1.data(), oenembed, ostride, odist  ,       flags));//3rd: transform down x for all y at a single z (into output array)
+		pY.adopt(fftwf_plan_many_dft    (rank, nn, vH     , out, inembed, vN     , 1    , in          , oenembed, vH     , vN * vH, sign, flags));//2nd: transform down y for all z at a single x (into original 3d input from output)
 	}
 #endif
 #ifdef EM_USE_D
-	template <> SepRealFFT3D<     double>::SepRealFFT3D(const size_t n, const flag::Plan pFlag) : vN(int(n)), vH(int(n)/2 + 1) {
-		std::vector<                   double  > work1(vN*vN*vN);
-		std::vector< std::complex<     double> > work2(vN*vN*vH);
+	template <> SepRealFFT3D<     double>::SepRealFFT3D(const size_t n, const flag::Plan pFlag) : vN(detail::checkedSide(n)), vH(vN / 2 + 1) {
+		std::vector<                   double  > work1(2*n*n);
+		std::vector< std::complex<     double> > work2(n*n*vH);
 		int rank           = 1                                   ;//individual transforms are all 1D
 		int nn[1]          = {vN}                                ;//individual transforms are all of length n
 		int howmany        = vN                                  ;//how many transformations will be performed (one down each z for each y at a single x)
@@ -1404,18 +1402,21 @@ namespace fft {
 		int odist          = vN                                  ;//kth fft outputs to out + k * odist
 		int sign           = FFTW_BACKWARD                       ;//inverse transform
 		unsigned flags     = FFTW_DESTROY_INPUT | (unsigned)pFlag;//planning flags
-		pZ.p = fftw_plan_many_dft     (rank, nn, howmany, in , inembed, istride, idist, out         , oenembed, ostride, odist  , sign, flags);//1st: transform down z for all y at a single x (into output array)
-		pX.p = fftw_plan_many_dft_c2r (rank, nn, howmany, in , inembed, 1      , idist, work1.data(), oenembed, ostride, odist  ,       flags);//3rd: transform down x for all y at a single z (into output array)
-		pY.p = fftw_plan_many_dft     (rank, nn, vH     , out, inembed, vN     , 1    , in          , oenembed, vH     , vN * vH, sign, flags);//2nd: transform down y for all z at a single x (into original 3d input from output)
+		{
+			std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+			pZ.adopt(fftw_plan_many_dft     (rank, nn, howmany, in , inembed, istride, idist, out         , oenembed, ostride, odist  , sign, flags));//1st: transform down z for all y at a single x (into output array)
+			pX.adopt(fftw_plan_many_dft_c2r (rank, nn, howmany, in , inembed, 1      , idist, work1.data(), oenembed, ostride, odist  ,       flags));//3rd: transform down x for all y at a single z (into output array)
+			pY.adopt(fftw_plan_many_dft     (rank, nn, vH     , out, inembed, vN     , 1    , in          , oenembed, vH     , vN * vH, sign, flags));//2nd: transform down y for all z at a single x (into original 3d input from output)
+		}
 #ifdef EMSPHINX_USE_CUFFT
-		gpuState = std::make_shared<detail::CufftSepRealFFT3DDoubleState>(vN, vH);
+		if(detail::cufftRequested()) gpuState = std::make_unique<detail::CufftSepRealFFT3DDoubleState>(vN, vH);
 #endif
 	}
 #endif
 #ifdef EM_USE_L
-	template <> SepRealFFT3D<long double>::SepRealFFT3D(const size_t n, const flag::Plan pFlag) : vN(int(n)), vH(int(n)/2 + 1) {
-		std::vector<              long double  > work1(vN*vN*vN);
-		std::vector< std::complex<long double> > work2(vN*vN*vH);
+	template <> SepRealFFT3D<long double>::SepRealFFT3D(const size_t n, const flag::Plan pFlag) : vN(detail::checkedSide(n)), vH(vN / 2 + 1) {
+		std::vector<              long double  > work1(2*n*n);
+		std::vector< std::complex<long double> > work2(n*n*vH);
 		int rank           = 1                                   ;//individual transforms are all 1D
 		int nn[1]          = {vN}                                ;//individual transforms are all of length n
 		int howmany        = vN                                  ;//how many transformations will be performed (one down each z for each y at a single x)
@@ -1429,9 +1430,10 @@ namespace fft {
 		int odist          = vN                                  ;//kth fft outputs to out + k * odist
 		int sign           = FFTW_BACKWARD                       ;//inverse transform
 		unsigned flags     = FFTW_DESTROY_INPUT | (unsigned)pFlag;//planning flags
-		pZ.p = fftwl_plan_many_dft    (rank, nn, howmany, in , inembed, istride, idist, out         , oenembed, ostride, odist  , sign, flags);//1st: transform down z for all y at a single x (into output array)
-		pX.p = fftwl_plan_many_dft_c2r(rank, nn, howmany, in , inembed, 1      , idist, work1.data(), oenembed, ostride, odist  ,       flags);//3rd: transform down x for all y at a single z (into output array)
-		pY.p = fftwl_plan_many_dft    (rank, nn, vH     , out, inembed, vN     , 1    , in          , oenembed, vH     , vN * vH, sign, flags);//2nd: transform down y for all z at a single x (into original 3d input from output)
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		pZ.adopt(fftwl_plan_many_dft    (rank, nn, howmany, in , inembed, istride, idist, out         , oenembed, ostride, odist  , sign, flags));//1st: transform down z for all y at a single x (into output array)
+		pX.adopt(fftwl_plan_many_dft_c2r(rank, nn, howmany, in , inembed, 1      , idist, work1.data(), oenembed, ostride, odist  ,       flags));//3rd: transform down x for all y at a single z (into output array)
+		pY.adopt(fftwl_plan_many_dft    (rank, nn, vH     , out, inembed, vN     , 1    , in          , oenembed, vH     , vN * vH, sign, flags));//2nd: transform down y for all z at a single x (into original 3d input from output)
 	}
 #endif
 
@@ -1441,38 +1443,38 @@ namespace fft {
 	//@param dx     : frequency of YZ planes with non zero elements
 #ifdef EM_USE_F
 	template <> void SepRealFFT3D<     float >::inverse(std::complex<     float >* spectra,      float * signal, const size_t dx) const {
-		const int delta = (int)delta;
+		const int delta = int(std::clamp<size_t>(dx, 1, vH));
 		for(int i = 0; i < vH; i+= delta) {//loop over yz planes doing 2d transforms
 			fftwf_execute_dft(pZ.p, (fftwf_complex*)spectra + i, (fftwf_complex*)signal     );
 			fftwf_execute_dft(pY.p, (fftwf_complex*)signal     , (fftwf_complex*)spectra + i);
 		}
-		for(int i = 0; i < vH; i++) fftwf_execute_dft_c2r(pX.p, (fftwf_complex*)spectra + vN * vH * i, signal + vN * vN * i);//loop up xy planes doing batches of 1d c2r transforms, does 1 extra plane for extraction of 3x3x3 neighborhood at upper glide
+		for(int i = 0; i < vH; i++) fftwf_execute_dft_c2r(pX.p, (fftwf_complex*)spectra + size_t(vN) * vH * i, signal + size_t(vN) * vN * i);//loop up xy planes doing batches of 1d c2r transforms, does 1 extra plane for extraction of 3x3x3 neighborhood at upper glide
 	}
 #endif
 #ifdef EM_USE_D
 	template <> void SepRealFFT3D<     double>::inverse(std::complex<     double>* spectra,      double* signal, const size_t dx) const {
 #ifdef EMSPHINX_USE_CUFFT
 		if(gpuState) {
-			auto st = std::static_pointer_cast<detail::CufftSepRealFFT3DDoubleState>(gpuState);
+			auto* st = gpuState.get();
 			if(st && st->inverse(spectra, signal, dx)) return;
 		}
 #endif
-		const int delta = (int)dx;
+		const int delta = int(std::clamp<size_t>(dx, 1, vH));
 		for(int i = 0; i < vH; i+= delta) {//loop over yz planes doing 2d transforms
 			fftw_execute_dft (pZ.p, (fftw_complex *)spectra + i, (fftw_complex *)signal     );
 			fftw_execute_dft (pY.p, (fftw_complex *)signal     , (fftw_complex *)spectra + i);
 		}
-		for(int i = 0; i < vH; i++) fftw_execute_dft_c2r (pX.p, (fftw_complex *)spectra + vN * vH * i, signal + vN * vN * i);//loop up xy planes doing batches of 1d c2r transforms, does 1 extra plane for extraction of 3x3x3 neighborhood at upper glide
+		for(int i = 0; i < vH; i++) fftw_execute_dft_c2r (pX.p, (fftw_complex *)spectra + size_t(vN) * vH * i, signal + size_t(vN) * vN * i);//loop up xy planes doing batches of 1d c2r transforms, does 1 extra plane for extraction of 3x3x3 neighborhood at upper glide
 	}
 #endif
 #ifdef EM_USE_L
 	template <> void SepRealFFT3D<long double>::inverse(std::complex<long double>* spectra, long double* signal, const size_t dx) const {
-		const int delta = (int)dx;
+		const int delta = int(std::clamp<size_t>(dx, 1, vH));
 		for(int i = 0; i < vH; i+= delta) {//loop over yz planes doing 2d transforms
-			fftwf_execute_dft(pZ.p, (fftwl_complex*)spectra + i, (fftwl_complex*)signal     );
-			fftwf_execute_dft(pY.p, (fftwl_complex*)signal     , (fftwl_complex*)spectra + i);
+			fftwl_execute_dft(pZ.p, (fftwl_complex*)spectra + i, (fftwl_complex*)signal     );
+			fftwl_execute_dft(pY.p, (fftwl_complex*)signal     , (fftwl_complex*)spectra + i);
 		}
-		for(int i = 0; i < vH; i++) fftwl_execute_dft_c2r(pX.p, (fftwl_complex*)spectra + vN * vH * i, signal + vN * vN * i);//loop up xy planes doing batches of 1d c2r transforms, does 1 extra plane for extraction of 3x3x3 neighborhood at upper glide
+		for(int i = 0; i < vH; i++) fftwl_execute_dft_c2r(pX.p, (fftwl_complex*)spectra + size_t(vN) * vH * i, signal + size_t(vN) * vN * i);//loop up xy planes doing batches of 1d c2r transforms, does 1 extra plane for extraction of 3x3x3 neighborhood at upper glide
 	}
 #endif
 
@@ -1485,19 +1487,22 @@ namespace fft {
 #ifdef EM_USE_F
 	template <> DCT2D<     float >::DCT2D(const size_t width, const size_t height, const flag::Plan pFlag, const bool reverse, const bool destroy) {
 		std::vector<     float > work1(width*height), work2(width*height);
-		plan.p = fftwf_plan_r2r_2d((int)height , (int)width , work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		plan.adopt(fftwf_plan_r2r_2d((int)height , (int)width , work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
 	}
 #endif
 #ifdef EM_USE_D
 	template <> DCT2D<     double>::DCT2D(const size_t width, const size_t height, const flag::Plan pFlag, const bool reverse, const bool destroy) {
 		std::vector<     double> work1(width*height), work2(width*height);
-		plan.p = fftw_plan_r2r_2d ((int)height , (int)width , work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		plan.adopt(fftw_plan_r2r_2d ((int)height , (int)width , work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
 	}
 #endif
 #ifdef EM_USE_L
 	template <> DCT2D<long double>::DCT2D(const size_t width, const size_t height, const flag::Plan pFlag, const bool reverse, const bool destroy) {
 		std::vector<long double> work1(width*height), work2(width*height);
-		plan.p = fftwl_plan_r2r_2d((int)height , (int)width , work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		plan.adopt(fftwl_plan_r2r_2d((int)height , (int)width , work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
 	}
 #endif
 
@@ -1522,19 +1527,22 @@ namespace fft {
 #ifdef EM_USE_F
 	template <> DCT<     float >::DCT(const size_t length, const flag::Plan pFlag, const bool reverse, const bool destroy) {
 		std::vector<     float > work1(length), work2(length);
-		plan.p = fftwf_plan_r2r_1d((int)length, work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		plan.adopt(fftwf_plan_r2r_1d((int)length, work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
 	}
 #endif
 #ifdef EM_USE_D
 	template <> DCT<     double>::DCT(const size_t length, const flag::Plan pFlag, const bool reverse, const bool destroy) {
 		std::vector<     double> work1(length), work2(length);
-		plan.p = fftw_plan_r2r_1d ((int)length, work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		plan.adopt(fftw_plan_r2r_1d ((int)length, work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
 	}
 #endif
 #ifdef EM_USE_L
 	template <> DCT<long double>::DCT(const size_t length, const flag::Plan pFlag, const bool reverse, const bool destroy) {
 		std::vector<long double> work1(length), work2(length);
-		plan.p = fftwl_plan_r2r_1d((int)length, work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag);
+		std::lock_guard<std::mutex> lock(detail::fftwPlannerMutex());
+		plan.adopt(fftwl_plan_r2r_1d((int)length, work1.data(), work2.data(), reverse ? FFTW_REDFT01 : FFTW_REDFT10, (destroy ? FFTW_DESTROY_INPUT : FFTW_PRESERVE_INPUT) | (int)pFlag));
 	}
 #endif
 

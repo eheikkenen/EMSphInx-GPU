@@ -76,8 +76,10 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 #include "modality/ebsd/imprc.hpp"
 #include "modality/ebsd/detector.hpp"
 #include "idx/indexer.hpp"
-#include "portability/device.hpp"
-#include "portability/exec.hpp"
+
+#ifdef EMSPHINX_USE_KOKKOS
+#include <Kokkos_Core.hpp>
+#endif
 
 namespace emsphinx {
 
@@ -216,7 +218,6 @@ namespace emsphinx {
 
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
 				bool                                                      useDeviceApply;//apply map updates on GPU
-				std::mutex                                                deviceApplyMtx;//serialize Kokkos launches from worker threads
 				DeviceOrientationMaps<Real>                               devMaps       ;//device staging for orientation maps
 				std::vector<DeviceApplyBuffers<Real> >                    devApplyBufs  ;//per-worker staging to avoid per-batch allocations
 #endif
@@ -310,7 +311,6 @@ namespace emsphinx {
 			}
 
 			//add psuedo-symmetry
-			size_t numMatches = 1;
 			if(!nml.pSymFile.empty()) {
 				if(1 != phases.size()) throw std::runtime_error("psuedo-symmetry files currently only supported for single phase indexing");
 				phases[0].addPseudoSym(nml.pSymFile);
@@ -467,17 +467,17 @@ namespace emsphinx {
 				switch(pat->pixelType()) {//templated lambda functions don't exist yet so we'll need to select the appropriate type here
 					case PatternFile::Bits::U8 : workItem = ebsdWorkItem<uint8_t , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					, useDeviceApply, &devMaps, &devApplyBufs, &deviceApplyMtx
+					, useDeviceApply, &devMaps, &devApplyBufs, &kokkosLaunchMutex()
 #endif
 					); break;
 					case PatternFile::Bits::U16: workItem = ebsdWorkItem<uint16_t, Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					, useDeviceApply, &devMaps, &devApplyBufs, &deviceApplyMtx
+					, useDeviceApply, &devMaps, &devApplyBufs, &kokkosLaunchMutex()
 #endif
 					); break;
 					case PatternFile::Bits::F32: workItem = ebsdWorkItem<float   , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
 #if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					, useDeviceApply, &devMaps, &devApplyBufs, &deviceApplyMtx
+					, useDeviceApply, &devMaps, &devApplyBufs, &kokkosLaunchMutex()
 #endif
 					); break;
 					case PatternFile::Bits::UNK: throw std::runtime_error("unsupported pattern pixel type");
@@ -608,14 +608,9 @@ namespace emsphinx {
 					const size_t bytes = pat->imBytes();
 					char const * ptr = buf[id].data();
 					const size_t omN = om.size();
-					std::vector< emsphinx::Result<Real> > batchRes(indices.size() * omN);
-					for(emsphinx::Result<Real>& r : batchRes) {
-						r.corr = r.iq = Real(0);
-						r.phase = -1;
-						std::fill(r.qu, r.qu+4, Real(0));
-					}
+					auto& batchRes = idx[id]->batchResults;
+					batchRes.assign(indices.size() * omN, emsphinx::Result<Real>{0, 0, -1, {}});
 
-					//indexing/refinement stage stays on host (FFTW-based code path)
 					for(size_t k = 0; k < indices.size(); ++k) {
 						const size_t i = indices[k];
 						const char mask = msk[i];

@@ -52,6 +52,8 @@ add_executable(TestLinAlg ${CMAKE_CURRENT_LIST_DIR}/util/linalg.cpp    )
 add_executable(TestThread ${CMAKE_CURRENT_LIST_DIR}/util/threadpool.cpp)
 add_executable(TestTimer  ${CMAKE_CURRENT_LIST_DIR}/util/timer.cpp     )
 add_executable(TestColor  ${CMAKE_CURRENT_LIST_DIR}/util/colorspace.cpp)
+add_executable(TestFFT     ${CMAKE_CURRENT_LIST_DIR}/util/fft.cpp)
+add_executable(TestOptions ${CMAKE_CURRENT_LIST_DIR}/util/options.cpp)
 add_executable(TestNML    ${CMAKE_CURRENT_LIST_DIR}/util/nml.cpp       )
 
 # tests for include/xtal/*
@@ -72,6 +74,7 @@ if(${EMSPHINX_BUILD_FFTW})
 
 	# tests for include/sht/*
 	add_dependencies(TestSquare ${FFTW_DEPENDS})
+	add_dependencies(TestFFT    ${FFTW_DEPENDS})
 	add_dependencies(TestXCorr  ${FFTW_DEPENDS})
 endif()
 if(${EMSPHINX_BUILD_HDF5})
@@ -102,6 +105,7 @@ target_link_libraries(TestDiag   ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
 
 # include/sht/*
 target_link_libraries(TestSquare ${FFTW_LIBRARIES})
+target_link_libraries(TestFFT    ${FFTW_LIBRARIES})
 target_link_libraries(TestXCorr  ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
 
 # include/util/*
@@ -109,7 +113,7 @@ target_link_libraries(TestNML                      ${HDF5_LIBRARIES})
 
 # TestDict and TestDiag are standalone tools, not self-checking tests.
 set(unit_tests TestEBSP TestWigner TestSquare TestXCorr TestBase64 TestLinAlg TestThread
-               TestTimer TestColor TestNML TestRot TestQuat TestSym TestPos TestHM)
+               TestTimer TestColor TestNML TestFFT TestOptions TestRot TestQuat TestSym TestPos TestHM)
 foreach(target IN LISTS unit_tests)
     # Each test can generate its own FFTW wisdom and temporary data.
     set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${target}")
@@ -126,5 +130,14 @@ foreach(target IN ITEMS ${unit_tests} TestDict TestDiag)
         target_link_libraries(${target} Kokkos::kokkos)
     endif()
 endforeach()
+
+if(EMSPHINX_CUFFT_LIBRARIES)
+    # Exercise on-the-fly Wigner products as well as the cached path.
+    set(work "${CMAKE_CURRENT_BINARY_DIR}/work/TestXCorrUncached")
+    file(MAKE_DIRECTORY "${work}")
+    add_test(NAME TestXCorrUncached COMMAND TestXCorr WORKING_DIRECTORY "${work}")
+    set_tests_properties(TestXCorrUncached PROPERTIES ENVIRONMENT
+        "XDG_DATA_HOME=${work};EMSPHINX_USE_CUFFT=1;EMSPHINX_GPU_COMPUTE=1;EMSPHINX_PRECOMP_FM=0")
+endif()
 
 add_subdirectory(benchmark)
