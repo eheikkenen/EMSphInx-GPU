@@ -2,6 +2,7 @@
 // and allocation policy behind the C++ interface in portability/accelerator.hpp.
 #include "fft.cuh"
 #include "spectrum.cuh"
+#include <vector>
 
 namespace emsphinx::accelerator {
 
@@ -70,10 +71,26 @@ Handle<Wigner> uploadWigner(const double* table, size_t count) {
 }
 
 Handle<Master> uploadMaster(Plan* plan, const Wigner* wigner, const std::complex<double>* coefficients,
-                            size_t count, bool precomputed) {
+                            size_t bandwidth, size_t fold, bool precomputed) {
 	if(!wigner || !plan || !plan->ready || plan->assemblyFailed) return {};
 	Handle<Master> result(new Master);
 	result->precomputed = precomputed;
+	// Each warp reads the same degree for adjacent active orders. Keep
+	// [k][j][m/fold] contiguous and omit symmetry-forbidden orders.
+	const size_t bw = bandwidth;
+	size_t count = precomputed ? bw * bw * bw : bw * bw;
+	std::vector<std::complex<double>> packed;
+	if(precomputed && runtimeOptions().gpuGnShared) {
+		const size_t step = std::clamp(fold, size_t(1), bw);
+		const size_t orders = (bw + step - 1) / step;
+		count = bw * bw * orders;
+		packed.resize(count);
+		for(size_t k = 0; k < bw; ++k)
+			for(size_t mi = 0; mi < orders; ++mi)
+				for(size_t j = std::max(k, mi * step); j < bw; ++j)
+					packed[(k*bw + j)*orders + mi] = coefficients[(k*bw + mi*step)*bw + j];
+		coefficients = packed.data();
+	}
 	if(upload(result->values, coefficients, count, plan->stream.get())) return result;
 	plan->assemblyFailed = true;
 	warnCufftFallback("failed to upload master coefficients");

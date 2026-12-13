@@ -264,14 +264,21 @@ __global__ inline void peakPartials(const double* values, const double* scale,
 		// The real and imaginary components are consecutive rows.
 		// Skip the unused imaginary row when the row count is odd.
 		const int rows = count / period;
-		const unsigned pairs = ((rows + 1) / 2) * period;
-		const auto* data = reinterpret_cast<const cufftDoubleComplex*>(values) + size_t(blockIdx.y) * pairs;
-		for(unsigned i = start; i < pairs; i += stride) {
-			const int row = 2 * (i / period);
-			const int idx = row * side + i % period;
-			const auto v = data[i];
-			best = cub::ArgMax()(best, PeakPair{idx, v.x * scale[idx]});
-			if(row + 1 < rows) best = cub::ArgMax()(best, PeakPair{idx + side, v.y * scale[idx + side]});
+		const int pairs = (rows + 1) / 2;
+		const auto* data = reinterpret_cast<const cufftDoubleComplex*>(values) + size_t(blockIdx.y) * pairs * period;
+		// Assign whole row pairs to a block. Compute the column once so
+		// index reconstruction needs no division inside the reduction.
+		const int tile = max(1, int(blockDim.x) / period);
+		const int offset = threadIdx.x / period;
+		if(offset < tile) {
+			for(int x = threadIdx.x - offset * period; x < period; x += blockDim.x) {
+				for(int p = blockIdx.x * tile + offset; p < pairs; p += gridDim.x * tile) {
+					const int idx = 2 * p * side + x;
+					const auto v = data[p * period + x];
+					best = cub::ArgMax()(best, PeakPair{idx, v.x * scale[idx]});
+					if(2*p + 1 < rows) best = cub::ArgMax()(best, PeakPair{idx + side, v.y * scale[idx + side]});
+				}
+			}
 		}
 	} else {
 		values += size_t(blockIdx.y) * count;

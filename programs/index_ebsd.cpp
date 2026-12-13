@@ -97,7 +97,7 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 	std::cout << "\n";
 	std::cout << "Indexing with\n";
 	std::cout << "\tBandwidth            : " << nml.bw << '\n';
-	std::cout << "\tSide Length          : " << fft::fastSize(uint32_t(2 * nml.bw - 1)) << '\n';
+	std::cout << "\tSide Length          : " << idxData.gridSide << '\n';
 	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
 	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
 	std::cout << "\tBatch Size           : " << idxData.batchSize << '\n';

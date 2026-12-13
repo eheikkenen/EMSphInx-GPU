@@ -302,7 +302,7 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 		const int m = mi * mStep;
 		if(m >= bw) continue;
 		const int start0 = max(m, maxKN);
-		const int fmBase = (k * bw + m) * bw;
+		const int fmBase = k * bw * orders + mi;
 		double vRe = 0;
 		double vIm = 0;
 		double vncRe = 0;
@@ -315,7 +315,7 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 				// products and form both complex sums just once.
 				double rr = 0, ii = 0, ri = 0, ir = 0;
 				for(int j = start; j < bw; j += 2) {
-					const auto f = fmPre[fmBase + j];
+					const auto f = fmPre[fmBase + j * orders];
 					const auto g = gnShared[j];
 					rr += f.x * g.x;
 					ii += f.y * g.y;
@@ -328,10 +328,9 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 				vncIm = ir - ri;
 			} else {
 				bool toggle = ((start0 + m) & 1) == 0;
-				const cufftDoubleComplex* pFm = fmPre + fmBase + start0;
 				const cufftDoubleComplex* pGn = gnShared + start0;
-				for(int j = start0; j < bw; ++j, ++pFm, ++pGn) {
-					const cufftDoubleComplex f = *pFm;
+				for(int j = start0; j < bw; ++j, ++pGn) {
+					const cufftDoubleComplex f = fmPre[fmBase + j * orders];
 					const cufftDoubleComplex g = *pGn;
 					const double rr = f.x * g.x;
 					const double ii = f.y * g.y;

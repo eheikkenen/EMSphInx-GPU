@@ -21,6 +21,17 @@ int main() {
     };
 
     const RuntimeOptions defaults(lookup);
+    check(defaults.gridSide == 0, "default correlation grid");
+    env["EMSPHINX_GRID_SIDE"] = "240";
+    check(RuntimeOptions(lookup).gridSide == 240, "explicit grid size");
+    for(const char* invalid : {"-1", "", "3.5", "60x", "4294967296"}) {
+        env["EMSPHINX_GRID_SIDE"] = invalid;
+        try {
+            (void)RuntimeOptions(lookup);
+            check(false, "invalid grid size accepted");
+        } catch(const std::invalid_argument&) {}
+    }
+    env.clear();
     check(defaults.gpuPatterns == -1, "automatic GPU group width");
     for(int width : {0, 1, 2, 4}) {
         env["EMSPHINX_GPU_PATTERNS"] = std::to_string(width);

@@ -43,7 +43,7 @@ Handle<Plan> makePlan(int side, int half);
 size_t workerCount(size_t concurrency, size_t patterns, size_t side, size_t phases);
 Handle<Wigner> uploadWigner(const double* table, size_t count);
 Handle<Master> uploadMaster(Plan*, const Wigner*, const std::complex<double>* coefficients,
-                            size_t count, bool precomputed);
+                            size_t bandwidth, size_t fold, bool precomputed);
 Handle<Normalization> uploadNormalization(Plan*, const double* factors, size_t count,
                                           size_t bandwidth, size_t fold);
 

@@ -100,7 +100,7 @@ namespace emsphinx {
 			std::shared_ptr<PatternFile> pat;
 			std::vector<xtal::OrientationMap<Real>> om;
 			Geometry<Real> geom;
-			size_t numIdx, numPatWork, threadCount, batchSize;
+			size_t numIdx, numPatWork, threadCount, batchSize, gridSide;
 
 		private:
 			const Namelist namelist;
@@ -120,6 +120,7 @@ namespace emsphinx {
 		IndexingData<Real>::IndexingData(const Namelist& nml, char* preview, std::shared_mutex* previewLock)
 			: namelist(nml), ipf(preview), ipfMutex(previewLock) {
 			nml.sanityCheck(); // Also validate edited and programmatically created settings.
+			gridSide = sphere::correlationSide(nml.bw, runtimeOptions().gridSide);
 			pending = std::make_unique<detail::ScanOutputs>(nml);
 			//read master patterns
 			for(const std::string& file : nml.masterFiles) {
@@ -178,8 +179,7 @@ namespace emsphinx {
 			threadCount = nml.nThread == 0 ? ThreadPool::Concurrency() : nml.nThread;
 			if constexpr(accelerator::supported<Real>) {
 				if(!nml.nThread) {
-					const size_t side = fft::fastSize(uint32_t(2 * nml.bw - 1));
-					threadCount = accelerator::workerCount(threadCount, numIdx, side, phases.size());
+					threadCount = accelerator::workerCount(threadCount, numIdx, gridSide, phases.size());
 				}
 			}
 			batchSize = nml.batchSize ? size_t(nml.batchSize) : Indexer<Real>::BatchEstimate(nml.bw, threadCount, numIdx);
@@ -228,7 +228,7 @@ namespace emsphinx {
 
 					sht.analyze(sph.data(), flm2.data());//compute SHT(function^2)
 					auto corr = std::make_unique<sphere::NormalizedCorrelator<Real>>(
-						static_cast<int>(nml.bw), p.data(), flm2.data(), p.mirror(), p.nFold(), mlm.data());
+						static_cast<int>(nml.bw), p.data(), flm2.data(), p.mirror(), p.nFold(), mlm.data(), gridSide);
 					if(!nml.batchSize && phases.size() == 1) {
 						batchSize = detail::alignBatchSize(batchSize, corr->batchWidth());
 					}
@@ -239,7 +239,7 @@ namespace emsphinx {
 				for(const MasterSpectra<Real>& p : phases) {
 					auto flm = std::make_shared<std::vector<std::complex<Real>>>(p.data(), p.data() + nml.bw * nml.bw);//copy harmonics into shared pointer
 					corrs.push_back(std::make_unique<sphere::UnNormalizedCorrelator<Real>>(
-						static_cast<int>(nml.bw), flm, p.mirror(), p.nFold()));
+						static_cast<int>(nml.bw), flm, p.mirror(), p.nFold(), gridSide));
 				}
 			}
 

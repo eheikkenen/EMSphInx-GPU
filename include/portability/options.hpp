@@ -1,5 +1,7 @@
 #pragma once
 
+#include <charconv>
+#include <stdexcept>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +21,7 @@ struct RuntimeOptions {
     const bool cufftFull3d;
     const bool gpuBatchedFft;
     const int gpuPatterns;
+    const unsigned gridSide;
     const bool gpuDebug;
     const bool gpuGnShared;
     const bool precomputeFm;
@@ -38,6 +41,7 @@ struct RuntimeOptions {
         cufftFull3d(!isZero(lookup("EMSPHINX_CUFFT_FULL3D"))),
         gpuBatchedFft(!isZero(lookup("EMSPHINX_GPU_BATCHED_FFT"))),
         gpuPatterns(patternsPerLaunch(lookup("EMSPHINX_GPU_PATTERNS"))),
+        gridSide(parseGridSide(lookup("EMSPHINX_GRID_SIDE"))),
         gpuDebug(isOne(lookup("EMSPHINX_GPU_DEBUG"))),
         gpuGnShared(!isZero(lookup("EMSPHINX_GPU_GN_PRE"))),
         precomputeFm(!isZero(lookup("EMSPHINX_PRECOMP_FM"))),
@@ -60,6 +64,16 @@ private:
         (void)value;
 #endif
         return FFTBackend::FFTW;
+    }
+
+    static unsigned parseGridSide(const char* value) {
+        if(!value) return 0;
+        unsigned side = 0;
+        const auto end = value + std::strlen(value);
+        const auto result = std::from_chars(value, end, side);
+        if(result.ec != std::errc() || result.ptr != end)
+            throw std::invalid_argument("EMSPHINX_GRID_SIDE must be a nonnegative integer");
+        return side;
     }
 
     static int patternsPerLaunch(const char* value) {

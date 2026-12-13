@@ -410,6 +410,44 @@ namespace emsphinx {
 			return true;
 		}
 
+		template <typename Real>
+		bool testGridSelection(std::ostream& os) {
+			if(correlationSide(113) != 225 || correlationSide(113, 240) != 240) return false;
+			for(size_t side : {224u, 65536u}) {
+				try {
+					(void)correlationSide(113, side);
+					os << "Invalid grid size accepted: " << side << '\n';
+					return false;
+				} catch(const std::invalid_argument&) {}
+			}
+
+			// Reuse the same input pointer with different requested rotational
+			// symmetries. A packed master must also be keyed by its order stride.
+			constexpr size_t bw = 16;
+			std::vector<std::complex<Real>> f, g;
+			randomPair(bw, false, 1, f, g);
+			struct Worker : Correlator<Real> {
+				using Correlator<Real>::Correlator;
+				void dirtySpectrum() {
+					// Simulate a destructive inverse plan, including padded columns.
+					std::fill(this->fxc.begin(), this->fxc.end(), std::complex<Real>(1, 2));
+				}
+			};
+			Worker original(bw, 36);
+			Worker worker(original);
+			Real eu[3];
+			worker.correlate(f.data(), g.data(), false, 6, eu, false);
+			worker.dirtySpectrum();
+			worker.correlate(f.data(), g.data(), false, 1, eu, false);
+			original.correlate(f.data(), g.data(), false, 1, eu, false);
+			if(worker.getCubeSize() != 36 || worker.getXC().size() != 36*36*19 ||
+			   worker.getXC() != original.getXC()) {
+				os << "Incorrect padded result after changing the order stride\n";
+				return false;
+			}
+			return true;
+		}
+
 		// Check the beta recurrence independently of the Newton solver. The
 		// derivative of each gradient component gives one Hessian column.
 		template <typename Real>
@@ -455,7 +493,8 @@ namespace emsphinx {
 		//@param os: location to write errors
 		//@return  : true / false if the tests pass/fail
 		template <typename Real> bool runTests(std::ostream& os) {
-			if(!testPolarNeighborhood(os) || !testInterpolatedScore<Real>(os) || !testCorrelationDerivatives<Real>(os)) return false;
+			if(!testPolarNeighborhood(os) || !testInterpolatedScore<Real>(os) ||
+			   !testGridSelection<Real>(os) || !testCorrelationDerivatives<Real>(os)) return false;
 			//build tolerance and sizes
 			Real eps = std::cbrt(std::numeric_limits<float>::epsilon());//this is ~6e-6 degrees for double and 0.005 degrees for float
 			const std::vector<size_t> sizes = {

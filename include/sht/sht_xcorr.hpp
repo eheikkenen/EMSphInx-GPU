@@ -38,6 +38,7 @@
 #include <array>
 #include <vector>
 #include <complex>
+#include <limits>
 #include <memory>
 
 #include "portability/options.hpp"
@@ -46,6 +47,17 @@
 namespace emsphinx {
 
 	namespace sphere {
+
+		// Padding samples the same band-limited function on a different
+		// rotation grid. Keep the established sampling unless explicitly set.
+		inline size_t correlationSide(size_t bw, size_t requested = 0) {
+			const size_t minimum = 2 * bw - 1;
+			if(!requested) return fft::fastSize(uint32_t(minimum));
+			if(requested < minimum || requested > size_t(std::numeric_limits<int>::max()) / requested / (requested / 2 + 1))
+				throw std::invalid_argument("correlation grid must cover 2*bw-1 and fit signed peak indices");
+			return requested;
+		}
+
 		//@brief: helper struct to compute the cross correlation of 2 spherical functions from their spherical harmonic transformations
 		//@reference: Gutman, B., Wang, Y., Chan, T., Thompson, P. M., & Toga, A. W. (2008, October). Shape registration with spherical cross correlation. In 2nd MICCAI workshop on mathematical foundations of computational anatomy (pp. 56-67).
 		//@note: the reference is for the generic case (complex functions) but restricting to real valued functions allow for savings from symmetry:
@@ -61,7 +73,7 @@ namespace emsphinx {
 		struct Correlator {
 			//@brief          : construct a spherical correlator for a given bandwidth
 			//@param bandWidth: maximum bandwidth of spherical harmonic to use in correlation (exclusive)
-			Correlator(const size_t bandWidth);
+			Correlator(const size_t bandWidth, size_t side = 0);
 			Correlator(const Correlator& rhs);
 
 			//@brief    : compute the rotation of the maximum cross correlation between two spherical functions
@@ -161,10 +173,11 @@ namespace emsphinx {
 				// Normalized phases prepare this once during construction. Correlators
 				// accepting arbitrary masters keep a separate, replaceable cache.
 				struct Master {
+					size_t fold = 0;
 					std::vector<std::complex<Real>> fmPre;
 					accelerator::Storage<Real, accelerator::Master> device{};
 				};
-				void prepareMaster(Master& master, const std::complex<Real>* flm);
+				void prepareMaster(Master& master, const std::complex<Real>* flm, size_t fold);
 
 				//@brief    : compute the cross correlation between two spherical functions
 				//@param flm: spherical harmonic coefficients for the first function
@@ -198,6 +211,12 @@ namespace emsphinx {
 				std::vector< uint_fast8_t >            nz1  ;//reusable systemic-zero mask for odd  n parity
 				fft::vector< std::complex<Real> >      fxc  ;//fft of cross correlation (in fftw multi dimensional real format)
 				mutable fft::vector<      Real  >      xc   ;//real space cross correlation (this is what we're after)
+				// Grouped CUDA searches return just the peak neighborhood.
+				// Allocate full host grids only for scalar searches, reads or fallback.
+				Real* localGrid() const {
+					if(xc.empty()) xc.resize(slP * slP * bwP);
+					return xc.data();
+				}
 				struct BetaKey {
 					Real angle = 0;
 					size_t bandwidth = 0, fold = 0;
@@ -210,7 +229,7 @@ namespace emsphinx {
 		struct PhaseCorrelator : protected Correlator<Real> {
 			//@brief   : require bandwidth for construction
 			//@param bw: bandwidth
-			PhaseCorrelator(const size_t bw) : Correlator<Real>(bw) {}
+			PhaseCorrelator(const size_t bw, size_t side = 0) : Correlator<Real>(bw, side) {}
 
 			//@brief: default destructor (for unique_ptr)
 			virtual ~PhaseCorrelator() = default;
@@ -248,7 +267,7 @@ namespace emsphinx {
 			//@param flm      : spherical harmonic coefficients for the reference function
 			//@param fMr      : true/false if there is/isn't a mirror plane in the reference fuction
 			//@param fNf      : rotational symmetry about z axis in reference function (1 for no rotational symmetry)
-			UnNormalizedCorrelator(const size_t bandWidth, std::shared_ptr< std::vector< std::complex<Real> > > flm, const bool fMr, const size_t fNf) : PhaseCorrelator<Real>(bandWidth), flm(flm), fMr(fMr), fNf(fNf) {}
+			UnNormalizedCorrelator(const size_t bandWidth, std::shared_ptr< std::vector< std::complex<Real> > > flm, const bool fMr, const size_t fNf, size_t side = 0) : PhaseCorrelator<Real>(bandWidth, side), flm(flm), fMr(fMr), fNf(fNf) {}
 
 			//@brief    : compute the rotation of the maximum cross correlation between two spherical functions
 			//@param gln: spherical harmonic coefficients for the template function
@@ -285,7 +304,7 @@ namespace emsphinx {
 			//@param fMr      : true/false if there is/isn't a mirror plane in the reference fuction
 			//@param fNf      : rotational symmetry about z axis in reference function (1 for no rotational symmetry)
 			//@param mlm      : spherical harmonic coefficients for the mask function
-			NormalizedCorrelator(const size_t bandWidth, std::complex<Real> const * const flm, std::complex<Real> const * const flm2, const bool fMr, const size_t fNf, std::complex<Real> const * const mlm);
+			NormalizedCorrelator(const size_t bandWidth, std::complex<Real> const * const flm, std::complex<Real> const * const flm2, const bool fMr, const size_t fNf, std::complex<Real> const * const mlm, size_t side = 0);
 
 			// Each worker owns its stream. Only CPU refinement and harmonic
 			// analysis may run between submission and collection of the peaks.
@@ -438,10 +457,10 @@ namespace emsphinx {
 		}
 
 		template <typename Real>
-		Correlator<Real>::Correlator(const size_t bandWidth) :
+		Correlator<Real>::Correlator(const size_t bandWidth, size_t side) :
 			bw   (bandWidth                                 ),
 			sl   (2 * bw - 1                                ),
-			slP  ((size_t)fft::fastSize((uint32_t)sl)       ),
+			slP  (correlationSide(bw, side)                 ),
 			bwP  ( (slP) / 2 + 1                            ),
 			xcLut(std::make_shared<const Constants>(bw, slP)),
 			plan (slP, fft::flag::Plan::Patient             ),
@@ -450,8 +469,6 @@ namespace emsphinx {
 			gn   (bw                                        ),
 			nz0  (bwP                                       ),
 			nz1  (bwP                                       ),
-			fxc  (slP * slP * bwP                           ),
-			xc   (slP * slP * bwP                           ),
 			dBeta(bw  * bw  * bw * 2                        )
 		{}
 
@@ -468,13 +485,12 @@ namespace emsphinx {
 			gn   (rhs.gn.size()                             ),
 			nz0  (rhs.nz0.size()                            ),
 			nz1  (rhs.nz1.size()                            ),
-			fxc  (rhs.fxc.size()                            ),
-			xc   (rhs.xc.size()                             ),
 			dBeta(rhs.dBeta.size()                          )
 		{}
 
 		template <typename Real>
-		void Correlator<Real>::prepareMaster(Master& master, const std::complex<Real>* flm) {
+		void Correlator<Real>::prepareMaster(Master& master, const std::complex<Real>* flm, size_t fold) {
+			master.fold = fold;
 			auto& fmPre = master.fmPre;
 			if(precomputeFmEnabled) {
 				fmPre.assign(bw * bw * bw, std::complex<Real>(0));
@@ -492,8 +508,7 @@ namespace emsphinx {
 			}
 			if constexpr(accelerator::supported<Real>) {
 				master.device = accelerator::uploadMaster(plan.gpuState.get(), xcLut->deviceWigD.get(),
-					precomputeFmEnabled ? fmPre.data() : flm, precomputeFmEnabled ? fmPre.size() : bw * bw,
-					precomputeFmEnabled);
+					precomputeFmEnabled ? fmPre.data() : flm, bw, fold, precomputeFmEnabled);
 			}
 		}
 
@@ -501,7 +516,8 @@ namespace emsphinx {
 		//@return: true if host xc is valid after return
 		template <typename Real>
 		bool Correlator<Real>::syncXcHost() const {
-			if constexpr(accelerator::supported<Real>) return accelerator::download(plan.gpuState.get(), xc.data());
+			Real* grid = localGrid();
+			if constexpr(accelerator::supported<Real>) return accelerator::download(plan.gpuState.get(), grid);
 			return true;
 		}
 
@@ -524,7 +540,7 @@ namespace emsphinx {
 		//@return   : maximum cross correlation
 		template <typename Real>
 		Real Correlator<Real>::correlate(std::complex<Real> const * const flm, std::complex<Real> const * const gln, const bool fMr, const size_t fNf, Real * const eu, const bool ref, const Real eps) {
-			compute(flm, gln, fMr, fNf, xc.data());//compute cross correlation on euler grid
+			compute(flm, gln, fMr, fNf, localGrid());//compute cross correlation on euler grid
 			const size_t ind0 = findPeak();//find maximum cross correlation
 			const Real peak = interpPeak(ind0, eu);
 			return ref ? refinePeak(flm, gln, fMr, fNf, eu, eps) : peak;//refine peak if needed
@@ -821,8 +837,8 @@ namespace emsphinx {
 			const bool outIsLocalXc = (pXc == xc.data());
 			const bool useFmPre = precomputeFmEnabled;
 			if(!master) {
-				if(cachedFlm != flm) {
-					prepareMaster(cache, flm);
+				if(cachedFlm != flm || cache.fold != flmFold) {
+					prepareMaster(cache, flm, flmFold);
 					cachedFlm = flm;
 				}
 				master = &cache;
@@ -833,6 +849,8 @@ namespace emsphinx {
 				if(accelerator::correlate(plan.gpuState.get(), xcLut->deviceWigD.get(), master->device.get(),
 				                          gln, mBw, flmFold, fMir, outIsLocalXc ? nullptr : pXc)) return;
 			}
+
+			if(fxc.empty()) fxc.resize(slP * slP * bwP);
 
 			//one value for each column for n % 2 == 0 and n % 2 == 1
 			//true if cross correlation at n, m is nonzero, false if it is a systemic zero
@@ -872,25 +890,26 @@ namespace emsphinx {
 
 					//compute pointers to row starts
 					pKpN = pK            ;
-					nKpN = nK            ;
+					nKpN = k ? nK : pK   ;
 					pKnN = pK + slP * bwP;
-				nKnN = nK + slP * bwP;
+					nKnN = nKpN + slP * bwP;
 					const bool posK = k > 0;
 
 					//loop over rows
-					Real const * pWig = xcLut->wigD.data() + k * bw * bw;
-					std::complex<Real> const * pGln = gln;
 					for(size_t n = 0; n < bwP; n++) {
 					const bool posN = n > 0;
 					const bool posKN = posK && posN;
 					if(0 == n % glnFold && n < mBw) {//we haven't reached 0 padded rows and gln values are non-zero, compute dot product
 						//precompute gln values * wigner d function
+						Real const * pWig = xcLut->wigD.data() + (k * bw + n) * bw;
+						std::complex<Real> const * pGln = gln + n * bw;
 						const size_t maxKN = std::max<size_t>(k, n);
 						for(size_t j = maxKN; j < mBw; j++) gn[j] = std::conj(pGln[j]) * pWig[j];//\hat{g}^j_n * wigner::d<Real>(j, n, k)
 
-						//loop over columns
-							std::vector<uint_fast8_t> const & nonZero = n % 2 == 0 ? nz0 : nz1;
-						for(size_t m = 0; m < mBw; m++) {
+						// FFTW can overwrite its input. Restore the zero padding
+						// on every call along with the active columns.
+						const auto& nonZero = n % 2 == 0 ? nz0 : nz1;
+						for(size_t m = 0; m < bwP; m++) {
 							const size_t indMatch = (m + n) % 2;
 							if(nonZero[m]) {//checking for systemic zeros from double mirror and parity mismatch here makes subsequent logic easy
 								//build a pair of values as dot product
@@ -968,8 +987,6 @@ namespace emsphinx {
 					nKpN += bwP;
 					pKnN -= bwP;
 					nKnN -= bwP;
-					pWig += bw ;
-					pGln += bw ;
 				}
 
 				//increment slice pointers
@@ -1184,8 +1201,8 @@ namespace emsphinx {
 		//@param fNf      : rotational symmetry about z axis in reference function (1 for no rotational symmetry)
 		//@param mlm      : spherical harmonic coefficients for the mask function
 		template <typename Real>
-		NormalizedCorrelator<Real>::NormalizedCorrelator(const size_t bandWidth, std::complex<Real> const * const flm, std::complex<Real> const * const flm2, const bool fMr, const size_t fNf, std::complex<Real> const * const mlm) :
-		PhaseCorrelator<Real>::PhaseCorrelator(bandWidth),
+		NormalizedCorrelator<Real>::NormalizedCorrelator(const size_t bandWidth, std::complex<Real> const * const flm, std::complex<Real> const * const flm2, const bool fMr, const size_t fNf, std::complex<Real> const * const mlm, size_t side) :
+		PhaseCorrelator<Real>::PhaseCorrelator(bandWidth, side),
 		ncLut(std::make_shared<const Constants>(this, flm, flm2, fMr, fNf, mlm)) {}
 
 		template <typename Real>
@@ -1230,7 +1247,7 @@ namespace emsphinx {
 		template <typename Real>
 		Real NormalizedCorrelator<Real>::correlate(std::complex<Real> const * const gln, Real * const eu, const bool ref, const Real eps) {
 			//compute cross correlation on euler grid
-			Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, Correlator<Real>::xc.data(), &ncLut->master);
+			Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, this->localGrid(), &ncLut->master);
 
 			if constexpr(accelerator::supported<Real>) {
 				size_t index;
@@ -1244,7 +1261,7 @@ namespace emsphinx {
 			//fallback path: host-side normalization
 			if(!Correlator<Real>::syncXcHost()) {
 				// Device assembly leaves the host spectrum stale. Rebuild it after a device failure.
-				Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, Correlator<Real>::xc.data(), &ncLut->master);
+				Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, this->localGrid(), &ncLut->master);
 				if(!Correlator<Real>::syncXcHost()) throw std::runtime_error("failed to download correlation grid");
 			}
 
@@ -1294,11 +1311,11 @@ namespace emsphinx {
 			nf  (fNf                                                         ) //save reference rotational symmetry
 		{
 			//first compute window function correlated with reference function
-			cor->prepareMaster(master, this->flm.data());
+			cor->prepareMaster(master, this->flm.data(), nf);
 			cor->compute(this->flm.data(), mlm, mr, nf, rDen.data(), &master);//store result in rDen array
 
 			//next compute window function correlated with reference function^2
-			cor->compute(this->flm2.data(), mlm, mr, nf, cor->xc.data());//store result in working array of cor
+			cor->compute(this->flm2.data(), mlm, mr, nf, cor->localGrid());//store result in working array of cor
 			if(!cor->syncXcHost()) throw std::runtime_error("failed to download normalization grid");
 
 			//finally compute the integral of the window function
