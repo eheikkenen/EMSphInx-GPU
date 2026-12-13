@@ -53,7 +53,11 @@ if(EMSPHINX_BUILD_HDF5)
 
 	# The pinned HDF5 library names differ between Windows and Unix.
 	if(MSVC)
-		set(HDF5_PRE  "lib") # windows always uses libhdf5(_x).lib
+		if(EMSPHINX_BUILD_SHARED)
+			set(HDF5_PRE "") # Windows import libraries omit the static lib prefix.
+		else()
+			set(HDF5_PRE "lib")
+		endif()
 		set(HDF5_POST ""   ) # windows doesn't use a library suffix for hdf5
 		set(HDF5_DEB  "_D" ) # windows appends debug library names with _D 
 	else()

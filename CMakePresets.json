@@ -1,0 +1,58 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "cpu-release",
+      "displayName": "CPU tools and tests",
+      "binaryDir": "${sourceDir}/build-validation/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "EMSPHINX_BUILD_TESTS": "ON",
+        "EMSPHINX_FFTW_D": "ON"
+      }
+    },
+    {
+      "name": "cpu-debug",
+      "inherits": "cpu-release",
+      "displayName": "CPU tools and tests with debug symbols",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "gui-release",
+      "inherits": "cpu-release",
+      "displayName": "CPU tools, tests and desktop application",
+      "cacheVariables": { "EMSPHINX_BUILD_GUIS": "ON" }
+    },
+    {
+      "name": "cuda-release",
+      "inherits": "cpu-release",
+      "displayName": "NVIDIA CUDA tools and tests",
+      "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": { "EMSPHINX_USE_CUFFT": "ON" }
+    },
+    {
+      "name": "cuda-gui-release",
+      "inherits": "cuda-release",
+      "displayName": "NVIDIA CUDA tools, tests and desktop application",
+      "cacheVariables": { "EMSPHINX_BUILD_GUIS": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "cpu-release", "configurePreset": "cpu-release", "configuration": "Release" },
+    { "name": "cpu-debug", "configurePreset": "cpu-debug", "configuration": "Debug" },
+    { "name": "gui-release", "configurePreset": "gui-release", "configuration": "Release" },
+    { "name": "cuda-release", "configurePreset": "cuda-release", "configuration": "Release" },
+    { "name": "cuda-gui-release", "configurePreset": "cuda-gui-release", "configuration": "Release" }
+  ],
+  "testPresets": [
+    {
+      "name": "cpu-release", "configurePreset": "cpu-release", "configuration": "Release",
+      "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error" }
+    },
+    { "name": "cpu-debug", "inherits": "cpu-release", "configurePreset": "cpu-debug", "configuration": "Debug" },
+    { "name": "gui-release", "inherits": "cpu-release", "configurePreset": "gui-release" },
+    { "name": "cuda-release", "inherits": "cpu-release", "configurePreset": "cuda-release" },
+    { "name": "cuda-gui-release", "inherits": "cpu-release", "configurePreset": "cuda-gui-release" }
+  ]
+}

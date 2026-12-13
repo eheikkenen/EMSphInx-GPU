@@ -11,13 +11,15 @@ Options:
   -p, --profile      Enable stage profiling (EMSPHINX_PROFILE_STAGES=1).
   -d, --debug        Enable GPU debug logs (also enables profiling).
   --fftw             Force FFTW backend (EMSPHINX_USE_CUFFT=0).
-  --backproject      Enable GPU backprojection (EMSPHINX_GPU_BACKPROJECT=1).
+  --backproject      Enable GPU backprojection in Kokkos CUDA builds.
   -h, --help         Show this help.
 
 Notes:
   - Existing EMSPHINX_* environment values are respected unless overridden by options.
-  - If --bin is omitted, this script looks for:
+  - If --bin is omitted, this script checks these paths in order:
       ./build-cuda/IndexEBSD
+      ./build-validation/cuda-release/IndexEBSD
+      ./build-validation/cuda-gui-release/IndexEBSD
 EOF
 }
 
@@ -90,16 +92,16 @@ if [[ -z "${nml_path}" ]]; then
 fi
 
 if [[ -z "${bin_path}" ]]; then
-  if [[ -x "${repo_root}/build-cuda/IndexEBSD" ]]; then
-    bin_path="${repo_root}/build-cuda/IndexEBSD"
-  else
-    echo "error: could not find IndexEBSD. Use --bin <path>." >&2
-    exit 2
-  fi
+  for dir in build-cuda build-validation/cuda-release build-validation/cuda-gui-release; do
+    if [[ -x "${repo_root}/${dir}/IndexEBSD" ]]; then
+      bin_path="${repo_root}/${dir}/IndexEBSD"
+      break
+    fi
+  done
 fi
 
 if [[ ! -x "${bin_path}" ]]; then
-  echo "error: IndexEBSD is not executable: ${bin_path}" >&2
+  echo "error: cannot run IndexEBSD at '${bin_path}'. Use --bin <path>." >&2
   exit 2
 fi
 

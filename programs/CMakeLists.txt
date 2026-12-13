@@ -61,10 +61,24 @@ if(EMSPHINX_BUILD_GUIS)
 	target_include_directories(EMSphInxEBSD PRIVATE "${icon_dir}")
 	target_link_libraries(EMSphInxEBSD PRIVATE EMSphInx::indexing emsphinx_wx)
 	if(APPLE)
-		set(MACOSX_BUNDLE_ICON_FILE sphinx.icns)
+		# CFBundleVersion is numeric even for development builds.
+		if(Git_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+			execute_process(COMMAND "${GIT_EXECUTABLE}" rev-list --count HEAD
+				WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" OUTPUT_VARIABLE bundle_revision
+				OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+		endif()
+		if(NOT bundle_revision MATCHES "^[0-9]+$")
+			set(bundle_revision 1)
+		endif()
 		target_sources(EMSphInxEBSD PRIVATE "${icon_dir}/sphinx.icns")
 		set_source_files_properties("${icon_dir}/sphinx.icns" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 		set_target_properties(EMSphInxEBSD PROPERTIES
+			MACOSX_BUNDLE_BUNDLE_NAME "EMSphInxEBSD"
+			MACOSX_BUNDLE_GUI_IDENTIFIER "org.emsoft.EMSphInxEBSD"
+			MACOSX_BUNDLE_ICON_FILE "sphinx.icns"
+			MACOSX_BUNDLE_BUNDLE_VERSION "${bundle_revision}"
+			MACOSX_BUNDLE_SHORT_VERSION_STRING "0.0.${bundle_revision}"
+			MACOSX_BUNDLE_LONG_VERSION_STRING "${EMSPHINX_GIT_HASH}"
 			MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_LIST_DIR}/MacOSXBundleInfo.plist.in")
 	elseif(WIN32)
 		target_sources(EMSphInxEBSD PRIVATE "${icon_dir}/sphinx.rc")

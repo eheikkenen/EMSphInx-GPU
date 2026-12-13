@@ -275,13 +275,30 @@ namespace fft {
 		template <> struct Plan<long double> : FftwPlan<fftwl_plan, fftwl_destroy_plan> {};
 	#endif
 
-			//@brief    : custom signal handler for file reading
+			// A test or benchmark can isolate its plans without changing the
+		// user's application data directory. An unavailable cache is optional.
+		inline std::string wisdomPath(const char* name) {
+			try {
+				if(const char* dir = std::getenv("EMSPHINX_FFTW_CACHE_DIR"); dir && *dir)
+					return buildFolder(dir) + name;
+#ifdef _WIN32
+				return getUserAppDataDir() + name;
+#else
+				return getUserDataDir() + name;
+#endif
+			} catch(const std::exception& error) {
+				std::cerr << "FFTW cache unavailable. " << error.what() << '\n';
+				return {};
+			}
+		}
+
+		//@brief    : custom signal handler for file reading
 			//@param sig: signal number (SIGILL)
 			//@note     : converts to exception in case the wisdom file contains SIMD -> illegal instruction
 	#ifdef EM_USE_F
 		template <> void Wisdom<     float >::IllegalInstructionHandler(int sig) {
 			if(SIGILL == sig) {
-				const std::string fileName = getSharedDataDir() + "fftwf.wisdom";
+				const std::string fileName = wisdomPath("fftwf.wisdom");
 				throw std::runtime_error("illegal instruction while reading wisdom from " + fileName + ", try deleting wisdom file");
 			}
 			exit(sig);
@@ -290,7 +307,7 @@ namespace fft {
 	#ifdef EM_USE_D
 		template <> void Wisdom<     double>::IllegalInstructionHandler(int sig) {
 			if(SIGILL == sig) {
-				const std::string fileName = getSharedDataDir() + "fftw.wisdom";
+				const std::string fileName = wisdomPath("fftw.wisdom");
 				throw std::runtime_error("illegal instruction while reading wisdom from " + fileName + ", try deleting wisdom file");
 			}
 			exit(sig);
@@ -299,7 +316,7 @@ namespace fft {
 	#ifdef EM_USE_L
 		template <> void Wisdom<long double>::IllegalInstructionHandler(int sig) {
 			if(SIGILL == sig) {
-				const std::string fileName = getSharedDataDir() + "fftwl.wisdom";
+				const std::string fileName = wisdomPath("fftwl.wisdom");
 				throw std::runtime_error("illegal instruction while reading wisdom from " + fileName + ", try deleting wisdom file");
 			}
 			exit(sig);
@@ -337,19 +354,19 @@ namespace fft {
 		//@brief: import existing wisdom from a file
 	#ifdef EM_USE_F
 		template <> void Wisdom<     float >::read() {
-			const std::string fileName = getSharedDataDir() + "fftwf.wisdom";
+			const std::string fileName = wisdomPath("fftwf.wisdom");
 			importWisdomFile(fileName, fftwf_import_wisdom_from_filename, &Wisdom<     float >::IllegalInstructionHandler, false);
 		}
 	#endif
 	#ifdef EM_USE_D
 		template <> void Wisdom<     double>::read() {
-			const std::string fileName = getSharedDataDir() + "fftw.wisdom";
+			const std::string fileName = wisdomPath("fftw.wisdom");
 			importWisdomFile(fileName, fftw_import_wisdom_from_filename , &Wisdom<     double>::IllegalInstructionHandler, false);
 		}
 	#endif
 	#ifdef EM_USE_L
 		template <> void Wisdom<long double>::read() {
-			const std::string fileName = getSharedDataDir() + "fftwl.wisdom";
+			const std::string fileName = wisdomPath("fftwl.wisdom");
 			importWisdomFile(fileName, fftwl_import_wisdom_from_filename, &Wisdom<long double>::IllegalInstructionHandler, false);
 		}
 	#endif
@@ -357,7 +374,8 @@ namespace fft {
 		//@brief: export accumulated wisdom to a file
 	#ifdef EM_USE_F
 		template <> void Wisdom<     float >::write() {
-			const std::string fileName = getSharedDataDir() + "fftwf.wisdom";
+			const std::string fileName = wisdomPath("fftwf.wisdom");
+			if(fileName.empty()) return;
 			std::lock_guard<std::mutex> lock(fftwPlannerMutex());
 			if(!fftwf_export_wisdom_to_filename(fileName.c_str()))
 				std::cerr << "failed to write wisdom to " << fileName << '\n';//destructor can't throw, at least print a warning
@@ -365,7 +383,8 @@ namespace fft {
 	#endif
 	#ifdef EM_USE_D
 		template <> void Wisdom<     double>::write() {
-			const std::string fileName = getSharedDataDir() + "fftw.wisdom";
+			const std::string fileName = wisdomPath("fftw.wisdom");
+			if(fileName.empty()) return;
 			std::lock_guard<std::mutex> lock(fftwPlannerMutex());
 			if(!fftw_export_wisdom_to_filename (fileName.c_str()))
 				std::cerr << "failed to write wisdom to " << fileName << '\n';//destructor can't throw, at least print a warning
@@ -373,7 +392,8 @@ namespace fft {
 	#endif
 	#ifdef EM_USE_L
 		template <> void Wisdom<long double>::write() {
-			const std::string fileName = getSharedDataDir() + "fftwl.wisdom";
+			const std::string fileName = wisdomPath("fftwl.wisdom");
+			if(fileName.empty()) return;
 			std::lock_guard<std::mutex> lock(fftwPlannerMutex());
 			if(!fftwl_export_wisdom_to_filename(fileName.c_str()))
 				std::cerr << "failed to write wisdom to " << fileName << '\n';//destructor can't throw, at least print a warning

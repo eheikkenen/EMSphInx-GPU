@@ -1,5 +1,4 @@
-// Kokkos selects the CUDA compiler for this target. Keep device types, kernels
-// and allocation policy behind the C++ interface in portability/accelerator.hpp.
+// Device types, kernels and allocations stay behind the C++ accelerator interface.
 #include "fft.cuh"
 #include "spectrum.cuh"
 #include <vector>

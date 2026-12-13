@@ -55,6 +55,10 @@ if(EMSPHINX_BUILD_FFTW)
 	endif()
 
 	string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" FFTW_PROCESSOR)
+	if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+		# An explicit target architecture overrides the configure host.
+		set(FFTW_PROCESSOR "${CMAKE_OSX_ARCHITECTURES}")
+	endif()
 	set(FFTW_SSE OFF)
 	set(FFTW_AVX2 OFF)
 	if(EMSPHINX_FFTW_SIMD AND FFTW_PROCESSOR MATCHES "^(x86_64|amd64|x86|i[3-6]86)$")
