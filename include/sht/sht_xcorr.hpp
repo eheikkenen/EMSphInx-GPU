@@ -35,6 +35,7 @@
 #ifndef _SHT_XCORR_H_
 #define _SHT_XCORR_H_
 
+#include <array>
 #include <vector>
 #include <complex>
 #include <memory>
@@ -140,6 +141,20 @@ namespace emsphinx {
 			//@param der: true/false to compute derivatives/only cross correlation
 			//@return   : cross correlation for rotation eu
 			Real derivatives(std::complex<Real> const * const flm, std::complex<Real> const * const gln, Real const * const eu, Real * const jac, Real * const hes, const size_t mBW, const bool fMr, const size_t fNf, const bool der = true);
+
+			// Both normalization integrals use the same window and rotation.
+			std::array<Real, 2> windowSums(const std::complex<Real>* flm, const std::complex<Real>* flm2,
+			                               const std::complex<Real>* window, const Real* eu, bool mirror, size_t fold) {
+				return evaluate<false, true>(flm, flm2, window, eu, nullptr, nullptr, bw, mirror, fold);
+			}
+
+		private:
+			template<bool Derivatives, bool Pair>
+			std::array<Real, 2> evaluate(const std::complex<Real>* flm, const std::complex<Real>* flm2,
+			                             const std::complex<Real>* gln, const Real* eu, Real* jac, Real* hes,
+			                             size_t mBW, bool mirror, size_t fold);
+			std::vector<std::complex<Real>> alphaPhase, gammaPhase;
+			std::vector<Real> betaScale;
 
 			protected:
 
@@ -1007,9 +1022,42 @@ namespace emsphinx {
 		//@return   : cross correlation for rotation eu
 		template <typename Real>
 		Real Correlator<Real>::derivatives(std::complex<Real> const * const flm, std::complex<Real> const * const gln, Real const * const eu, Real * const jac, Real * const hes, const size_t mBW, const bool fMr, const size_t fNf, const bool der) {
-			//initialze terms with 0
-			Real wrk[10] = {0};//correlation, jacobian, hessian as 00, 11, 22, 01, 12, 20
+			if(der) return evaluate<true, false>(flm, nullptr, gln, eu, jac, hes, mBW, fMr, fNf)[0];
+			return evaluate<false, false>(flm, nullptr, gln, eu, nullptr, nullptr, mBW, fMr, fNf)[0];
+		}
 
+		namespace detail {
+			// Generate exp(i*m*angle) once per rotation. In particular the gamma
+			// phases are independent of the master order in the outer loop.
+			template<typename Real>
+			void orderPhases(Real angle, size_t count, std::vector<std::complex<Real>>& phases) {
+				phases.resize(count);
+				if(!count) return;
+				phases[0] = {1, 0};
+				if(count == 1) return;
+				const Real s = std::sin(angle), c = std::cos(angle);
+				phases[1] = {c, s};
+				Real uPrev = 1, u = 2 * s;
+				for(size_t m = 2; m < count; ++m) {
+					const Real next = s * u * 2 - uPrev;
+					const Real sm = m % 2 ? next - s * u : u * c;
+					const Real cm = c * phases[m-1].real() * 2 - phases[m-2].real();
+					phases[m] = {cm, ((m-1)/2) % 2 ? -sm : sm};
+					uPrev = u;
+					u = next;
+				}
+			}
+		}
+
+		template<typename Real>
+		template<bool Derivatives, bool Pair>
+		std::array<Real, 2> Correlator<Real>::evaluate(const std::complex<Real>* flm, const std::complex<Real>* flm2,
+		                                              const std::complex<Real>* gln, const Real* eu, Real* jac, Real* hes,
+		                                              size_t mBW, bool mirror, size_t fold) {
+			Real wrk[10] = {}; // correlation, gradient and upper Hessian entries
+			Real secondary = 0;
+			detail::orderPhases(eu[0], mBW, alphaPhase);
+			detail::orderPhases(eu[2], mBW, gammaPhase);
 			//bring middle euler angle to [-pi,pi] for wigner calculations
 			Real beta = std::fmod(eu[1], emsphinx::Constants<Real>::pi2);
 			if(beta > emsphinx::Constants<Real>::pi)
@@ -1017,18 +1065,17 @@ namespace emsphinx {
 			else if(beta < -emsphinx::Constants<Real>::pi)
 				beta += emsphinx::Constants<Real>::pi2;
 
-			//compute sin/cos of alpha/gamma once (multiple angles)
-			const Real sA = std::sin(eu[0]);//sin(alpha)
-			const Real cA = std::cos(eu[0]);//cos(alpha)
-			const Real sG = std::sin(eu[2]);//sin(gamma)
-			const Real cG = std::cos(eu[2]);//cos(gamma)
-
 			//precompute some values for on the fly wigner (uppercase) D calculation
 			const Real t = std::cos(beta);
 			const bool nB = std::signbit(beta);
-			const Real csc = Real(1) / std::sqrt(Real(1) - t * t) * (nB ? -1 : 1);//csc(beta), cot(beta) is csc * t
-			const size_t flmFold = std::max(size_t(1), fNf);
-			// The two window correlations for normalization use the same beta.
+			Real csc = 0;
+			if constexpr(Derivatives) {
+				csc = Real(1) / std::sqrt(Real(1) - t * t) * (nB ? -1 : 1);
+				betaScale.resize(mBW);
+				for(size_t j = 1; j < mBW; ++j) betaScale[j] = csc / j;
+			}
+			const size_t flmFold = std::max(size_t(1), std::min(mBW, fold));
+			// A failed Newton step can revisit a rotation for a score-only evaluation.
 			if(betaKey.bandwidth != mBW || betaKey.fold != flmFold ||
 			   betaKey.angle != beta || std::signbit(betaKey.angle) != nB) {
 				wigner::dTablePreRows(mBW, t, nB, dBeta.data(), xcLut->wigE.data(),
@@ -1036,110 +1083,33 @@ namespace emsphinx {
 				betaKey = {beta, mBW, flmFold};
 			}
 
-			//build symmetry information
-			const size_t glnFold = 1  ;//rotational symmetry of gln about z axis (gln[n*bw+j] == 0 if n % glnFold != 0)
-			const bool fMir = fMr  ;//true/false if (flm[m*bw+j] == 0 if (m+j) % 2 != 0)
-			const bool gMir = false;//true/false if (gln[n*bw+j] == 0 if (n+j) % 2 != 0)
-			const bool bMirror = fMir && gMir;//do both functions have a mirror
-			const int  dJ = fMir ? 2 : 1;
+			const int dJ = mirror ? 2 : 1;
+			const int iBW = static_cast<int>(mBW);
+			for(int m = 0; m < iBW; m += flmFold) {
+				for(int n = 0; n < iBW; ++n) {
+					std::complex<Real> agP, agN;
+					detail::conjMult(alphaPhase[m], gammaPhase[n], agP, agN);
+					if((m + n) % 2) agP = -agP;
+					if(m % 2) agN = -agN;
+					const int first = std::max(m, n);
+					const int start = first + (mirror && (first + m) % 2);
+					const Real* row = dBeta.data() + (m * mBW + n) * mBW * 2;
 
-			////////////////////////////////////////
-			//        loop over one order         //
-			////////////////////////////////////////
-			Real uA[3] = {0, sA * 2, 1};//recursion coefficients for chebyshev polynomial U_n(sin(alpha))
-			Real tA[3] = {0, cA    , 1};//recursion coefficients for chebyshev polynomial T_n(cos(alpha))
-			const int iBW = (int)mBW;//cast to integer once to silence signed/unsigned comparsion warnings
-			for(int m = 0; m < iBW; m++) {
-				////////////////////////////////////////
-				// efficiently compute exp(I m alpha) //
-				////////////////////////////////////////
-				//update chebyshev recursion and use to compute exp(I m alpha)
-				if(m < 2) {//use seed values for chebyshev recursion
-					uA[0] = m == 0 ? 0 : sA;//sin(alpha * m)
-					tA[0] = m == 0 ? 1 : cA;//cos(alpha * m)
-				} else {//use chebyshev recursion
-					//compute chebyshev polynomials(m, alpha) and multiple angle sin/cos
-					uA[0] = sA * uA[1] * 2 - uA[2];//U_m(x) = 2 * x * U_{m-1}(x) - U_{m-2}(x)
-					tA[0] = cA * tA[1] * 2 - tA[2];//T_m(x) = 2 * x * T_{m-1}(x) - T_{m-2}(x)
-					const Real sm = m % 2 == 0 ? uA[1] * cA * (((m/2)-1) % 2 == 0 ? 1 : -1) : (uA[0] - sA * uA[1]) * (((m-1)/2) % 2 == 0 ? 1 : -1);//cos(alpha * m)
-					const Real cm = tA[0];//cos(alpha * m)
-
-					//update recursion and store values of sin/cos(alpha * m)
-					uA[2] = uA[1]; uA[1] = uA[0];//update recursion coefficients for chebyshev polynomial of the first kind
-					tA[2] = tA[1]; tA[1] = tA[0];//update recursion coefficients for chebyshev polynomial of the second kind
-					uA[0] = sm;//store multiple sin value for subsequent access
-					tA[0] = cm;//store multiple cos value for subsequent access
-				}
-				const bool mFold0 = 0 != m % flmFold;//there are systemic zeros from rotational symmetry in flm
-				if(mFold0) continue;//flm[m * bw + j] == 0 so there is nothing to accumulate (but we still needed to update the multiple angle recursion)
-				const std::complex<Real> expAlpha(tA[0], uA[0]);//exp(I m alpha) = cos(m * alpha) + I sin(m * alpha)
-
-				////////////////////////////////////////
-				//       loop over other order        //
-				////////////////////////////////////////
-				Real uG[3] = {0, sG * 2, 1};//recursion coefficients for chebyshev polynomial U_n(sin(gamma))
-				Real tG[3] = {0, cG    , 1};//recursion coefficients for chebyshev polynomial T_n(cos(gamma))
-
-				for(int n = 0; n < iBW; n++) {
-					////////////////////////////////////////
-					// efficiently compute exp(I n gamma) //
-					////////////////////////////////////////
-					//update chebyshev recursion and use to compute exp(I n gamma)
-					if(n < 2) {//use seed values for chebyshev recursion
-						uG[0] = n == 0 ? 0 : sG;//sin(gamma * n)
-						tG[0] = n == 0 ? 1 : cG;//cos(gamma * n)
-					} else {//use chebyshev recursion
-						//compute chebyshev polynomials(n, gamma) and multiple angle sin/cos
-						uG[0] = sG * uG[1] * 2 - uG[2];//U_n(x) = 2 * x * U_{n-1}(x) - U_{n-2}(x)
-						tG[0] = cG * tG[1] * 2 - tG[2];//T_n(x) = 2 * x * T_{n-1}(x) - T_{n-2}(x)
-						const Real sn = n % 2 == 0 ? uG[1] * cG * (((n/2)-1) % 2 == 0 ? 1 : -1) : (uG[0] - sG * uG[1]) * (((n-1)/2) % 2 == 0 ? 1 : -1);//cos(gamma * n)
-						const Real cn = tG[0];//cos(gamma * n)
-
-						//update recursion and store values of sin/cos(gamma * n)
-						uG[2] = uG[1]; uG[1] = uG[0];//update recursion coefficients for chebyshev polynomial of the first kind
-						tG[2] = tG[1]; tG[1] = tG[0];//update recursion coefficients for chebyshev polynomial of the second kind
-						uG[0] = sn;//store multiple sin value for subsequent access
-						tG[0] = cn;//store multiple cos value for subsequent access
-					}
-					const bool nFold0 = 0 != n % glnFold;//there are systemic zeros from rotational symmetry in flm
-					if(nFold0) continue;//gln[n * bw + j] == 0 so there is nothing to accumulate (but we still needed to update the multiple angle recursion)
-					const std::complex<Real> expGamma(tG[0], uG[0]);//exp(I n gamma) = cos(n * gamma) + I sin(n * gamma)
-
-					//handle the case of 2 mirror planes with different parity
-					const bool match = (m + n) % 2 == 0;//check if parity of m matches parity of n
-					const bool mir0 = bMirror && !match;//there are systemic zeros if both functions have a mirror plane and a parity mismatch
-					if(mir0) continue;//flm * gln = 0 for any l (alternating between flm and gln being 0)
-
-					////////////////////////////////////////
-					//  compute degree independent terms  //
-					////////////////////////////////////////
-					//compute exp(I * +m * Alpha) * exp(I * +/-n * Gamma) for on the fly wigner (uppercase) D calculation
-					std::complex<Real> agP, agN;//exp(I * +m * Alpha) * exp(I * +/-n * Gamma)
-					detail::conjMult(expAlpha, expGamma, agP, agN);
-					const Real sign = (n+m)%2 == 0 ? 1 : -1;
-					const Real sn = Real(n%2 == 0 ? 1 : -1);
-					agP *= sign;
-					agN *= sign * sn;
-
-					//get loop start
-					int start = std::max<int>(m, n);
-					if(fMir && (start + m) % 2 != 0) ++start;//if fm[start] == 0 skip to next value (first value is zero)
-					if(gMir && (start + n) % 2 != 0) ++start;//if gn[start] == 0 skip to next value (first value is zero) [for double mirrors no change here since parities match]
-					
-					if(der) {//we need derivatives
+					if constexpr(Derivatives) {
 						//compute some prefactors for calculating derivatives of d^j_{m,n}(beta)
+						const bool both = m || n;
+						const Real weight = (m && n) ? 2 : 1;
 						const int mm = m * m;
 						const int mn = m * n;
 						const int nn = n * n;
 						const Real wP = ((m-n)*(m-n) + Real(2) * mn * (1-t)) * csc * csc;
 						const Real wN = ((m-n)*(m-n) + Real(2) * mn * (1+t)) * csc * csc;
-						const Real* row = dBeta.data() + (m * mBW + n) * mBW * 2;
 						for(int j = start; j < iBW; j += dJ) {
 							// Differentiate using adjacent degrees of the same Wigner row.
 							// The coefficient of degree j-1 vanishes at j=max(m,n).
 							const Real d0P = row[2*j], d0N = row[2*j+1];
 							const Real jj = Real(j * j);
-							const Real scale = j ? csc / j : Real(0);
+							const Real scale = betaScale[j];
 							const Real prev = std::sqrt((jj - mm) * (jj - nn));
 							const Real d1P = ((jj * t - mn) * d0P - (prev ? prev * row[2*j-2] : 0)) * scale;
 							const Real d1N = ((jj * t + mn) * d0N + (prev ? prev * row[2*j-1] : 0)) * scale;
@@ -1152,69 +1122,50 @@ namespace emsphinx {
 							detail::conjMult(flm[m * bw + j], gln[n * bw + j], vp, vc);//do complex multiplication components by hand to eliminate duplicate flops from multiplying with conjugate
 							if((j+m)%2 != 0) vp = -vp;
 
-							//compute components of cross correlation and partials
-							const std::complex<Real> vcPP  = vc   * agP;//+n correlation term prefactor: \hat{f}^l_{+m} * conj(hat{g}^l_{+n}) * exp(I m alpha + I n gamma)
-							const std::complex<Real> vcPP0 = vcPP * d0P;//+n correlation term: \hat{f}^l_{+m} * conj(hat{g}^l_{+n}) * D^l_{+m,+n}(alpha, beta, gamma)
-							const std::complex<Real> vcPP1 = vcPP * d1P;//beta partial of +n correlation term
-							const std::complex<Real> vpPN  = vp   * agN;//+n correlation term prefactor: \hat{f}^l_{+m} * conj(hat{g}^l_{-n}) * exp(I m alpha - I n gamma)
-							const std::complex<Real> vpPN0 = vpPN * d0N;//-n correlation term: \hat{f}^l_{+m} * conj(hat{g}^l_{-n}) * D^l_{+m,-n}(alpha, beta, gamma)
-							const std::complex<Real> vpPN1 = vpPN * d1N;//beta partial of -n correlation term
-
-							//compute contributions to cross correlation, jacobian, and hessian from +m,+n (the real part of contributions from -m,-n are the same for real functions)
-							const Real xc[10] = {
-								vcPP0.real(),                                              //cross correlation
-								vcPP0.imag() * -m , vcPP1.real()      , vcPP0.imag() * -n ,//alpha  , beta  , gamma   derivatives
-								vcPP0.real() * -mm, vcPP .real() * d2P, vcPP0.real() * -nn,//alpha^2, beta^2, gamma^2 derivatives
-								vcPP1.imag() * -m , vcPP1.imag() * -n , vcPP0.real() * -mn //alpha beta, beta gamma, gamma alpha derivatives
-							};
-
-							//compute contributions to cross correlation, jacobian, and hessian from +m,-n (the real part of contributions from -m,+n are the same for real functions)
-							const Real xp[10] = {
-								vpPN0.real(),                                              //cross correlation
-								vpPN0.imag() * -m , vpPN1.real()      , vpPN0.imag() *  n ,//alpha  , beta  , gamma   derivatives
-								vpPN0.real() * -mm, vpPN .real() * d2N, vpPN0.real() * -nn,//alpha^2, beta^2, gamma^2 derivatives
-								vpPN1.imag() * -m , vpPN1.imag() *  n , vpPN0.real() *  mn //alpha beta, beta gamma, gamma alpha derivatives
-							};
-
-							//accumulate contributions
-							std::transform(wrk, wrk + 10, xc, wrk, std::plus<Real>());//+m,+n
-							if(n > 0) std::transform(wrk, wrk + 10, xp, wrk, std::plus<Real>());//+m,-n
-							if(m > 0) {
-								std::transform(wrk, wrk + 10, xp, wrk, std::plus<Real>());//-m,+n
-								if(n > 0) std::transform(wrk, wrk + 10, xc, wrk, std::plus<Real>());//-m,-n
-							}
+							// For real inputs the negative orders supply the same real
+							// contributions. Accumulate each signed pair only once.
+							const Real rp = vc.real() * agP.real() - vc.imag() * agP.imag();
+							const Real ip = vc.real() * agP.imag() + vc.imag() * agP.real();
+							const Real rn = vp.real() * agN.real() - vp.imag() * agN.imag();
+							const Real in = vp.real() * agN.imag() + vp.imag() * agN.real();
+							const Real p = rp * d0P;
+							const Real q = rn * d0N;
+							const Real value = weight * (both ? p + q : p);
+							wrk[0] += value;
+							wrk[1] -= weight * m * (ip * d0P + in * d0N);
+							wrk[2] += weight * (both ? rp * d1P + rn * d1N : rp * d1P);
+							wrk[3] -= weight * n * (ip * d0P - in * d0N);
+							wrk[4] -= mm * value;
+							wrk[5] += weight * (both ? rp * d2P + rn * d2N : rp * d2P);
+							wrk[6] -= nn * value;
+							wrk[7] -= weight * m * (ip * d1P + in * d1N);
+							wrk[8] -= weight * n * (ip * d1P - in * d1N);
+							wrk[9] -= weight * mn * (p - q);
 						}
-					} else {//we only need cross correlation
-						for(int j = start; j < iBW; j+=dJ) {//increment by 1 for no mirror planes 2 if any are present
-							//get wigner d^j_{m,+/-n} components
-							const Real& d0P = dBeta[((m  ) * mBW * mBW + n * mBW + j) * 2 + 0];//d^j_{m  ,n}(     beta)
-							const Real& d0N = dBeta[((m  ) * mBW * mBW + n * mBW + j) * 2 + 1];//d^j_{m  ,n}(pi - beta)
-
-							//compute f^l_m * g^l_n
-							std::complex<Real> vp, vc;//\hat{f}^l_{+m} * hat{g}^l_{+n} and \hat{f}^l_{+m} * conj(hat{g}^l_{+n})
-							detail::conjMult(flm[m * bw + j], gln[n * bw + j], vp, vc);//do complex multiplication components by hand to eliminate duplicate flops from multiplying with conjugate
-							if((j+m)%2 != 0) vp = -vp;
-
-							//compute contributions to cross correlation
-							const Real vcPP0 = vc.real() * agP.real() - vc.imag() * agP.imag();//(vc * agP).real()
-							const Real vpPN0 = vp.real() * agN.real() - vp.imag() * agN.imag();//(vp * agN).real()
-							const Real xc = vcPP0 * d0P;//from +m,+n
-							const Real xp = vpPN0 * d0N;//from +m,-n
-
-							//accumulate contributions
-							wrk[0] += xc;//+m,+n
-							if(n > 0) wrk[0] += xp;//+m,-n
-							if(m > 0) {
-								wrk[0] += xp;//-m,+n
-								if(n > 0) wrk[0] += xc;//-m,-n
-							}
+					} else {
+						for(int j = start; j < iBW; j += dJ) {
+							auto accumulate = [&](const std::complex<Real>* f, Real& sum) {
+								std::complex<Real> vp, vc;
+								detail::conjMult(f[m*bw+j], gln[n*bw+j], vp, vc);
+								if((j+m) % 2) vp = -vp;
+								const Real p = (vc.real()*agP.real() - vc.imag()*agP.imag()) * row[2*j];
+								const Real q = (vp.real()*agN.real() - vp.imag()*agN.imag()) * row[2*j+1];
+								sum += p;
+								if(n) sum += q;
+								if(m) {
+									sum += q;
+									if(n) sum += p;
+								}
+							};
+							accumulate(flm, wrk[0]);
+							if constexpr(Pair) accumulate(flm2, secondary);
 						}
 					}
 				}
 			}
 
 			//copy result to outputs and return correlation
-			if(der) {
+			if constexpr(Derivatives) {
 				std::copy(wrk + 1, wrk + 4, jac);
 				hes[0] = wrk[4+0]; hes[1] = wrk[4+3]; hes[2] = wrk[4+5];
 				                   hes[4] = wrk[4+1]; hes[5] = wrk[4+4];
@@ -1222,7 +1173,7 @@ namespace emsphinx {
 				hes[3] = hes[1]; 
 				hes[6] = hes[2]; hes[7] = hes[5]; 
 			}
-			return wrk[0];
+			return {wrk[0], secondary};
 		}
 
 		//@brief          : construct a spherical correlator for a given bandwidth
@@ -1371,11 +1322,7 @@ namespace emsphinx {
 		//@return   : normalization
 		template <typename Real>
 		Real NormalizedCorrelator<Real>::Constants::denominator(Correlator<Real>& cor, Real * const eu) const {
-			//first compute window function correlated with reference function
-			const Real mrf = cor.derivatives(flm.data(), mlm.data(), eu, NULL, NULL, cor.getBw(), mr, nf, false);
-
-			//next compute window function correlated with reference function^2
-			const Real mrf2 = cor.derivatives(flm2.data(), mlm.data(), eu, NULL, NULL, cor.getBw(), mr, nf, false);
+			const auto [mrf, mrf2] = cor.windowSums(flm.data(), flm2.data(), mlm.data(), eu, mr, nf);
 
 			//finally compute the integral of the window function
 			// const Real s2m = mlm[0].real() / std::sqrt(emsphinx::Constants<Real>::pi * Real(4));//assumes the window function is a binary mask, {fractional from [0,1]}

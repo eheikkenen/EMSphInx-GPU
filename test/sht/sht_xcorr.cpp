@@ -417,23 +417,34 @@ namespace emsphinx {
 			constexpr size_t bw = 15;
 			Correlator<Real> cor(bw);
 			const Real h = Real(1e-6);
-			for(size_t fold : {1u, 2u, 3u, 6u}) for(bool mirror : {true, false}) {
+			for(size_t fold : {1u, 2u, 3u, 4u, 6u}) for(bool mirror : {true, false}) {
 				std::vector<std::complex<Real>> f, g;
 				randomPair(bw, mirror, fold, f, g);
 				for(Real beta : {Real(-2.4), Real(-0.8), Real(0.02), Real(1.1), Real(3.12)}) {
 					Real eu[3] = {Real(0.21), beta, Real(-0.36)};
 					Real jac[3], hes[9], minus[3], plus[3], tmp[9];
-					cor.derivatives(f.data(), g.data(), eu, jac, hes, bw, mirror, fold);
-					eu[1] = beta - h;
-					const Real a = cor.derivatives(f.data(), g.data(), eu, minus, tmp, bw, mirror, fold);
-					eu[1] = beta + h;
-					const Real b = cor.derivatives(f.data(), g.data(), eu, plus, tmp, bw, mirror, fold);
+					const Real score = cor.derivatives(f.data(), g.data(), eu, jac, hes, bw, mirror, fold);
+					const auto pair = cor.windowSums(f.data(), g.data(), g.data(), eu, mirror, fold);
+					const Real a = cor.derivatives(f.data(), g.data(), eu, nullptr, nullptr, bw, mirror, fold, false);
+					const Real b = cor.derivatives(g.data(), g.data(), eu, nullptr, nullptr, bw, mirror, fold, false);
 					auto close = [](Real x, Real y) { return std::abs(x-y) <= Real(1e-6) * (1 + std::abs(x)); };
-					bool ok = close(jac[1], (b - a) / (2*h));
-					for(int k = 0; k < 3; ++k) ok &= close(hes[3*k+1], (plus[k] - minus[k]) / (2*h));
-					if(!ok) {
-						os << "Derivative mismatch for beta " << beta << ", fold " << fold << ", mirror " << mirror << '\n';
+					if(!close(score, a) || !close(pair[0], a) || !close(pair[1], b)) {
+						os << "Paired score mismatch for fold " << fold << '\n';
 						return false;
+					}
+					for(int axis = 0; axis < 3; ++axis) {
+						const Real center = eu[axis];
+						eu[axis] = center - h;
+						const Real low = cor.derivatives(f.data(), g.data(), eu, minus, tmp, bw, mirror, fold);
+						eu[axis] = center + h;
+						const Real high = cor.derivatives(f.data(), g.data(), eu, plus, tmp, bw, mirror, fold);
+						eu[axis] = center;
+						bool ok = close(jac[axis], (high - low) / (2*h));
+						for(int k = 0; k < 3; ++k) ok &= close(hes[3*k+axis], (plus[k] - minus[k]) / (2*h));
+						if(!ok) {
+							os << "Derivative mismatch for axis " << axis << ", beta " << beta << ", fold " << fold << ", mirror " << mirror << '\n';
+							return false;
+						}
 					}
 				}
 			}
