@@ -290,7 +290,7 @@ namespace emsphinx {
 				throw std::runtime_error("unknown vendor for pattern center `" + ven + "'");
 
 			//parse indexing parameters
-			bw        = (size_t) nml.getInt ("bw"       );//what bandwidth should be used, if 2*bw-1 is product of small primes it is a good candidate for speed (fft is significant fraction of time): 32,38,41,53,63,68,74,88,95,113,123,158
+			bw        = (size_t) nml.getInt ("bw"       );//spherical harmonic bandwidth
 			normed    = (size_t) nml.getBool("normed"   );//should normalized or unnormalized cross correlation be used
 			refine    = (size_t) nml.getBool("refine"   );//should refinement be used
 			nThread   = (size_t) nml.getInt ("nthread"  );
@@ -410,10 +410,9 @@ namespace emsphinx {
 			ss << "! Indexing Parameters\n";
 			ss << "!#################################################################\n";
 			ss << "\n";
-			ss << "! spherical harmonic bandwidth to be used (2*bw-1 should be a product of small primes for speed)\n";
-			ss << "! some reasonable values are: 53, 63, 68, 74, 88, 95, 113, 122, 123, 158, 172, 188, 203, 221, 263, 284, 313\n";
-			ss << "! a nice range for parameter studies is 53, 68, 88, 113, 158, 203, 263, 338 (~a factor of 1.3 between each)\n";
-			ss << "! any value is now pretty fast since the transform is zero padded to the nearest fast FFT size\n";
+			ss << "! spherical harmonic bandwidth (the FFT grid is padded automatically)\n";
+			ss << "! on GPU, benchmark nearby bandwidths for each master and check the orientations\n";
+			ss << "! example bandwidths for a parameter study include 53, 68, 88, 113, 120, 158, 203, 263 and 338\n";
 			ss << " bw         = " << bw << ",\n";
 			ss << "\n";
 			ss << "! should normalized / unnormalized spherical cross correlation be used?\n";

@@ -169,14 +169,13 @@ Indexing Parameters
 +----------+----------+-------------------------------------------------------------------------------+
 | **Name** | **Type** | **Value**                                                                     |
 +----------+----------+-------------------------------------------------------------------------------+
-| bw       | integer  |Bandwidth to index with - time scales as bw\ :sup:`3` \* ln(bw\ :sup:`3`)      |
-|          |          |so the lowest tolerable value should be used. The Euler angle grid size is     |
-|          |          |(2 \* bw - 1)\ :sup:`3` so indexing is fastest when 2 \* bw - 1 is a product   |
-|          |          |of small primes. Slow sizes will be padded up to the nearest fast size so in   |
-|          |          |practice most sizes are efficient. Here are some reasonable ideal sizes:       |
-|          |          |  - 53, 63, 68, 74 - fast but somewhat noise sensitive                         |
-|          |          |  - 88, 95, 113, 123 - trade-off between noise tolerance and speed             |
-|          |          |  - 158, 172, 203, 221, 263 - maximum noise robustness but slow                |
+| bw       | integer  |Spherical harmonic bandwidth. Higher values retain finer angular detail        |
+|          |          |and generally require more computation and memory. The Euler grid side is      |
+|          |          |at least ``2 * bw - 1``. The program rounds it up to an FFT-friendly size.     |
+|          |          |Small prime factors often help the FFT. GPU throughput also depends on         |
+|          |          |the master symmetry and the padded side. Test nearby values on the same        |
+|          |          |patterns and check the orientations and missing matches. Examples include      |
+|          |          |53, 63, 68, 74, 88, 95, 113, 120, 123, 158, 172, 203, 221 and 263.             |
 +----------+----------+-------------------------------------------------------------------------------+
 | normed   | boolean  |should normalized or unnormalized cross correlation be used for indexing -     |
 |          |          |normalization is slightly slower but is suggested when pseudo-symmetry is      |
@@ -451,7 +450,22 @@ should be used, and if newton's method based refinement should be used.
 Bandwidth
 ************************************
 
-Indexing bandwidth, refer to the Indexing Parameters section of the `Parameter Summary Panel`_ documentation for details.
+Bandwidth sets how much angular detail the spherical harmonics retain.
+The default rotation grid has at least ``2 * bw - 1`` samples per Euler
+angle. For a full grid with side length N, the cost of the 3D FFT grows
+roughly as N\ :sup:`3` log(N). The time to index a scan also includes
+pattern processing, spectrum assembly, peak search and refinement.
+
+On the GPU, symmetry can reduce the work on one axis. For a master
+with rotational order *f* around Z, the sampled correlation repeats
+after ``N / gcd(N, f)`` columns. For example, a fourfold master has a
+period of 225 columns at bandwidth 113 (side 225) and 60 columns at
+bandwidth 120 (side 240). The larger grid can therefore run faster.
+
+Compare nearby bandwidths separately for each master. Include noisy
+areas and grain boundaries, and inspect changes in orientation and
+the number of unindexed pixels. The initial grid spacing is 360° / N.
+Newton refinement can locate peaks between grid points.
 
 Normalization
 ************************************

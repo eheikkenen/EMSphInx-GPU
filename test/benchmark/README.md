@@ -82,6 +82,8 @@ The [phase 5 measurements](phase-5.md) cover independent alpha and beta
 scans, CPU work per pattern, tuning and mixed precision.
 The [phase 6 measurements](phase-6.md) cover symmetry, rotation grids,
 CUDA memory use and an experimental single-precision GPU search.
+The [phase 7 measurements](phase-7.md) compare 18 bandwidths, map changes
+in orientation and test the updated double-precision GPU transforms.
 
 Run from the repository root using Python 3.8 or newer. Each `--case`
 sets bandwidth, worker count and batch size. A batch size of zero enables
@@ -264,10 +266,27 @@ near zero. Check every pixel against the limits so a local error cannot
 disappear in the mean. Other datasets or unnormalized metrics may
 need separate validation of the limits.
 
-The tool writes one JSON object to standard output. Exit status 0 means
+By default the tool writes one JSON object to standard output. Exit status 0 means
 all limits passed. Status 1 indicates at least one mismatch. The report
 includes the number of compared pixels, phase mismatches, and each numeric
 field's count, mean difference, maximum difference, tolerance and failure
 count. Status 2 indicates incompatible or invalid input, including nonfinite
 values, an out-of-range phase index, or missing required datasets. Diagnostics
 go to standard error.
+
+### Inspecting bandwidth changes
+
+Use `--points` as the final argument to write CSV instead of the JSON summary.
+
+```sh
+build-validation/cpu/test/compare_ebsd bw113/result.h5 bw120/result.h5 --points > changes.csv
+```
+
+The CSV contains zero-based X and Y, both phase IDs, both normalized
+scores and the symmetry-aware angle in degrees. Only selected pixels
+are included. An empty angle indicates a missing match or a phase change.
+Exit codes are the same as for the JSON summary. A different bandwidth
+will usually return 1 because it changes the scientific inputs. Use
+identical bandwidths for regression tests. For a region away from the
+start of the scan, `Patterns Processed` counts selected points and
+`Pattern Records Read` includes records traversed to reach those points.
