@@ -1,6 +1,7 @@
 """Run with python3 -B test/benchmark/test_profile.py. No GPU required."""
 import json
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -119,34 +120,62 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(summary["memory_mib"]["maximum"], 30)
             self.assertNotIn("power_w", summary)
 
+    def test_multi_config_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "build with spaces"
+            exe = root / "Release/IndexEBSD.exe"
+            exe.parent.mkdir(parents=True)
+            (root / "CMakeCache.txt").touch()
+            compare = root / "test/Release/compare_ebsd.exe"
+            compare.parent.mkdir(parents=True)
+            compare.touch()
+            self.assertEqual(profile.benchmark.comparator(exe), compare.resolve())
+            self.assertEqual(profile.benchmark.build_dir(exe), root)
+            source = root / "input.nml"
+            for name in ["C:/scan data/file.up2", r"\\server\scan data\file.up2"]:
+                source.write_text(f"\n patfile = '{name}',\n")
+                self.assertNotIn("ipath", profile.benchmark.prepare(source, None))
+            source.write_text("\n patfile = 'file.up2',\n")
+            self.assertIn(root.resolve().as_posix() + "/", profile.benchmark.prepare(source, None))
+
     @patch("shutil.which", return_value=None)
     def test_run_with_fake_binaries(self, _which):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "test.nml"
             source.write_text("\n bw=88,\n batchsize=0,\n nthread=1,\n")
-            exe = root / "IndexEBSD"
-            exe.write_text("""#!/bin/sh
-if [ "$EMSPHINX_GPU_COMPUTE" = 1 ]; then
-    echo 'GPU cross-correlation assembly path active'
-    echo 'GPU pattern pipeline active, patterns per launch = 2'
-fi
-echo 'Bandwidth : 88'
-echo 'Patterns Processed : 20'
-echo 'Pattern Records Read : 80'
-size=2
-rate=10
-if grep -q 'batchsize = 4,' "$1"; then size=4; rate=20; fi
-echo "Batch Size : $size"
-echo 'Thread Count : 1'
-echo "2.0s to index ($rate.0 pat/s)"
-echo 'correlate sec : 1.0'
-touch result.h5 fftw.wisdom
+            exe = root / "index.py"
+            exe.write_text("""import os, sys
+from pathlib import Path
+
+assert Path(os.environ["EMSPHINX_FFTW_CACHE_DIR"]).resolve() == Path.cwd().resolve()
+if os.environ["EMSPHINX_GPU_COMPUTE"] == "1":
+    print("GPU cross-correlation assembly path active")
+    print("GPU pattern pipeline active, patterns per launch = 2")
+print("Bandwidth : 88")
+print("Patterns Processed : 20")
+print("Pattern Records Read : 80")
+size = 4 if "batchsize = 4," in Path(sys.argv[1]).read_text() else 2
+print(f"Batch Size : {size}")
+print("Thread Count : 1")
+print(f"2.0s to index ({size * 5}.0 pat/s)")
+print("correlate sec : 1.0")
+Path("result.h5").touch()
+Path("fftw.wisdom").touch()
 """)
-            compare = root / "compare"
-            compare.write_text("""#!/bin/sh\necho '{"pass":true}'\n""")
-            for binary in (exe, compare):
-                binary.chmod(0o700)
+            compare = root / "compare.py"
+            compare.write_text("""print('{"pass":true}')\n""")
+            # Use this interpreter for the test doubles on every platform.
+            popen = subprocess.Popen
+
+            def launch(command, **kwargs):
+                if Path(command[0]) in (exe.resolve(), compare.resolve()):
+                    command = [sys.executable, *command]
+                return popen(command, **kwargs)
+
+            launcher = patch("subprocess.Popen", launch)
+            launcher.start()
+            self.addCleanup(launcher.stop)
             args = SimpleNamespace(input=source, output=root / "results", cuda=exe, previous=exe,
                                    reference=exe, references=None, compare=compare, device="0",
                                    roi=None, case=[(88, 1, 2)], seed=34, repeats=2, tune=False, tune_slack=1)
@@ -175,7 +204,7 @@ touch result.h5 fftw.wisdom
             with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "Requested correlation grid"):
                 profile.benchmark.benchmark(exe, root / "ignored-side", original, True, grid_side=240)
             with exe.open("a") as stream:
-                stream.write('if [ "$EMSPHINX_MIXED_SHT" = 1 ]; then echo "Pattern SHT precision: float"; fi\n')
+                stream.write('if os.environ.get("EMSPHINX_MIXED_SHT") == "1": print("Pattern SHT precision: float")\n')
             (root / "fftwf.wisdom").write_text("float seed")
             (root / "fftw.wisdom").touch()
             with patch("builtins.print"):
@@ -188,7 +217,7 @@ touch result.h5 fftw.wisdom
 
             # A successful individual retry would distort the measured launch size.
             with exe.open("a") as stream:
-                stream.write("echo 'GPU pattern pipeline unavailable, retrying individually'\n")
+                stream.write("print('GPU pattern pipeline unavailable, retrying individually')\n")
             with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "CUDA execution"):
                 profile.benchmark.benchmark(exe, root / "retry", original, True)
 

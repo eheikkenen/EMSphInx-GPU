@@ -48,7 +48,7 @@ def compare(executable, reference, folder):
 def run(args):
     root = args.output.resolve()
     source = args.input.resolve(strict=True)
-    compare_exe = (args.compare or args.cuda.parent / "test/compare_ebsd").resolve(strict=True)
+    compare_exe = benchmark.comparator(args.cuda, args.compare)
     settings = benchmark.prepare(source, args.roi)
     root.mkdir(parents=True)
     reference = root / "reference"

@@ -68,6 +68,16 @@ namespace nml {
 	//@brief : check if timer works
 	//@return: true / false if tests pass / fail
 	bool testNML(std::ostream& os) {
+		// Windows line endings, blank lines and the final directory separator
+		// must survive a transfer to another operating system.
+		std::istringstream windows("! scan\r\n\r\n ipath = 'C:\\scan data\\',\r\n opath = '\\\\host\\share\\'\r\n");
+		NameList paths;
+		paths.read(windows);
+		if(paths.getString("ipath") != "C:\\scan data\\" || paths.getString("opath") != "\\\\host\\share\\") {
+			os << "failed to preserve Windows directory names\n";
+			return false;
+		}
+
 		//make a good namelist with one of each type
 		std::string testList;
 		testList += "! make sure we test a comment\n";

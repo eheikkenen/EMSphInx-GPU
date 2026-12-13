@@ -133,7 +133,7 @@ def run(args):
     root = args.output.resolve()
     source = args.input.resolve(strict=True)
     nml = benchmark.prepare(source, args.roi)
-    compare = (args.compare or args.cuda.parent / "test/compare_ebsd").resolve(strict=True)
+    compare = benchmark.comparator(args.cuda, args.compare)
     probe = None
     requested = args.case
     if args.tune:
@@ -223,7 +223,7 @@ def run(args):
         best, fastest = select_tuning(cases, summary, args.tune_slack)
         _, bw, threads, batch, _ = cases[best]
         # Keep the user's full input, including the original ROI and output paths.
-        (root / "tuned.nml").write_text(configure(source.read_text(), bw, threads, batch))
+        (root / "tuned.nml").write_text(configure(source.read_text(encoding="utf-8-sig"), bw, threads, batch), encoding="utf-8")
         save(root / "tuning.json", dict(case=best, nthread=threads, batchsize=batch,
                                         median_pat_s=summary[best]["pat_s"]["median"],
                                         fastest_case=fastest, fastest_pat_s=summary[fastest]["pat_s"]["median"],

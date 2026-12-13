@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import platform
 import re
 import shutil
@@ -20,9 +20,28 @@ def file_hash(path):
     return digest.hexdigest()
 
 
+def build_dir(binary):
+    # Multi-configuration generators put programs under e.g. Release/.
+    folder = binary.parent
+    if not (folder / "CMakeCache.txt").exists() and (folder.parent / "CMakeCache.txt").is_file():
+        return folder.parent
+    return folder
+
+
+def comparator(binary, override=None):
+    if override:
+        return override.resolve(strict=True)
+    folder = binary.parent
+    name = "compare_ebsd.exe" if binary.suffix.lower() == ".exe" else "compare_ebsd"
+    for path in (folder / "test" / name, folder.parent / "test" / folder.name / name):
+        if path.is_file():
+            return path.resolve()
+    raise FileNotFoundError(f"Cannot locate {name} for {binary}. Build the tests or pass --compare.")
+
+
 def prepare(source, roi):
     # IndexEBSD skips the first line. Keep all scientific inputs unchanged.
-    text = source.read_text()
+    text = source.read_text(encoding="utf-8-sig")
     lines = text.splitlines()
     if not lines or "=" in lines[0]:
         raise ValueError("Expected a namelist with a blank or header first line")
@@ -30,10 +49,13 @@ def prepare(source, roi):
                    ipfmap="ipf.png", qualmap="quality.png")
     # The namelist parser prepends ipath to all input files. Resolve a
     # relative prefix beside the original namelist before changing directory.
-    path = next((line.partition("=")[2].strip().rstrip(",").strip().strip("'")
-                 for line in lines if line.partition("=")[0].strip().lower() == "ipath"), "")
-    if path or not any(re.match(r"(?i)^\s*patfile\s*=\s*'/", line) for line in lines):
-        outputs["ipath"] = str((source.parent / path).resolve()) + "/"
+    def field(key):
+        return next((line.partition("=")[2].strip().rstrip(",").strip().strip("'")
+                     for line in lines if line.partition("=")[0].strip().lower() == key), "")
+
+    path, pattern = field("ipath"), field("patfile")
+    if path or not (Path(pattern).is_absolute() or PureWindowsPath(pattern).is_absolute()):
+        outputs["ipath"] = (source.parent / path).resolve().as_posix().rstrip("/") + "/"
     if roi:
         dims = re.search(r"(?im)^\s*scandims\s*=\s*(\d+)\s*,\s*(\d+)", text)
         x, y, w, h = roi
@@ -72,9 +94,10 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
         float_wisdom = wisdom.with_name("fftwf.wisdom")
         if mixed_sht and float_wisdom.is_file():
             shutil.copyfile(float_wisdom, folder / float_wisdom.name)
-    (folder / "input.nml").write_text(nml)
+    (folder / "input.nml").write_text(nml, encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("EMSPHINX_")}
-    env.update(XDG_DATA_HOME=str(folder), EMSPHINX_PROFILE_STAGES="1",
+    env.update(XDG_DATA_HOME=str(folder.resolve()), EMSPHINX_FFTW_CACHE_DIR=str(folder.resolve()),
+               EMSPHINX_PROFILE_STAGES="1",
                EMSPHINX_USE_CUFFT=str(int(gpu)), EMSPHINX_GPU_COMPUTE=str(int(gpu)),
                EMSPHINX_GPU_DEBUG=str(int(gpu)), EMSPHINX_GPU_BACKPROJECT="0")
     if mixed_sht:
@@ -84,16 +107,17 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
     report = dict(binary=str(binary), sha256=file_hash(binary),
                   environment={k: v for k, v in env.items() if k.startswith(
                       ("EMSPHINX_", "OMP_", "CUDA_VISIBLE_DEVICES", "KOKKOS_"))})
-    cache = binary.parent / "CMakeCache.txt"
+    build = build_dir(binary)
+    cache = build / "CMakeCache.txt"
     compiler = binary.parent / "compiler.txt"
     if compiler.is_file():
         report["compiler"] = compiler.read_text().splitlines()[0]
     if cache.exists():
         keys = ("CMAKE_BUILD_TYPE:", "CMAKE_CXX_COMPILER:", "EMSPHINX_",
                 "Kokkos_ARCH_", "Kokkos_ENABLE_")
-        report["build"] = [line for line in cache.read_text().splitlines()
+        report["build"] = [line for line in cache.read_text(encoding="utf-8").splitlines()
                            if ":INTERNAL=" not in line and line.startswith(keys)]
-        for config in binary.parent.glob("CMakeFiles/*/CMakeCXXCompiler.cmake"):
+        for config in build.glob("CMakeFiles/*/CMakeCXXCompiler.cmake"):
             report["compiler"] = dict(re.findall(
                 r'set\(CMAKE_CXX_COMPILER_(ID|VERSION) "([^"]+)"', config.read_text()))
     log = folder / "index.log"
@@ -164,8 +188,7 @@ def main():
         parser.error("ROI requires nonnegative coordinates and positive dimensions")
     if not (args.cpu or args.cuda):
         parser.error("Select at least one of --cpu or --cuda")
-    compare = args.compare or (args.cpu or args.cuda).parent / "test" / "compare_ebsd"
-    compare = compare.resolve(strict=True)
+    compare = comparator(args.cpu or args.cuda, args.compare)
     source = args.input.resolve(strict=True)
     root = args.output.resolve()
     try:

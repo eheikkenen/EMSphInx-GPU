@@ -65,7 +65,7 @@ namespace nml {
 		//@brief  : convert a string to lower case
 		//@param s: string to convert
 		//@return : lowercase string
-		static std::string ToLower(std::string s);// {std::transform(s.begin(), s.end(), s.begin(), [](char c){return std::tolower(c);}); return s;}
+		static std::string ToLower(std::string s);
 
 		//@brief    : find the first token with a given key
 		//@param nm : key to search for
@@ -246,7 +246,7 @@ namespace nml {
 	//@param s: string to convert
 	//@return : lowercase string
 	std::string NameList::ToLower(std::string s) {
-		std::transform(s.begin(), s.end(), s.begin(), [](char c){return std::tolower(c);});
+		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c){return std::tolower(c);});
 		return s;
 	}
 
@@ -267,7 +267,7 @@ namespace nml {
 			//handle empty and comment lines
 			++lineNum;
 			fileLines.push_back(line);
-			if(line.empty()) continue;//skip empty lines
+			if(line.find_first_not_of(" \t\r") == std::string::npos) continue;
 			if(std::string::npos != cm.find_first_of(line.front())) continue;//skip comment lines
 			if(0 == line.compare(" /")) continue;//final line
 
@@ -276,19 +276,7 @@ namespace nml {
 
 			//make sure there was a comma before this token (or it was the first token) and check if there is one afterwards
 			if(!gotComma) throw std::runtime_error("missing comma between previous entry and namelist line " + std::to_string(lineNum) + " \"" + line + "\"");
-			gotComma = false;//clear flag in case we reverse all the way through the line
-			iss.seekg(-1,std::ios::end);//move to end of line
-			const std::streamoff len = iss.tellg();//get length
-			for(std::streamoff i = 0; i <= len; i++) {//reverse loop over iss
-				if(std::isspace(iss.peek())) {//keep reversing through whitespace
-					iss.unget();
-				} else {//this is an actual characater
-					gotComma = ',' == iss.peek();//check if the last non-white space character is a comma
-					iss.seekg(0);//return to begining
-					iss.clear();//clear eof bit
-					break;//we're done
-				}
-			}
+			gotComma = line[line.find_last_not_of(" \t\r")] == ',';
 
 			//extract " key = " and make sure it isn't a duplicate
 			if(!(iss >> std::noskipws >> space >> key >> std::skipws >> delim >> std::noskipws)) throw std::runtime_error("error parsing line '" + line + "' from name list");
@@ -310,7 +298,9 @@ namespace nml {
 					bool found = false;
 					while(iss >> std::noskipws >> c) {//preserve spaces inside every quoted string
 						if('\'' == c) {//we may have found a closing (unescaped quote)
-							if(tok.empty() ? true : '\\' != tok.back()) {
+							// A Windows directory may end in a backslash. Only
+							// an interior quote can be escaped on this line.
+							if(tok.empty() || tok.back() != '\\' || size_t(iss.tellg()) == line.rfind('\'') + 1) {
 								found = true;//closing found
 								break;//we're done
 							} else {
@@ -335,8 +325,8 @@ namespace nml {
 			} else {//we have string representations of booleans, integers, or floating point numbers to extract
 				while(std::getline(iss, tok, ',')) {//tokenize
 					//clean up token string
-					tok.erase(std::remove_if(tok.begin(), tok.end(), [](const char& c){return std::isspace(c);}), tok.end());//trim white space
-					std::transform(tok.begin(), tok.end(), tok.begin(), [](char c){return std::tolower(c);});//convert to lower case
+					tok.erase(std::remove_if(tok.begin(), tok.end(), [](unsigned char c){return std::isspace(c);}), tok.end());//trim white space
+					std::transform(tok.begin(), tok.end(), tok.begin(), [](unsigned char c){return std::tolower(c);});//convert to lower case
 
 					//attempt to parse
 					if(!tok.empty()) {

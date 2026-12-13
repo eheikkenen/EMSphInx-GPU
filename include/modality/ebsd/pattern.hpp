@@ -253,7 +253,7 @@ namespace emsphinx {
 				//@param cnt: maximum number of patterns to extract
 				//@return   : vector of the indices of each pattern extracted (e.g. {0,2,1,3} for the first 4 patterns but out of order)
 				//@note     : implementations should be thread safe (only for other extract calls)
-				std::vector<size_t> extract(char * const out, const size_t cnt) const {return extract(out, cnt, NULL, NULL);}
+				std::vector<size_t> extract(char * const out, const size_t cnt) const override {return extract(out, cnt, NULL, NULL);}
 
 				//@brief    : extract the next batch of patterns into a buffer
 				//@param out: location to write
@@ -290,7 +290,7 @@ namespace emsphinx {
 				size_t pos = name.find_last_of(".");//find the last '.' in the name
 				if(std::string::npos == pos) return "";//handle files with no extension
 				std::string ext = name.substr(pos+1);//extract the file extension
-				std::transform(ext.begin(), ext.end(), ext.begin(), [](char c){return std::tolower(c);});//convert to lowercase
+				std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c){return std::tolower(c);});//convert to lowercase
 				return ext;
 			}
 
