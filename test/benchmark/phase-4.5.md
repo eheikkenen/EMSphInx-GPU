@@ -93,6 +93,20 @@ Both executables showed substantial variation between runs. The small
 difference in paired medians provides no evidence of a consistent speedup
 or regression. The cause of the variation remains open.
 
+## Deferred work on multiphase performance
+
+Prioritize single-phase indexing because the usual workflow runs each
+master separately. On this scan, joint alpha and beta indexing took
+3.25 times as long as alpha alone (243.613 s versus 74.992 s). Beta
+alone was not timed, so the cost of two separate runs is still unknown.
+
+If joint indexing becomes a priority, profile GPU batch sizes and time
+spent refining each phase. The first GPU launch processed two patterns
+with alpha alone and one with both masters. That observation alone cannot
+explain the timing gap. Any experiment that skips refinement for some
+candidates should check both ranks against the fully refined reference,
+especially where the phase scores are close.
+
 ## Other checks
 
 * **Saving results.** Missing folders, duplicate outputs, directories used
