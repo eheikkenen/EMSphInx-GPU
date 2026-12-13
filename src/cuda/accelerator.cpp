@@ -169,7 +169,11 @@ static cudaError_t assemble(Plan& plan, const Wigner& wigner, const Master& mast
 	auto* spectrum = plan.dSpec.get();
 	auto error = plan.dGln.reserve(count);
 	if(error != cudaSuccess) return error;
-	if(side > 2 * bw - 1 || (!packed && step > 1)) {
+	const auto& options = runtimeOptions();
+	const bool shared = master.precomputed && options.gpuGnShared;
+	// The shared kernel also writes the padding of a packed spectrum.
+	// Other layouts can contain inactive planes that still need clearing.
+	if((side > 2 * bw - 1 && !(packed && shared)) || (!packed && step > 1)) {
 		const size_t cells = size_t(batch) * side * side * (packed ? orders : half);
 		error = cudaMemsetAsync(spectrum, 0, cells * sizeof(*spectrum), stream);
 		if(error != cudaSuccess) return error;
@@ -177,16 +181,17 @@ static cudaError_t assemble(Plan& plan, const Wigner& wigner, const Master& mast
 	error = cudaMemcpyAsync(plan.dGln.get(), patterns, count * sizeof(*patterns), cudaMemcpyHostToDevice, stream);
 	if(error != cudaSuccess) return error;
 
-	const auto& options = runtimeOptions();
 	const auto* fm = master.values.get();
 	const auto* gln = plan.dGln.get();
 	const auto* wigD = wigner.values.get();
 	const int threads = options.gpuThreadsPerBlock;
-	if(master.precomputed && options.gpuGnShared) {
-		// One warp per n when it can cover all orders in a grouped transform.
+	if(shared) {
+		// One warp per n in grouped transforms. Threads handle additional
+		// active orders by looping when there are more than 32.
 		const int limit = std::min(threads, 128);
-		const unsigned rows = grouped && orders <= 32 ? limit / 32 : 1;
-		const dim3 grid{(unsigned(bw) + rows - 1) / rows, unsigned(bw), unsigned(batch)};
+		const unsigned rows = grouped ? limit / 32 : 1;
+		const unsigned extent = packed ? half : bw;
+		const dim3 grid{(extent + rows - 1) / rows, extent, unsigned(batch)};
 		const dim3 block{rows == 1 ? unsigned(limit) : 32u, rows, 1};
 		buildSpectrumFmPreGnSharedKernel<<<grid, block, rows * bw * sizeof(cufftDoubleComplex), stream>>>(
 			fm, gln, wigD, spectrum, bw, side, half, step, mirror, packed);

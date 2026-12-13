@@ -296,7 +296,14 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 		gnShared[j].y = -g.y * dlnk;
 	}
 	__syncthreads();
-	if(n >= bw) return;
+	if(n >= (packed ? bwP : bw)) return;
+	// Cover the padded rows and slices here instead of clearing the
+	// entire packed spectrum before overwriting its active interior.
+	if(maxKN >= bw) {
+		for(int mi = int(threadIdx.x); mi < orders; mi += int(blockDim.x))
+			storeSpectrum(fxc, slP, bwP, mStep, packed, k, n, mi * mStep, 0, 0, 0, 0);
+		return;
+	}
 
 	for(int mi = int(threadIdx.x); mi < orders; mi += int(blockDim.x)) {
 		const int m = mi * mStep;

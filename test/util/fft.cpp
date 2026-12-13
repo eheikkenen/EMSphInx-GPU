@@ -18,11 +18,19 @@ static bool testBatchedInverse(int n) {
     // Starting in compact mode must not allocate the generic plans or a
     // full input spectrum. The first general inverse below grows it.
     if(state->dSpec.capacity() || state->dReal.capacity() || state->pX.get()) return false;
+    if(n % 2) {
+        // Pairing on odd sides uses the real buffer for the last inverse.
+        // The spectrum only needs to hold the active orders of two patterns.
+        const int planes = (h + 3) / 4;
+        if(!state->preparePacked(planes, 4, 2, true) ||
+           state->dSpec.capacity() != size_t(2) * planes * n * n) return false;
+    }
     if(n >= 12 && n % 3 == 0) {
         const int planes = ((n + 1) / 2 + 2) / 3;
+        const size_t previousWork = state->packedWork.capacity();
         if(!state->preparePacked(planes, 3, 1, true) || state->pX.get() ||
            state->dSpec.capacity() >= count ||
-           state->packedWork.capacity() != std::max({state->packedX.workspaceBytes(),
+           state->packedWork.capacity() != std::max({previousWork, state->packedX.workspaceBytes(),
                state->packedY.workspaceBytes(), state->packedZ.workspaceBytes()})) return false;
     }
     std::vector<double> expected(count), actual(count + 1, -1);
@@ -91,12 +99,32 @@ static bool testBatchedInverse(int n) {
     }
     return true;
 }
+
+static bool testReadbackFallback() {
+    constexpr size_t n = 12, count = n * n * (n / 2 + 1);
+    fft::SepRealFFT3D<double> plan(n, fft::flag::Plan::Estimate);
+    auto* state = plan.gpuState.get();
+    if(!state || !state->ready) return true;
+    fft::vector<std::complex<double>> spectrum(count);
+    fft::vector<double> result(count);
+    spectrum.front() = 2;
+    // An invalid read destination must drain pending work and retire this
+    // plan. The next input on the same object should run through FFTW.
+    if(state->inverse(spectrum.data(), nullptr, 2, true) || state->ready ||
+       state->dSpec.capacity() || state->dReal.capacity() || state->stream.get()) return false;
+    spectrum.front() = 3;
+    plan.inverse(spectrum.data(), result.data(), 2);
+    return std::all_of(result.begin(), result.end(), [](double v) { return std::abs(v - 3) < 1e-10; });
+}
 #endif
 
 int main() {
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
     for(int n : {12, 15, 16, 25, 32, 45}) {
-        if(!testBatchedInverse(n)) return 1;
+        if(!testBatchedInverse(n)) {
+            std::cerr << "Batched inverse failed for side " << n << '\n';
+            return 1;
+        }
     }
 #endif
     for(size_t n : {size_t(0), size_t(1), std::numeric_limits<size_t>::max()}) {
@@ -131,4 +159,10 @@ int main() {
             }
         }
     }
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+    if(!testReadbackFallback()) {
+        std::cerr << "FFT fallback failed after a rejected readback\n";
+        return 1;
+    }
+#endif
 }

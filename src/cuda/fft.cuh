@@ -234,17 +234,20 @@ using PeakReduce = cub::BlockReduce<PeakPair, peakThreads>;
 __global__ inline void pairSpectrum(const cufftDoubleComplex* packed,
                                    cufftDoubleComplex* spectrum, int n, int rows, int period, int step, int planes) {
 	const int r = 2 * blockIdx.x;
-	const size_t stride = size_t(gridDim.y) * planes * n;
-	const size_t offset = size_t(blockIdx.y) * planes * n;
-	const auto* a = packed + offset + (r / n) * stride + r % n;
-	const auto* b = packed + offset + ((r + 1) / n) * stride + (r + 1) % n;
+	// The Y transform writes [y][k][pattern][order]. Adjacent threads
+	// can load adjacent orders, including across a pair of rows.
+	const int half = rows / n;
+	const size_t stride = size_t(gridDim.y) * planes;
+	const size_t offset = size_t(blockIdx.y) * planes;
+	const auto* a = packed + offset + ((r % n) * half + r / n) * stride;
+	const auto* b = r + 1 < rows ? packed + offset + (((r + 1) % n) * half + (r + 1) / n) * stride : nullptr;
 	auto* dst = spectrum + (size_t(blockIdx.y) * gridDim.x + blockIdx.x) * period;
 	for(int m = threadIdx.x; m <= period / 2; m += blockDim.x) {
 		const int plane = m / step;
 		cufftDoubleComplex x{0,0}, y{0,0};
 		if(plane < planes && plane * step == m) {
-			x = a[plane * n];
-			if(r + 1 < rows) y = b[plane * n];
+			x = a[plane];
+			if(b) y = b[plane];
 		}
 		if(!m) dst[0] = {x.x, y.x};
 		else {
@@ -449,11 +452,15 @@ struct Plan {
 		const int rows = vH * vN;
 		const int transforms = batch * (paired ? (rows + 1) / 2 : rows);
 		const size_t scratch = size_t(orders) * vN * vN;
+		// For paired rows cuFFT transposes the Y output back into the
+		// original spectrum buffer, then X runs in place in the real buffer.
+		const int yBatch = orders * vH;
+		const size_t spectrumSize = paired ? scratch : std::max(scratch, size_t(transforms) * input[0]);
 		if(packedZ.planMany(1, length, length, 1, vN, length, orders * vN, 1, CUFFT_Z2Z, orders * vN, true) != CUFFT_SUCCESS ||
-		   packedY.planMany(1, length, length, 1, vN, length, 1, vN, CUFFT_Z2Z, orders * vH, true) != CUFFT_SUCCESS ||
+		   packedY.planMany(1, length, length, 1, vN, length, paired ? yBatch : 1, paired ? 1 : vN, CUFFT_Z2Z, yBatch, true) != CUFFT_SUCCESS ||
 		   packedX.planMany(1, x, input, 1, input[0], output, 1, output[0], paired ? CUFFT_Z2Z : CUFFT_Z2D, transforms, true) != CUFFT_SUCCESS ||
 		   !bindPackedPlans() ||
-		   dSpec.reserve(std::max(scratch, size_t(transforms) * input[0])) != cudaSuccess ||
+		   dSpec.reserve(spectrumSize) != cudaSuccess ||
 		   dReal.reserve(std::max(2 * scratch, size_t(transforms) * output[0] * (paired ? 2 : 1))) != cudaSuccess) {
 			packedX.reset();
 			packedZ.reset();
@@ -482,16 +489,11 @@ struct Plan {
 		finishPeaks<<<packedBatch, peakThreads, 0, stream.get()>>>(
 			partials.get(), blocks, dReal.get(), scale, dPeak.get(), vN, vH, xPeriod, paired);
 		return cudaGetLastError() == cudaSuccess &&
-		       cudaMemcpyAsync(hostPeak.get(), dPeak.get(), packedBatch * sizeof(Peak),
-		                       cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess;
+		       enqueueRead(hostPeak.get(), dPeak.get(), packedBatch * sizeof(Peak), "batch peaks");
 	}
 
 	const Peak* waitPeaks() {
-		if(!ready || cudaStreamSynchronize(stream.get()) != cudaSuccess) {
-			cleanup();
-			return nullptr;
-		}
-		return hostPeak.get();
+		return ready && finishRead("batch peaks", packedBatch * sizeof(Peak)) ? hostPeak.get() : nullptr;
 	}
 
 	//@brief      : run inverse transform using spectra that is already present in dSpec
@@ -507,6 +509,31 @@ struct Plan {
 	}
 
 private:
+	// A failed read can also report an earlier asynchronous kernel error.
+	// Keep the operation and status before draining and retiring the plan.
+	bool readStatus(cudaError_t error, const char* operation, const char* data, size_t bytes) {
+		if(error == cudaSuccess) return true;
+		warnCufftFallback(std::string(operation) + " for " + data + " on side " + std::to_string(vN) +
+		                  " (" + std::to_string(bytes) + " bytes) failed with " +
+		                  cudaGetErrorName(error) + " - " + cudaGetErrorString(error));
+		cleanup();
+		return false;
+	}
+
+	bool enqueueRead(void* dst, const void* src, size_t bytes, const char* data) {
+		const auto error = dst && src ? cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToHost, stream.get())
+		                              : cudaErrorInvalidValue;
+		return readStatus(error, "cudaMemcpyAsync(D2H)", data, bytes);
+	}
+
+	bool finishRead(const char* data, size_t bytes) {
+		return readStatus(cudaStreamSynchronize(stream.get()), "cudaStreamSynchronize", data, bytes);
+	}
+
+	bool readResult(void* dst, const void* src, size_t bytes, const char* data) {
+		return enqueueRead(dst, src, bytes, data) && finishRead(data, bytes);
+	}
+
 	// All three transforms execute sequentially on this worker's
 	// stream, so only the largest work area needs to be reserved.
 	bool bindPackedPlans() {
@@ -540,12 +567,12 @@ private:
 	bool packedInverse() {
 		auto* tmp = reinterpret_cast<cufftDoubleComplex*>(dReal.get());
 		if(cufftExecZ2Z(packedZ.get(), dSpec.get(), tmp, CUFFT_INVERSE) != CUFFT_SUCCESS ||
-		   cufftExecZ2Z(packedY.get(), tmp, tmp, CUFFT_INVERSE) != CUFFT_SUCCESS) return false;
+		   cufftExecZ2Z(packedY.get(), tmp, paired ? dSpec.get() : tmp, CUFFT_INVERSE) != CUFFT_SUCCESS) return false;
 		if(paired) {
 			pairSpectrum<<<dim3((vH * vN + 1) / 2, packedBatch), 64, 0, stream.get()>>>(
-				tmp, dSpec.get(), vN, vH * vN, xPeriod, packedStep / (vN / xPeriod), packedPlanes);
+				dSpec.get(), tmp, vN, vH * vN, xPeriod, packedStep / (vN / xPeriod), packedPlanes);
 			return cudaGetLastError() == cudaSuccess &&
-			       cufftExecZ2Z(packedX.get(), dSpec.get(), tmp, CUFFT_INVERSE) == CUFFT_SUCCESS;
+			       cufftExecZ2Z(packedX.get(), tmp, tmp, CUFFT_INVERSE) == CUFFT_SUCCESS;
 		}
 		expandSpectrum<<<dim3(vN, vH, packedBatch), 128, 0, stream.get()>>>(
 			tmp, dSpec.get(), vN, xPeriod / 2 + 1, packedStep / (vN / xPeriod), packedPlanes);
@@ -614,25 +641,7 @@ private:
 			}
 		}
 
-		if(copyOut) {
-			if(nullptr == signal) {
-				warnCufftFallback("cuFFT copyOut requested with null host buffer");
-				cleanup();
-				return false;
-			}
-			if(cudaSuccess != cudaMemcpyAsync(signal, dReal.get(), realCount * sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
-				warnCufftFallback("cudaMemcpy(D2H) failed in cuFFT execution");
-				cleanup();
-				return false;
-			}
-			if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
-				warnCufftFallback("cudaStreamSynchronize failed after cuFFT copyOut");
-				cleanup();
-				return false;
-			}
-		}
-
-		return true;
+		return !copyOut || readResult(signal, dReal.get(), realCount * sizeof(double), "inverse");
 	}
 
 public:
@@ -641,18 +650,7 @@ public:
 	//@return     : true if copy succeeded
 	bool copyToHost(double* signal) {
 		std::lock_guard<std::mutex> lock(mtx);
-		if(!ready || nullptr == signal) return false;
-		if(cudaSuccess != cudaMemcpyAsync(signal, dReal.get(), realCount * sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
-			warnCufftFallback("cudaMemcpy(D2H) failed while syncing xc");
-			cleanup();
-			return false;
-		}
-		if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
-			warnCufftFallback("cudaStreamSynchronize failed while syncing xc");
-			cleanup();
-			return false;
-		}
-		return true;
+		return ready && readResult(signal, dReal.get(), realCount * sizeof(double), "correlation grid");
 	}
 
 	//@brief      : gather a scaled/unscaled 3x3x3 neighborhood around a peak index
@@ -684,17 +682,7 @@ public:
 			cleanup();
 			return false;
 		}
-		if(cudaSuccess != cudaMemcpyAsync(out, dGatherVal.get(), n * sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
-			warnCufftFallback("cudaMemcpy(D2H) failed while gathering xc neighborhood");
-			cleanup();
-			return false;
-		}
-		if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
-			warnCufftFallback("cudaStreamSynchronize failed while gathering xc neighborhood");
-			cleanup();
-			return false;
-		}
-		return true;
+		return readResult(out, dGatherVal.get(), n * sizeof(double), "neighborhood");
 	}
 
 	//@brief   : find argmax of pointwise-scaled xc and gather 3x3x3 neighborhood around it
@@ -746,12 +734,7 @@ public:
 		// Read the peak and its interpolation samples in a single transfer.
 		Peak fallback;
 		auto* result = hostPeak ? hostPeak.get() : &fallback;
-		if(cudaSuccess != cudaMemcpyAsync(result, dPeak.get(), sizeof(Peak), cudaMemcpyDeviceToHost, stream.get()) ||
-		   cudaSuccess != cudaStreamSynchronize(stream.get())) {
-			warnCufftFallback("failed to read scaled xc neighborhood");
-			cleanup();
-			return false;
-		}
+		if(!readResult(result, dPeak.get(), sizeof(Peak), "scaled peak")) return false;
 		idx = static_cast<size_t>(result->maximum.key);
 		val = result->maximum.value;
 		std::copy_n(result->neighbors, 27, out);
@@ -769,17 +752,7 @@ public:
 		thrust::device_ptr<double> end(dReal.get() + realCount);
 		auto iter = thrust::max_element(thrust::cuda::par.on(stream.get()), begin, end);
 		idx = size_t(iter - begin);
-		if(cudaSuccess != cudaMemcpyAsync(&val, dReal.get() + idx, sizeof(double), cudaMemcpyDeviceToHost, stream.get())) {
-			warnCufftFallback("cudaMemcpy(D2H) failed while reading xc peak");
-			cleanup();
-			return false;
-		}
-		if(cudaSuccess != cudaStreamSynchronize(stream.get())) {
-			warnCufftFallback("cudaStreamSynchronize failed while reading xc peak");
-			cleanup();
-			return false;
-		}
-		return true;
+		return readResult(&val, dReal.get() + idx, sizeof(double), "peak");
 	}
 
 private:
