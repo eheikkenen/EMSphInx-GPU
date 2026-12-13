@@ -72,8 +72,9 @@ as the static target `emsphinx_cuda`. Link programs in this build to
 `EMSphInx::indexing` to inherit the selected backend, libraries and compile
 definitions. The [C++ interface](include/portability/accelerator.hpp)
 keeps CUDA types and kernel launches out of FFT and spherical correlation
-code. Each worker has its own FFT plan and reuses the phase's read-only
-tables. Both builds use the shared PNG encoder in `emsphinx_png` for scan
+code. Workers have separate cuFFT plans and scratch space. They share
+read-only pattern transform plans, Legendre values and phase tables.
+Both builds use the shared PNG encoder in `emsphinx_png` for scan
 maps, diagrams and `sht2png`. The indexing target links it automatically.
 
 ### Running a scan from C++
@@ -139,7 +140,9 @@ and explicit batch sizes still come from the namelist.
 With double-precision CUDA correlation and cuFFT, `nthread=0` estimates
 a worker limit from CPU concurrency, scan size and available GPU memory.
 The namelist's `batchsize` controls how many patterns a worker receives.
-Each worker can issue multiple GPU launches per batch. To measure both
+Each worker can issue multiple GPU launches per batch. Automatic batches
+on normalized single-phase scans are rounded down to whole GPU groups
+when at least one group fits. Explicit sizes are preserved. To measure both
 settings on a representative region, see [tuning the worker count and
 batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
 
@@ -148,7 +151,10 @@ batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
 - `EMSPHINX_GPU_TPB` (default: `256`): CUDA thread-block size for spectrum kernels (`32` to `1024`, multiple of 32).
 - `EMSPHINX_PRECOMP_FM` (default: `1`): set `0` to disable fm precompute cache.
 - `EMSPHINX_BATCH_SCALE` (default: `1`): scales the automatic `batchsize=0` estimate. With GPU computation enabled, the default or an explicit `1` selects a scale of 16.
-- `EMSPHINX_MIXED_SHT` (default: `0`): set `1` to enable mixed-precision SHT path.
+- Keep `EMSPHINX_MIXED_SHT=0` (default) for double precision. Experimental
+  mode `1` requires `-DEMSPHINX_FFTW_F=ON` alongside double FFTW and uses
+  float for the pattern spherical harmonic transform. It changed some
+  [titanium orientations](test/benchmark/phase-5.md#mixed-precision).
 - `EMSPHINX_GPU_DEBUG` (default: `0`): set `1` to print GPU path debug messages.
 
 ### Runtime configuration

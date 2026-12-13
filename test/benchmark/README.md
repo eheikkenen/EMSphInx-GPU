@@ -50,6 +50,13 @@ profiling. A CUDA run must log active GPU correlation and cannot fall back
 to FFTW. The runner exits unsuccessfully on an indexing or comparison error.
 A mismatch preserves the outputs for diagnosis.
 
+To test mixed precision, build with both `EMSPHINX_FFTW_D=ON` and
+`EMSPHINX_FFTW_F=ON`. Save a double-precision baseline for the same input
+and run the second command with `--mixed-sht`. This flag affects only
+candidates. The runner verifies the CLI's reported pattern transform
+precision and fails if float was unavailable. The same per-pixel limits
+apply to both modes.
+
 - `host.json` records the OS, CPU and available NVIDIA driver information.
 - Each directory contains the effective `input.nml`, console log, HDF5 and ANG
   results, maps, and `run.json` with the executable hash, runtime settings,
@@ -71,6 +78,8 @@ numerical comparisons. The [phase 4.1 and 4.2 checks](phase-4.2.md) cover
 the compiled CUDA backend and the shared CLI and GUI runner. The
 [phase 4.3–4.5 results](phase-4.5.md) cover experimental two-phase
 titanium indexing, CPU and GPU agreement, and output failure tests.
+The [phase 5 measurements](phase-5.md) cover independent alpha and beta
+scans, CPU work per pattern, tuning and mixed precision.
 
 Run from the repository root using Python 3.8 or newer. Each `--case`
 sets bandwidth, worker count and batch size. A batch size of zero enables
@@ -132,12 +141,16 @@ python3 -B scripts/profile_ebsd.py /path/to/scan.nml build-validation/tuning \
 The probe uses `nthread=0` and `batchsize=0`. On CUDA, automatic worker
 selection uses up to half the logical CPUs (rounded up) and estimates
 how many sets of work buffers fit in 75% of free device memory. Explicit
-settings still take precedence in ordinary runs. The tuner tries half,
-three quarters and all of the probe's workers with both the estimated
+settings still take precedence in ordinary runs. The tuner tries a quarter,
+half, three quarters and all of the probe's workers with both the estimated
 batch size and twice that size. It checks every output against the same
 reference, including the probe and warm-ups.
 
-`tuning.json` records the fastest median indexing rate and its settings.
+The tuner chooses the smallest worker count within 1% of the fastest
+median rate, then the fastest batch at that worker count. This saves CPU
+threads and GPU workspaces when performance levels off. Use
+`--tune-slack 0` to select the highest median rate. `tuning.json` records
+both the fastest case and the selected settings.
 `tuned.nml` applies those settings to a copy of the original input. It
 keeps the original scan selection and paths, including output filenames.
 Check those destinations before running it and resolve relative paths from
