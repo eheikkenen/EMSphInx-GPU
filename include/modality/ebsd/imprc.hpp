@@ -35,6 +35,7 @@
 #ifndef _EBSD_IM_PRC_
 #define _EBSD_IM_PRC_
 
+#include "idx/base.hpp"
 #include "util/gaussian.hpp"
 #include "util/ahe.hpp"
 
@@ -52,6 +53,25 @@ namespace emsphinx {
 			gaussian::BckgSub2D<Real>                bkg  ;
 			AdaptiveHistogramEqualizer<Real,uint8_t> ahe  ;
 			std::vector<uint8_t>                     work ;//work space for 8 bit conversion (this could be eliminated with some reordering of operations, but it doesn't seem worth it)
+
+			// Independent extrema let the compiler vectorize the 16-bit scan.
+			template <typename Pixel>
+			void toByte(const Pixel* image) {
+				if(nPix == 0) return;
+				Pixel lo = image[0], hi = image[0];
+				for(size_t i = 1; i < nPix; ++i) {
+					lo = std::min(lo, image[i]);
+					hi = std::max(hi, image[i]);
+				}
+				if(lo == hi) {
+					std::fill(work.begin(), work.end(), uint8_t(0));
+					return;
+				}
+				const Real scale = Real(255) / (hi - lo);
+				std::transform(image, image + nPix, work.begin(), [=](Pixel v) {
+					return static_cast<uint8_t>(scale * (v - lo) + Real(0.5));
+				});
+			}
 
 			public:
 				//@brief: set processing parameters
@@ -129,20 +149,8 @@ namespace emsphinx {
 				ahe = AdaptiveHistogramEqualizer<Real, uint8_t>();
 			}
 
-			//allocate 8 bit conversion work space if needed
-			if(doBkg) {//background subtraction (+ potentially ahe)
-				if(doAhe) {//convert background subtracted floating point image to 8 bit
-					work.resize(w * h);
-				} else {
-					work.clear();
-				}
-			} else if(doAhe) {//only histogram equalization
-				work.resize(w * h);
-			} else {//no image processing
-				work.clear();
-			}
-
-
+			if(doAhe) work.resize(nPix);
+			else work.clear();
 		}
 
 		//@brief   : process an image in place (background subtract and/or AHE)
@@ -169,20 +177,14 @@ namespace emsphinx {
 				bkg.subtract(im, buf);//in place background subtract
 
 				if(doAhe) {//convert background subtracted floating point image to 8 bit
-					std::pair<Real*, Real*> minMax = std::minmax_element(buf, buf + nPix);
-					const Real vMin = *minMax.first;
-					const Real factor = Real(255) / (*minMax.second - vMin);
-					std::transform(buf, buf + nPix, work.data(), [vMin, factor](const Real& v){return (uint8_t)(factor * (v - vMin) + Real(0.5));});
+					toByte(buf);
 					ahe.equalize(work.data(), buf, msk ? getMask() : NULL);
 				}
 			} else if(doAhe) {//only histogram equalization
-				if(std::is_same<uint8_t, TPix>::value) {//already 8 bit
-					ahe.equalize((uint8_t const *) im, buf, msk ? getMask() : NULL);
+				if constexpr(std::is_same_v<uint8_t, TPix>) {//already 8 bit
+					ahe.equalize(im, buf, msk ? getMask() : NULL);
 				} else {//need to convert input to 8 bit
-					std::pair<TPix const*, TPix const*> minMax = std::minmax_element(im, im + nPix);
-					const TPix vMin = *minMax.first;
-					const Real factor = Real(255) / (*minMax.second - vMin);
-					std::transform(im, im + nPix, work.data(), [vMin, factor](const TPix& v){return (uint8_t)(factor * (v - vMin) + Real(0.5));});
+					toByte(im);
 					ahe.equalize(work.data(), buf, msk ? getMask() : NULL);
 				}
 			} else {//no image processing

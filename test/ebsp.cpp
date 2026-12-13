@@ -4,8 +4,29 @@
 #include <iostream>
 #include <sstream>
 #include "modality/ebsd/pattern.hpp"
+#include "modality/ebsd/imprc.hpp"
 
 namespace {
+bool checkPreprocessing() {
+	emsphinx::ebsd::PatternProcessor<double> processor;
+	processor.setSize(16, 16, -1, false, 2);
+	std::vector<uint8_t> bytes(256);
+	std::vector<uint16_t> wide(256);
+	std::vector<double> expected(256), output(256);
+	for(size_t i = 0; i < bytes.size(); ++i) {
+		bytes[i] = static_cast<uint8_t>(i);
+		wide[i] = 1024 + 200 * i;
+	}
+	processor.process(bytes.data(), expected.data());
+	processor.process(wide.data(), output.data());
+	if(expected != output) return false;
+	std::fill(bytes.begin(), bytes.end(), 0);
+	processor.process(bytes.data(), expected.data());
+	std::vector<float> flat(256, 17.5f);
+	processor.process(flat.data(), output.data());
+	return expected == output;
+}
+
 template<class T>
 void write(std::ofstream& out, T value) {
 	out.write(reinterpret_cast<const char*>(&value), sizeof(value));
@@ -45,6 +66,10 @@ bool check(bool version4) {
 }
 
 int main() {
+	if(!checkPreprocessing()) {
+		std::cerr << "Unexpected histogram equalization for 16-bit or constant input\n";
+		return 1;
+	}
 	if(check(false) && check(true)) return 0;
 	std::cerr << "Unexpected Oxford pattern order, coordinates or final batch size\n";
 	return 1;

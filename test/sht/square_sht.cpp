@@ -124,6 +124,25 @@ namespace emsphinx {
 				sht.synthesize(refSpec.data(), func.data());
 				sht.analyze(func.data(), newSpec.data());
 
+				// Exercise full and partial bandwidths, padded output, and a worker copy.
+				if(bw == 16 || bw == 17) {
+					auto cached = sht;
+					if(cached.cacheLegendre(1) || !cached.cacheLegendre()) return false;
+					auto worker = cached;
+					for(size_t limit : {bw, bw-1, size_t(1)}) {
+						const size_t stride = limit + 3;
+						std::vector<std::complex<Real>> plain(limit * stride), fast(limit * stride);
+						sht.analyze(func.data(), plain.data(), limit, stride);
+						worker.analyze(func.data(), fast.data(), limit, stride);
+						for(size_t i = 0; i < plain.size(); ++i) {
+							if(std::abs(plain[i] - fast[i]) > 8 * std::numeric_limits<Real>::epsilon()) {
+								os << "Cached transform mismatch at coefficient " << i << '\n';
+								return false;
+							}
+						}
+					}
+				}
+
 				//compare computed spectra
 				Real avgErr = 0;
 				for(size_t m = 0; m < bw; m++) {

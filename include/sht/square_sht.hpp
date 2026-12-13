@@ -77,7 +77,7 @@ namespace emsphinx {
 		//         -use of real values FFT -> factor of 2 savings on FFT
 		//         -mirror (conjugate) symmetry of spherical harmonics -> factor of 2 on direct summations [only possible for ring positions that are symmetric across the equator]
 		//         -polar optimization (implicitely via equal area grid)
-		//@note: I've opted for on the fly (vs precomputed calculations) since the single thread performance was very similar and on the fly has much lower memory overhead
+		//@note: analysis computes Legendre polynomials on demand unless cacheLegendre() is requested for repeated transforms.
 		//@note: single thread performance is comparable to SHTns compiled without SIMD enabled for the same number of rings, but non legendre root rings -> half the bandwidth
 		//@note: complexity is ~n^2.7 for reasonable bandwidths (should probably be something like log(n)*n^2)
 		template <typename Real>
@@ -86,6 +86,11 @@ namespace emsphinx {
 			const std::shared_ptr<const Constants> shtLut      ;//read only values (can be shared across threads)
 			fft::vector< std::complex<Real> >      cWrk1, cWrk2;//complex working arrays for a single ring
 			fft::vector<              Real  >      rWrk1, rWrk2;//real working array for a single ring
+
+			std::shared_ptr<const std::vector<Real>> legendre;
+
+			template <typename Visit>
+			void visitLegendre(size_t y, size_t maxL, size_t mLim, Visit visit) const;
 
 			public:
 				//@brief    : construct a spherical harmonic transformer for a given side length and max bandwidth
@@ -110,6 +115,10 @@ namespace emsphinx {
 				//@param dim: side length of square lambert projection to perform transformations for
 				//@return   : transformer for specified sidelength, available bandwidth can be determined with maxBw()
 				static DiscreteSHT Lambert(const size_t dim) {return DiscreteSHT(dim, (dim-1)/2, Layout::Lambert);}//half number of rings, equator has double cover
+
+				// Cache the triangular polynomial tables before copying a transformer
+				// to workers. Larger grids keep using the low-memory recurrence.
+				bool cacheLegendre(size_t maxBytes = 16 * 1024 * 1024);
 
 				//@brief    : compute spherical harmonic coefficients from a spherical function (forward transformation)
 				//@param nh : value of function to analyze at each grid point for the north hemisphere (row major order)
@@ -402,6 +411,47 @@ namespace emsphinx {
 			rWrk1 (std::max<size_t>(1, 4 * (dim-1))),
 			rWrk2 (std::max<size_t>(1, 4 * (dim-1))) {}
 
+		// Normalized associated Legendre polynomials (Schaeffer, equations 13-15).
+		template <typename Real>
+		template <typename Visit>
+		void DiscreteSHT<Real>::visitLegendre(size_t y, size_t maxL, size_t mLim, Visit visit) const {
+			const Real x = shtLut->cosTy[y];
+			const Real sinTheta = std::sqrt(Real(1) - x * x);
+			Real power = 1;
+			for(size_t m = 0; m < mLim; ++m) {
+				const Real* amn = shtLut->amn.data() + m * shtLut->maxL;
+				const Real* bmn = shtLut->bmn.data() + m * shtLut->maxL;
+				Real prev = amn[m] * power;
+				visit(m, m, prev);
+				if(m + 1 == maxL) break;
+				power *= sinTheta;
+				Real cur = amn[m+1] * x * prev;
+				visit(m, m+1, cur);
+				for(size_t n = m+2; n < maxL; ++n) {
+					const Real next = amn[n] * x * cur - bmn[n] * prev;
+					visit(m, n, next);
+					prev = cur;
+					cur = next;
+				}
+			}
+		}
+
+		template <typename Real>
+		bool DiscreteSHT<Real>::cacheLegendre(size_t maxBytes) {
+			if(legendre) return true;
+			const size_t bw = shtLut->maxL;
+			const size_t ringSize = bw * (bw + 1) / 2;
+			if(ringSize > maxBytes / sizeof(Real) / shtLut->Nt) return false;
+			auto table = std::make_shared<std::vector<Real>>(ringSize * shtLut->Nt);
+			for(size_t y = 0; y < shtLut->Nt; ++y) {
+				auto out = table->begin() + y * ringSize;
+				visitLegendre(y, bw, std::min(bw, 4*y + 1),
+				              [&](size_t, size_t, Real value) { *out++ = value; });
+			}
+			legendre = std::move(table);
+			return true;
+		}
+
 		//@brief    : compute spherical harmonic coefficients from a spherical function (forward transformation)
 		//@param nh : value of function to analyze at each grid point for the north hemisphere (row major order)
 		//@param sh : value of function to analyze at each grid point for the south hemisphere (row major order)
@@ -443,42 +493,24 @@ namespace emsphinx {
 					cWrk2[m] = (nPt - sPt) * Real(0.5);//for odd  l+m (harmonics are antisymmetric across equator)
 				}
 
-				//calculate seed values for on the fly legendre polynomial calculation
-				const Real x = shtLut->cosTy[y];//cosine of ring latitude
-				const Real r1x2 = std::sqrt(Real(1) - x * x);// (1-x)^\frac{1}{2}: constant for P^m_m calculation
-				Real kpmm = 1;//(1 - x^2) ^ \frac{|m|}{2} for m = 0: for P^m_m calculation
-
-				//accumulate a_{l,m} via direct summation (Reinecke equation 9) via on the fly summation
-				Real const * amn = shtLut->amn.data();
-				Real const * bmn = shtLut->bmn.data();
-				std::complex<Real> * plm = alm;
-				for(size_t m = 0; m < mLim; m++) {
-					//get weighted values from fft
-					const std::complex<Real>& gmyS = cWrk1[m];//for     symmetric modes
-					const std::complex<Real>& gmyA = cWrk2[m];//for antisymmetric modes
-
-					//first compute P^m_m
-					Real pmn2 = amn[m] * kpmm;//recursively compute P^m_m (Schaeffer equation 13)
-					kpmm *= r1x2;//update recursion for (1 - x^2) ^ \frac{|m|}{2}
-					plm[m] += gmyS * pmn2;
-					if(m+1 == maxL) break;//P^m_{m+1} doesn't exist
-
-					//now compute P^m_{m+1}
-					Real pmn1 = amn[m+1] * x * pmn2;//P^m_n for n = m+1 (Schaeffer equation 14)
-					plm[m+1] += gmyA * pmn1;
-					
-					//now compute remaining P^m_n values
-					for(size_t n = m+2; n < maxL; n++) {//l is more commonly used but I'll stick with paper's notation
-						Real pmn = amn[n] * x * pmn1 - bmn[n] * pmn2;//P^m_n (Schaeffer equation 15)
-						pmn2 = pmn1;//push back pmn values in recursion
-						pmn1 = pmn; //push back pmn values in recursion
-						plm[n] += ((n+m) % 2 == 0 ? gmyS : gmyA) * pmn;
+				// Accumulate each coefficient in ring order (Reinecke, equation 9).
+				if(!legendre) {
+					visitLegendre(y, maxL, mLim, [&](size_t m, size_t n, Real value) {
+						alm[m * stride + n] += ((n+m) % 2 ? cWrk2[m] : cWrk1[m]) * value;
+					});
+					continue;
+				}
+				const size_t bwTable = shtLut->maxL;
+				const Real* row = legendre->data() + y * (bwTable * (bwTable + 1) / 2);
+				for(size_t m = 0; m < mLim; ++m) {
+					auto* out = alm + m * stride;
+					size_t n = m;
+					for(; n + 1 < maxL; n += 2) {
+						out[n  ] += cWrk1[m] * row[n-m  ];
+						out[n+1] += cWrk2[m] * row[n-m+1];
 					}
-
-					//increment pointers to next m
-					amn += shtLut->maxL;
-					bmn += shtLut->maxL;
-					plm += stride;
+					if(n < maxL) out[n] += cWrk1[m] * row[n-m];
+					row += bwTable - m;
 				}
 			}
 		}

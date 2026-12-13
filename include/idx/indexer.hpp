@@ -101,9 +101,8 @@ namespace emsphinx {
 		std::unique_ptr< ImageProcessor<Real> >                         prc ;//image processor
 		std::unique_ptr< BackProjector <Real> >                         prj ;//back projector
 		square::DiscreteSHT<Real>                                       sht ;//spherical harmonic transform calculator
-		bool                                                            useMixedSht;//use float SHT analyze with cast to double harmonics
 #if defined(EM_USE_F)
-		square::DiscreteSHT<float>                                      shtF;//optional float spherical harmonic transformer
+		std::unique_ptr<square::DiscreteSHT<float>>                     shtF;//optional float spherical harmonic transformer
 		std::vector<float>                                              sphF;//float copy of spherical grid for mixed precision SHT
 		std::vector< std::complex<float> >                             glnF;//float harmonic coefficients
 #endif
@@ -150,11 +149,23 @@ namespace emsphinx {
 
 		//@brief : get a copy of the stored image processor
 		//@return: unique pointer to copy of current processor
-		std::unique_ptr<Indexer> clone() const {return std::unique_ptr<Indexer>(new Indexer(mBw, std::move(prc->clone()), std::move(prj->clone()), xc));}
+		std::unique_ptr<Indexer> clone() const {return std::unique_ptr<Indexer>(new Indexer(mBw, prc->clone(), prj->clone(), xc, this));}
 
 		//@brief : read profiling statistics for this worker-local indexer
 		//@return: stage profiling statistics
 		const StageStats& getStageStats() const {return stageStats;}
+
+		bool usesMixedSht() const {
+#if defined(EM_USE_F)
+			return bool(shtF);
+#else
+			return false;
+#endif
+		}
+
+		private:
+			Indexer(size_t bw, std::unique_ptr<ImageProcessor<Real>> imPrc, std::unique_ptr<BackProjector<Real>> backPrj,
+			        const std::vector<std::unique_ptr<sphere::PhaseCorrelator<Real>>>& corrs, const Indexer* source);
 
 		protected:
 			// Insert after equal scores so ties keep the input phase order.
@@ -216,6 +227,13 @@ namespace emsphinx {
 	//@param corr   : cross correlator
 	template <typename Real>
 		Indexer<Real>::Indexer(const size_t bw, std::unique_ptr< ImageProcessor<Real> > imPrc, std::unique_ptr< BackProjector<Real> > backPrj, const std::vector< std::unique_ptr< sphere::PhaseCorrelator<Real> > >& corrs) :
+			Indexer(bw, std::move(imPrc), std::move(backPrj), corrs, nullptr) {}
+
+	// Copies share read-only transform plans and tables. Each worker owns
+	// its FFT scratch buffers, processed patterns and harmonic coefficients.
+	template <typename Real>
+	Indexer<Real>::Indexer(size_t bw, std::unique_ptr<ImageProcessor<Real>> imPrc, std::unique_ptr<BackProjector<Real>> backPrj,
+	                       const std::vector<std::unique_ptr<sphere::PhaseCorrelator<Real>>>& corrs, const Indexer* source) :
 			mBw (bw                                       ),//save bandwidth
 			dim (mBw + (mBw % 2 == 0 ? 3 : 2)             ),//compute smallest odd dimension for bandwidth
 			quNp(backPrj->northPoleQuat()                 ),//get back projection rotation
@@ -225,27 +243,25 @@ namespace emsphinx {
 			stageStats(),
 			prc (std::move(imPrc)                         ),//copy image processor
 			prj (std::move(backPrj)                       ),//copy back projector
-			sht (dim, dim - 2, square::Layout::Legendre   ),//build spherical harmonic transformer
-			useMixedSht(false                              )
+			sht (source ? source->sht : square::DiscreteSHT<Real>::Legendre(dim))
+	{
+		const auto& options = runtimeOptions();
 #if defined(EM_USE_F)
-		, shtF(dim, dim - 2, square::Layout::Legendre )
-		, sphF(dim * dim * 2                           )
-		, glnF(mBw * mBw                               )
-#endif
-			{
-				const auto& options = runtimeOptions();
-#if defined(EM_USE_F)
-				if constexpr(std::is_same<Real, double>::value) {
-					useMixedSht = options.shtPrecision == ShtPrecision::Mixed;
-				}
-#endif
-				stageStats.enabled = options.profileStages;
-				pSym.reserve(corrs.size());
-				xc  .reserve(corrs.size());
-			for(const std::unique_ptr< sphere::PhaseCorrelator<Real> >& ptr : corrs) {
-				pSym.push_back( std::vector< xtal::Quat<Real> >() );//place holder for psuedosymmetric equivalents
-				xc  .push_back(ptr->clone());
+		if constexpr(std::is_same_v<Real, double>) {
+			if(options.shtPrecision == ShtPrecision::Mixed) {
+				using Transform = square::DiscreteSHT<float>;
+				shtF = std::make_unique<Transform>(source ? *source->shtF : Transform::Legendre(dim));
+				if(!source) shtF->cacheLegendre();
+				sphF.resize(sph.size());
+				glnF.resize(gln.size());
 			}
+		}
+#endif
+		if(!source && !usesMixedSht()) sht.cacheLegendre();
+		stageStats.enabled = options.profileStages;
+		pSym.resize(corrs.size());
+		xc.reserve(corrs.size());
+		for(const auto& ptr : corrs) xc.push_back(ptr->clone());
 	}
 
 	//@brief   : estimate a reasonable batch size
@@ -463,49 +479,29 @@ namespace emsphinx {
 	template <typename Pix>
 	Real Indexer<Real>::computeHarmonics(Pix* im) {
 		Real iq;
-		if(!stageStats.enabled) {
-			prc->process(im, wrk.data());
-			sum2 = prj->unproject(wrk.data(), sph.data(), &iq);
-#if defined(EM_USE_F)
-			if(useMixedSht) {
-				std::transform(sph.cbegin(), sph.cend(), sphF.begin(), [](const Real& v){return static_cast<float>(v);});
-				shtF.analyze(sphF.data(), glnF.data(), mBw, mBw);
-				std::transform(glnF.cbegin(), glnF.cend(), gln.begin(), [](const std::complex<float>& v){
-					return std::complex<Real>(Real(v.real()), Real(v.imag()));
-				});
-				return iq;
-			}
-#endif
-			sht.analyze(sph.data(), gln.data(), mBw, mBw);//compute SHT of function in sph
-			return iq;
-		}
-
-		const auto t0 = Clock::now();
+		const bool profile = stageStats.enabled;
+		const auto t0 = profile ? Clock::now() : Clock::time_point{};
 		prc->process(im, wrk.data());
-		const auto t1 = Clock::now();
+		const auto t1 = profile ? Clock::now() : Clock::time_point{};
 		sum2 = prj->unproject(wrk.data(), sph.data(), &iq);
-		const auto t2 = Clock::now();
+		const auto t2 = profile ? Clock::now() : Clock::time_point{};
 #if defined(EM_USE_F)
-		if(useMixedSht) {
-			std::transform(sph.cbegin(), sph.cend(), sphF.begin(), [](const Real& v){return static_cast<float>(v);});
-			shtF.analyze(sphF.data(), glnF.data(), mBw, mBw);
-			std::transform(glnF.cbegin(), glnF.cend(), gln.begin(), [](const std::complex<float>& v){
-				return std::complex<Real>(Real(v.real()), Real(v.imag()));
-			});
+		if(shtF) {
+			std::copy(sph.begin(), sph.end(), sphF.begin());
+			shtF->analyze(sphF.data(), glnF.data(), mBw, mBw);
+			std::copy(glnF.begin(), glnF.end(), gln.begin());
+		} else
+#endif
+		{
+			sht.analyze(sph.data(), gln.data(), mBw, mBw);
+		}
+		if(profile) {
 			const auto t3 = Clock::now();
 			stageStats.harmCalls++;
 			stageStats.processSec += std::chrono::duration<double>(t1 - t0).count();
 			stageStats.unprojSec  += std::chrono::duration<double>(t2 - t1).count();
 			stageStats.shtSec     += std::chrono::duration<double>(t3 - t2).count();
-			return iq;
 		}
-#endif
-		sht.analyze(sph.data(), gln.data(), mBw, mBw);//compute SHT of function in sph
-		const auto t3 = Clock::now();
-		stageStats.harmCalls++;
-		stageStats.processSec += std::chrono::duration<double>(t1 - t0).count();
-		stageStats.unprojSec  += std::chrono::duration<double>(t2 - t1).count();
-		stageStats.shtSec     += std::chrono::duration<double>(t3 - t2).count();
 		return iq;
 	}
 
