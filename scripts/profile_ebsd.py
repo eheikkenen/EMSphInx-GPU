@@ -104,8 +104,21 @@ def paired_changes(rows, baseline):
 
 def tuning_cases(bw, workers, batch):
     """Search below the worker budget reported by the automatic run."""
-    counts = sorted({max(1, workers // 2), max(1, 3 * workers // 4), workers})
-    return [(bw, n, size) for n in counts for size in (batch, 2 * batch)]
+    counts = sorted({max(1, fraction * workers // 4) for fraction in range(1, 5)})
+    sizes = [batch, 2 * batch] if batch <= (2**31 - 1) // 2 else [batch]
+    return [(bw, n, size) for n in counts for size in sizes]
+
+
+def select_tuning(cases, summary, slack):
+    """Save CPU threads and device workspaces on a throughput plateau."""
+    rates = {name: summary[name]["pat_s"]["median"]
+             for name in cases if not name.startswith("previous-")}
+    fastest = max(rates, key=rates.get)
+    threshold = rates[fastest] * (1 - slack / 100)
+    eligible = (name for name, rate in rates.items() if rate >= threshold)
+    # Prioritize the fastest batch at the lowest eligible worker count.
+    selected = min(eligible, key=lambda name: (cases[name][2], -rates[name], cases[name][3]))
+    return selected, fastest
 
 
 def validate(compare, reference, folder):
@@ -207,13 +220,14 @@ def run(args):
         rate = case["pat_s"]
         print(f"{name}: median {rate['median']:.2f} pat/s, mean {rate['mean']:.2f}, SD {rate['stdev']:.2f}")
     if args.tune:
-        best = max((name for name in cases if not name.startswith("previous-")),
-                   key=lambda name: summary[name]["pat_s"]["median"])
+        best, fastest = select_tuning(cases, summary, args.tune_slack)
         _, bw, threads, batch, _ = cases[best]
         # Keep the user's full input, including the original ROI and output paths.
         (root / "tuned.nml").write_text(configure(source.read_text(), bw, threads, batch))
         save(root / "tuning.json", dict(case=best, nthread=threads, batchsize=batch,
-                                        median_pat_s=summary[best]["pat_s"]["median"]))
+                                        median_pat_s=summary[best]["pat_s"]["median"],
+                                        fastest_case=fastest, fastest_pat_s=summary[fastest]["pat_s"]["median"],
+                                        slack_percent=args.tune_slack))
         print(f"Selected {threads} workers and batch size {batch} for {root / 'tuned.nml'}")
 
 
@@ -231,6 +245,8 @@ if __name__ == "__main__":
     selection.add_argument("--case", nargs=3, type=int, action="append", metavar=("BW", "THREADS", "BATCH"))
     selection.add_argument("--tune", action="store_true",
                            help="measure worker and batch settings and write a tuned namelist")
+    parser.add_argument("--tune-slack", type=float, default=1.0, metavar="PERCENT",
+                        help="prefer fewer workers within this percent of peak median throughput (default 1)")
     parser.add_argument("--roi", type=int, nargs=4)
     parser.add_argument("--device", default="0", help="physical GPU index or UUID to monitor")
     parser.add_argument("--repeats", type=int, default=5)
@@ -238,6 +254,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.repeats < 2:
         parser.error("Use at least two timed rounds")
+    if not 0 <= args.tune_slack < 100:
+        parser.error("Tuning slack must be in [0, 100)")
     if args.roi and (min(args.roi[:2]) < 0 or min(args.roi[2:]) < 1):
         parser.error("Invalid ROI")
     try:

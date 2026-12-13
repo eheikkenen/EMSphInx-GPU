@@ -62,6 +62,11 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 #else
 	std::cout << "\tFFT Backend          : FFTW\n";
 #endif
+	const bool mixed = idxData.usesMixedSht();
+	std::cout << "\tPattern SHT precision: " << (mixed ? "float" : "double") << '\n';
+	if(!mixed && emsphinx::runtimeOptions().shtPrecision == emsphinx::ShtPrecision::Mixed) {
+		std::cerr << "Mixed SHT requested but unavailable. Build with EMSPHINX_FFTW_F=ON to enable it.\n";
+	}
 	std::cout << '\n';
 	std::cout << "Geometry\n";
 	std::cout << "\tSample Tilt          : " << idxData.phases.front().getSig() << " degrees\n";

@@ -32,9 +32,18 @@ class ProfileTests(unittest.TestCase):
 
     def test_tuning_limits_workers(self):
         cases = profile.tuning_cases(113, 16, 18)
-        self.assertEqual({n for _, n, _ in cases}, {8, 12, 16})
+        self.assertEqual({n for _, n, _ in cases}, {4, 8, 12, 16})
         self.assertEqual({size for _, _, size in cases}, {18, 36})
         self.assertEqual(profile.tuning_cases(88, 1, 1), [(88, 1, 1), (88, 1, 2)])
+        self.assertEqual(profile.tuning_cases(88, 1, 2**30), [(88, 1, 2**30)])
+
+    def test_tuning_throughput_plateau(self):
+        settings = [("previous-full", 1, 16, 200), ("quarter", 4, 16, 98),
+                    ("half", 8, 16, 99), ("half-large", 8, 32, 99.5), ("full", 16, 32, 100)]
+        cases = {k: (None, 113, n, size, "") for k, n, size, _ in settings}
+        summary = {k: {"pat_s": {"median": rate}} for k, _, _, rate in settings}
+        self.assertEqual(profile.select_tuning(cases, summary, 1), ("half-large", "full"))
+        self.assertEqual(profile.select_tuning(cases, summary, 0), ("full", "full"))
 
     def test_pairing_uses_round_numbers(self):
         rows = [dict(round=i, case=c, pat_s=v) for i, c, v in (
@@ -84,7 +93,7 @@ touch result.h5 fftw.wisdom
                 binary.chmod(0o700)
             args = SimpleNamespace(input=source, output=root / "results", cuda=exe, previous=exe,
                                    reference=exe, references=None, compare=compare, device="0",
-                                   roi=None, case=[(88, 1, 2)], seed=34, repeats=2, tune=False)
+                                   roi=None, case=[(88, 1, 2)], seed=34, repeats=2, tune=False, tune_slack=1)
             with patch("builtins.print"):
                 profile.run(args)
             summary = json.loads((args.output / "summary.json").read_text())
@@ -104,6 +113,18 @@ touch result.h5 fftw.wisdom
             self.assertEqual((args.output / "tuned.nml").read_text(), profile.configure(original, 88, 1, 4))
             self.assertEqual(json.loads((args.output / "tuning.json").read_text())["median_pat_s"], 20)
             self.assertEqual(len(list(args.output.glob("*/comparison.json"))), 7)
+
+            with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "Mixed SHT"):
+                profile.benchmark.benchmark(exe, root / "unsupported", original, True, mixed_sht=True)
+            with exe.open("a") as stream:
+                stream.write('if [ "$EMSPHINX_MIXED_SHT" = 1 ]; then echo "Pattern SHT precision: float"; fi\n')
+            (root / "fftwf.wisdom").write_text("float seed")
+            (root / "fftw.wisdom").touch()
+            with patch("builtins.print"):
+                report = profile.benchmark.benchmark(exe, root / "float", original, True,
+                                                     wisdom=root / "fftw.wisdom", mixed_sht=True)
+            self.assertEqual(report["indexer"]["Pattern SHT precision"], "float")
+            self.assertEqual((root / "float/fftwf.wisdom").read_text(), "float seed")
 
             # A successful individual retry would distort the measured launch size.
             with exe.open("a") as stream:

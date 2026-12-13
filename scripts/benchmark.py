@@ -63,16 +63,21 @@ def hardware():
     return info
 
 
-def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None):
+def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None, mixed_sht=False):
     binary = binary.resolve(strict=True)
     folder.mkdir()
     if wisdom:
         shutil.copyfile(wisdom, folder / "fftw.wisdom")
+        float_wisdom = wisdom.with_name("fftwf.wisdom")
+        if mixed_sht and float_wisdom.is_file():
+            shutil.copyfile(float_wisdom, folder / float_wisdom.name)
     (folder / "input.nml").write_text(nml)
     env = {k: v for k, v in os.environ.items() if not k.startswith("EMSPHINX_")}
     env.update(XDG_DATA_HOME=str(folder), EMSPHINX_PROFILE_STAGES="1",
                EMSPHINX_USE_CUFFT=str(int(gpu)), EMSPHINX_GPU_COMPUTE=str(int(gpu)),
                EMSPHINX_GPU_DEBUG=str(int(gpu)), EMSPHINX_GPU_BACKPROJECT="0")
+    if mixed_sht:
+        env["EMSPHINX_MIXED_SHT"] = "1"
     report = dict(binary=str(binary), sha256=file_hash(binary),
                   environment={k: v for k, v in env.items() if k.startswith(
                       ("EMSPHINX_", "OMP_", "CUDA_VISIBLE_DEVICES", "KOKKOS_"))})
@@ -107,7 +112,7 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None)
     report["exit_code"] = run.returncode
     text = log.read_text(errors="replace")
     report["indexer"] = dict(re.findall(
-        r"^\s*(Version String|Thread Count|Batch Size|Bandwidth|Patterns Processed|Kokkos Exec Space) +: (.+)$",
+        r"^\s*(Version String|Thread Count|Batch Size|Bandwidth|Patterns Processed|Kokkos Exec Space|Pattern SHT precision) *: (.+)$",
         text, re.MULTILINE))
     rate = re.search(r"([\d.]+)s to index \(([\d.]+) pat/s\)", text)
     if rate:
@@ -123,6 +128,8 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None)
     (folder / "run.json").write_text(json.dumps(report, indent=2) + "\n")
     if run.returncode or not rate or not (folder / "result.h5").is_file():
         raise SystemExit(f"Indexing failed, see {log}")
+    if mixed_sht and report["indexer"].get("Pattern SHT precision") != "float":
+        raise SystemExit(f"Mixed SHT execution could not be confirmed, see {log}")
     if gpu and (not report["gpu_active"] or "falling back to FFTW" in text
                 or "assembly disabled" in text or "GPU pattern pipeline unavailable" in text):
         raise SystemExit(f"CUDA execution could not be confirmed, see {log}")
@@ -139,6 +146,7 @@ def main():
     baseline.add_argument("--baseline", type=Path, help="existing HDF5 result for the same scan and ROI")
     parser.add_argument("--cpu", type=Path, help="CPU IndexEBSD")
     parser.add_argument("--cuda", type=Path, help="CUDA IndexEBSD")
+    parser.add_argument("--mixed-sht", action="store_true", help="use float pattern transforms in candidates only")
     parser.add_argument("--compare", type=Path, help="defaults to test/compare_ebsd beside the first candidate")
     parser.add_argument("--roi", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     args = parser.parse_args()
@@ -171,7 +179,7 @@ def main():
         if not binary:
             continue
         folder = root / name
-        benchmark(binary, folder, nml, name == "cuda")
+        benchmark(binary, folder, nml, name == "cuda", mixed_sht=args.mixed_sht)
         result = subprocess.run([compare, reference, folder / "result.h5"],
                                 stdout=subprocess.PIPE, text=True)
         (folder / "comparison.json").write_text(result.stdout)
