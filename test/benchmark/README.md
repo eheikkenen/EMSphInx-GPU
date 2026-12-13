@@ -68,7 +68,9 @@ of their time reading the scan or setting up the GPU.
 See the [phase 3.4 baseline](phase-3.4.md) and results for [3.5](phase-3.5.md),
 [3.6](phase-3.6.md) and [3.7](phase-3.7.md) for throughput, GPU traces and
 numerical comparisons. The [phase 4.1 and 4.2 checks](phase-4.2.md) cover
-the compiled CUDA backend and the shared CLI and GUI runner.
+the compiled CUDA backend and the shared CLI and GUI runner. The
+[phase 4.3–4.5 results](phase-4.5.md) cover experimental two-phase
+titanium indexing, CPU and GPU agreement, and output failure tests.
 
 Run from the repository root using Python 3.8 or newer. Each `--case`
 sets bandwidth, worker count and batch size. A batch size of zero enables
