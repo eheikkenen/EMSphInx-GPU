@@ -38,9 +38,10 @@
 #                                              #
 ################################################
 
-set(HDF5_LIBRARIES "") # store all hdf5 libraries to link against here
+add_library(emsphinx_hdf5 INTERFACE)
 
 if(EMSPHINX_BUILD_HDF5)
+	set(HDF5_LIBRARIES "")
 	set(HDF5_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/hdf5")
 	set(EMSPHINX_HDF5_SOURCE_DIR "" CACHE PATH "Local HDF5 source tree to build")
 	if(EMSPHINX_HDF5_SOURCE_DIR)
@@ -69,7 +70,7 @@ if(EMSPHINX_BUILD_HDF5)
 	endif()
 
 	# The pinned version exports a C++ wrapper and a C library.
-	include_directories("${HDF5_BUILD_DIR}/install/include")
+	target_include_directories(emsphinx_hdf5 INTERFACE "${HDF5_BUILD_DIR}/install/include")
 	foreach(HDF5_LIB hdf5_cpp hdf5)
 		list(APPEND HDF5_LIBRARIES "${HDF5_BUILD_DIR}/install/lib/${HDF5_PRE}${HDF5_LIB}${HDF5_POST}$<$<CONFIG:Debug>:${HDF5_DEB}>${LNK_EXT}")
 	endforeach()
@@ -91,6 +92,7 @@ if(EMSPHINX_BUILD_HDF5)
 		)
 	endif()
 
+	add_dependencies(emsphinx_hdf5 hdf5)
 	list(APPEND HDF5_LIBRARIES ${CMAKE_DL_LIBS})
 else()
 	if(NOT HDF5_NO_FIND_PACKAGE_CONFIG_FILE)
@@ -102,5 +104,6 @@ else()
 		endif()
 	endif()
 	find_package(HDF5 REQUIRED MODULE COMPONENTS CXX)
-	include_directories(${HDF5_INCLUDE_DIRS})
+	target_include_directories(emsphinx_hdf5 INTERFACE ${HDF5_INCLUDE_DIRS})
 endif()
+target_link_libraries(emsphinx_hdf5 INTERFACE ${HDF5_LIBRARIES})

@@ -18,5 +18,6 @@ if(EMSPHINX_ENABLE_KOKKOS)
 
   FetchContent_MakeAvailable(kokkos)
 
-  add_definitions(-DEMSPHINX_USE_KOKKOS)
+  target_link_libraries(emsphinx_runtime INTERFACE Kokkos::kokkos)
+  target_compile_definitions(emsphinx_runtime INTERFACE EMSPHINX_USE_KOKKOS)
 endif()

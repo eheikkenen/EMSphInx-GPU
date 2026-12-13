@@ -1,4 +1,5 @@
 #include "util/output_files.hpp"
+#include "util/sysnames.hpp"
 #include <iostream>
 
 namespace fs = std::filesystem;
@@ -23,8 +24,14 @@ std::string read(const fs::path& file) {
 void exercise(const fs::path& dir) {
 	const auto data = dir / "scan.h5";
 	const auto map = dir / "images" / "map.png";
+	const auto nested = (dir / "data cache" / "subdir").string();
+	const auto folder = buildFolder(nested);
+	check(folder.back() == getPathSep() && fs::is_directory(folder), "failed to create data folder");
+	check(buildFolder(folder) == folder, "repeated folder creation changed the path");
+	check(!fileExists(data.string()) && fileSize(data.string()) == -1, "missing input appears valid");
 	fs::create_directory(map.parent_path());
 	std::ofstream(data) << "previous";
+	check(fileExists(data.string()) && fileSize(data.string()) == 8, "incorrect input size");
 	{
 		OutputFiles files;
 		const auto staged = files.add(data);

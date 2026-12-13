@@ -47,78 +47,29 @@ add_executable(ShtWisdom     ${CMAKE_CURRENT_LIST_DIR}/sht_wisdom.cpp    )
 set(cli_targets IndexEBSD MasterXcorr PatternRepack EBSPDims mp2sht sht2png ShtWisdom)
 install(TARGETS ${cli_targets} RUNTIME DESTINATION bin COMPONENT clt)
 
-if(${EMSPHINX_BUILD_GUIS})
+foreach(target IN ITEMS IndexEBSD MasterXcorr mp2sht sht2png)
+	target_link_libraries(${target} PRIVATE EMSphInx::indexing)
+endforeach()
+foreach(target IN ITEMS PatternRepack EBSPDims)
+	target_link_libraries(${target} PRIVATE emsphinx_runtime emsphinx_hdf5)
+endforeach()
+target_link_libraries(ShtWisdom PRIVATE emsphinx_fft)
 
-	set(MACOSX_BUNDLE_ICON_FILE sphinx.icns) # add icon to Info.plist
-	set(SPHINX_ICON ${CMAKE_SOURCE_DIR}/icons/sphinx.icns) # location of icon file in source
-	set_source_files_properties(${SPHINX_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources") # copy the icon file to the Resources folder of the bundle
-
-	if(WIN32)
-		set(SPHINX_ICON ${CMAKE_SOURCE_DIR}/icons/sphinx.rc) # location of icon file in source
+if(EMSPHINX_BUILD_GUIS)
+	set(icon_dir "${CMAKE_CURRENT_SOURCE_DIR}/icons")
+	add_executable(EMSphInxEBSD WIN32 MACOSX_BUNDLE ${CMAKE_CURRENT_LIST_DIR}/ebsd_wizard.cpp)
+	target_include_directories(EMSphInxEBSD PRIVATE "${icon_dir}")
+	target_link_libraries(EMSphInxEBSD PRIVATE EMSphInx::indexing emsphinx_wx)
+	if(APPLE)
+		set(MACOSX_BUNDLE_ICON_FILE sphinx.icns)
+		target_sources(EMSphInxEBSD PRIVATE "${icon_dir}/sphinx.icns")
+		set_source_files_properties("${icon_dir}/sphinx.icns" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+		set_target_properties(EMSphInxEBSD PROPERTIES
+			MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_LIST_DIR}/MacOSXBundleInfo.plist.in")
+	elseif(WIN32)
+		target_sources(EMSphInxEBSD PRIVATE "${icon_dir}/sphinx.rc")
 	endif()
-
-	add_executable(EMSphInxEBSD WIN32 MACOSX_BUNDLE ${CMAKE_CURRENT_LIST_DIR}/ebsd_wizard.cpp ${SPHINX_ICON})
-	set_target_properties(EMSphInxEBSD PROPERTIES
-        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_LIST_DIR}/MacOSXBundleInfo.plist.in)
 	install(TARGETS EMSphInxEBSD
 		RUNTIME DESTINATION bin COMPONENT gui
 		BUNDLE DESTINATION . COMPONENT gui)
 endif()
-
-################################
-#         dependencies         #
-################################
-
-if(${EMSPHINX_BUILD_FFTW})
-	add_dependencies(IndexEBSD    ${FFTW_DEPENDS})
-	add_dependencies(MasterXcorr  ${FFTW_DEPENDS})
-	add_dependencies(mp2sht       ${FFTW_DEPENDS})
-	add_dependencies(sht2png      ${FFTW_DEPENDS})
-	add_dependencies(ShtWisdom    ${FFTW_DEPENDS})
-endif()
-if(${EMSPHINX_BUILD_HDF5})
-	add_dependencies(IndexEBSD     hdf5)
-	add_dependencies(MasterXcorr   hdf5)
-	add_dependencies(PatternRepack hdf5)
-	add_dependencies(EBSPDims      hdf5)
-	add_dependencies(mp2sht        hdf5)
-	add_dependencies(sht2png       hdf5)
-endif()
-if(${EMSPHINX_BUILD_GUIS})
-	if(${EMSPHINX_BUILD_FFTW})
-		add_dependencies(EMSphInxEBSD ${FFTW_DEPENDS})
-	endif()
-	if(${EMSPHINX_BUILD_HDF5})
-		add_dependencies(EMSphInxEBSD hdf5)
-	endif()
-endif()
-
-################################
-#           linking            #
-################################
-
-# link
-target_link_libraries(IndexEBSD        ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
-target_link_libraries(MasterXcorr      ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
-target_link_libraries(PatternRepack                      ${HDF5_LIBRARIES})
-target_link_libraries(EBSPDims                           ${HDF5_LIBRARIES})
-target_link_libraries(mp2sht           ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
-target_link_libraries(sht2png          ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
-target_link_libraries(ShtWisdom        ${FFTW_LIBRARIES}                  )
-
-if(${EMSPHINX_BUILD_GUIS})
-	target_link_libraries(EMSphInxEBSD ${FFTW_LIBRARIES} ${HDF5_LIBRARIES} ${EMSPHINX_WX_LIBRARIES})
-endif()
-
-set(program_targets ${cli_targets})
-if(EMSPHINX_BUILD_GUIS)
-	list(APPEND program_targets EMSphInxEBSD)
-endif()
-foreach(target IN LISTS program_targets)
-	if(TARGET emsphinx_cuda)
-		target_link_libraries(${target} emsphinx_cuda)
-	endif()
-	if(EMSPHINX_ENABLE_KOKKOS)
-		target_link_libraries(${target} Kokkos::kokkos)
-	endif()
-endforeach()

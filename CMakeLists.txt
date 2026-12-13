@@ -87,23 +87,23 @@ endif()
 # compiler specific adjustment #
 ################################
 
-# visual studio
+# Limit project compiler settings to our targets, including when embedded.
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+add_library(emsphinx_headers INTERFACE)
+target_compile_features(emsphinx_headers INTERFACE cxx_std_17)
+target_include_directories(emsphinx_headers INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(emsphinx_headers INTERFACE Threads::Threads)
 if(MSVC)
-	add_definitions(-D_SCL_SECURE_NO_WARNINGS) # these warnings are annoying and not critical
-	add_definitions(-D_CRT_SECURE_NO_WARNINGS) # these warnings are annoying and not critical
-	# add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/MP>) # use multi core compiling
-	add_compile_options(/MP) # the generator expression version breaks wxWidgets
+	target_compile_definitions(emsphinx_headers INTERFACE _SCL_SECURE_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
+	target_compile_options(emsphinx_headers INTERFACE /MP)
 endif()
-
-# non clang osx
-# if(APPLE AND NOT "${CMAKE_CXX_COMPILER_ID}" STREQUAL "AppleClang") # only for gcc, not clang
-	# set(CMAKE_INSTALL_RPATH_USE_LINK_PATH OFF) # there seems to be an rpath issue on apple + GCC
-# endif()
-set(MACOSX_RPATH ON) # still haven't fully resolved this...
-
-################################
-#   dynamic library copying    #
-################################
+if(WIN32)
+	target_link_libraries(emsphinx_headers INTERFACE shell32 advapi32)
+endif()
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+	target_link_libraries(emsphinx_headers INTERFACE stdc++fs)
+endif()
 
 # get prefix/extension for built libraries
 if(EMSPHINX_BUILD_SHARED)
@@ -127,64 +127,49 @@ endif()
 #        git versioning        #
 ################################
 
-find_package(Git REQUIRED)
-execute_process( # get branch name
-	COMMAND ${GIT_EXECUTABLE} rev-parse --abbrev-ref HEAD
-	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-	OUTPUT_VARIABLE EMSPHINX_GIT_BRANCH
-	OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-execute_process( # get abbreviated hash
-	COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
-	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-	OUTPUT_VARIABLE EMSPHINX_GIT_HASH
-	OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-if("${EMSPHINX_GIT_BRANCH}" STREQUAL "")
-	message(FATAL_ERROR "failed to determine git branch)")
+# Release archives can build without Git metadata.
+find_package(Git QUIET)
+if(Git_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+	execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --abbrev-ref HEAD
+		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE EMSPHINX_GIT_BRANCH
+		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+	execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE EMSPHINX_GIT_HASH
+		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 endif()
-if("${EMSPHINX_GIT_HASH}" STREQUAL "")
-	message(FATAL_ERROR "failed to determine git hash)")
+if(NOT EMSPHINX_GIT_BRANCH OR NOT EMSPHINX_GIT_HASH)
+	set(EMSPHINX_GIT_BRANCH archive)
+	set(EMSPHINX_GIT_HASH unknown)
 endif()
+target_compile_definitions(emsphinx_headers INTERFACE
+	EMSPHINX_GIT_HASH=${EMSPHINX_GIT_HASH} EMSPHINX_GIT_BRANCH=${EMSPHINX_GIT_BRANCH})
 
-add_definitions("-DEMSPHINX_GIT_HASH=${EMSPHINX_GIT_HASH}")
-add_definitions("-DEMSPHINX_GIT_BRANCH=${EMSPHINX_GIT_BRANCH}")
-
-################################
-#         dependencies         #
-################################
-
-# fetch SHT file format content
-# this could be done with a git submodule but the user would have to call:
-#   git submodule update
-#   git clone --recursive
-# which is a bit annoying
 include(FetchContent)
-FetchContent_Declare(
-	SHTfile
-	GIT_REPOSITORY "https://github.com/EMsoft-org/SHTfile"
-	GIT_TAG        "e49ad6b"
-	# GIT_TAG        "v3.1.2" # just get a recent version for now
-	# GIT_PROGRESS   TRUE # its currently only 1 file, we probably don't need to print out progress
-)
-# set(FETCHCONTENT_QUIET NO) # again only 1 file
-FetchContent_MakeAvailable(SHTfile)
-FetchContent_GetProperties(SHTfile BINARY_DIR SHTfile_BINARY_DIR)
-include_directories(${SHTfile_BINARY_DIR})
-
-# compiled dependencies
-include(${CMAKE_CURRENT_LIST_DIR}/depends/FFTW.cmake) # build or find existing FFTW
-include(${CMAKE_CURRENT_LIST_DIR}/depends/HDF5.cmake) # build or find existing HDF5
-include(${CMAKE_CURRENT_LIST_DIR}/depends/Kokkos.cmake) # build or find existing Kokkos
-
-if(EMSPHINX_BUILD_GUIS)
-	include(${CMAKE_CURRENT_LIST_DIR}/depends/wxWidgets.cmake)
+# SHTfile only configures one header. Supply its pinned version directly
+# so local copies of the sources work without a separate Git checkout.
+set(shtfile_revision e49ad6b9229e420f334654918f9c7b0213ffe186)
+FetchContent_Declare(SHTfile GIT_REPOSITORY "https://github.com/EMsoft-org/SHTfile"
+	GIT_TAG "${shtfile_revision}" SOURCE_SUBDIR header-only)
+if(CMAKE_VERSION VERSION_LESS 3.18) # SOURCE_SUBDIR support started in 3.18
+	FetchContent_GetProperties(SHTfile)
+	if(NOT shtfile_POPULATED)
+		FetchContent_Populate(SHTfile)
+	endif()
+else()
+	FetchContent_MakeAvailable(SHTfile)
 endif()
+string(SUBSTRING "${shtfile_revision}" 0 7 shtfile_short_revision)
+set(SHT_FILE_VERS "v${shtfile_short_revision}")
+configure_file("${shtfile_SOURCE_DIR}/sht_file.in.hpp" "${shtfile_BINARY_DIR}/sht_file.hpp" @ONLY)
 
-set(THREADS_PREFER_PTHREAD_FLAG ON)
-find_package(Threads REQUIRED)
-link_libraries(Threads::Threads)
+add_library(emsphinx_runtime INTERFACE)
+target_link_libraries(emsphinx_runtime INTERFACE emsphinx_headers)
+include(depends/Kokkos.cmake)
+include(depends/FFTW.cmake)
+include(depends/HDF5.cmake)
+
+add_library(emsphinx_fft INTERFACE)
+target_link_libraries(emsphinx_fft INTERFACE emsphinx_runtime emsphinx_fftw)
 
 # Compile the kernels once using the Kokkos CUDA compiler launcher.
 if(EMSPHINX_USE_CUFFT)
@@ -192,42 +177,29 @@ if(EMSPHINX_USE_CUFFT)
 	if(TARGET CUDA::cufft AND TARGET CUDA::cudart)
 		add_library(emsphinx_cuda STATIC src/cuda/accelerator.cpp)
 		target_compile_definitions(emsphinx_cuda PUBLIC EMSPHINX_USE_CUFFT)
-		target_link_libraries(emsphinx_cuda PRIVATE Kokkos::kokkos CUDA::cufft CUDA::cudart)
+		target_link_libraries(emsphinx_cuda PRIVATE emsphinx_runtime emsphinx_fftw CUDA::cufft CUDA::cudart)
+		target_link_libraries(emsphinx_fft INTERFACE emsphinx_cuda)
 		message(STATUS "cuFFT acceleration enabled")
 	else()
 		message(FATAL_ERROR "EMSPHINX_USE_CUFFT=ON requires cuFFT and cudart. Set CUDAToolkit_ROOT to a CUDA Toolkit installation.")
 	endif()
 endif()
 
-# png support, for now I've included these files directly due to download issues on some versions of cmake (if libcurl doesn't support https)
-set(BuildMiniZ OFF)
-if(BuildMiniZ)
-	set(MINIZ_VERSION "2.0.8")
-	ExternalProject_Add(
-		miniz PREFIX "miniz"
-		URL https://github.com/richgel999/miniz/releases/download/${MINIZ_VERSION}/miniz-${MINIZ_VERSION}.zip
-		URL_HASH MD5=0692c3f080267b24419ab67c1eefc881 # make sure the download wasn't corrupted (/ someone hasn't injected a different version)
-		CONFIGURE_COMMAND "" ${CMAKE_COMMAND} -E copy_directory ${CMAKE_BINARY_DIR}/miniz/src/miniz/ ${CMAKE_SOURCE_DIR}/include/miniz # copy everything (source + license are most critical)
-		BUILD_COMMAND "" INSTALL_COMMAND ""
-	)
-endif(BuildMiniZ)
+add_library(emsphinx_indexing INTERFACE)
+add_library(EMSphInx::indexing ALIAS emsphinx_indexing)
+target_link_libraries(emsphinx_indexing INTERFACE emsphinx_fft emsphinx_hdf5)
+target_include_directories(emsphinx_indexing INTERFACE "${shtfile_BINARY_DIR}")
 
-################################
-#     add actual components    #
-################################
-
-# include headers
-include_directories(${CMAKE_CURRENT_LIST_DIR}/include)
-include_directories(${CMAKE_CURRENT_LIST_DIR}/icons)
-
-# add test programs if needed
+if(EMSPHINX_BUILD_GUIS)
+	include(depends/wxWidgets.cmake)
+endif()
 if(EMSPHINX_BUILD_TESTS)
 	enable_testing()
-	add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/test ${CMAKE_BINARY_DIR}/test) # don't put in /cpp/test
+	add_subdirectory(test)
 endif()
 
-# add actual programs
-include(${CMAKE_CURRENT_LIST_DIR}/programs/CMakeLists.txt) # include instead of add_subdirectory so we don't get a subfolder in the build
+# Keep the CLI and GUI binaries in the build root.
+include(programs/CMakeLists.txt)
 
 ################################
 #        build installer       #

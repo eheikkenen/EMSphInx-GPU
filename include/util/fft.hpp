@@ -306,14 +306,6 @@ namespace fft {
 		}
 	#endif
 
-		//@brief: helper function to check if a file exists
-		//@param name: name of file to look for
-		//@return: true/false if file does/doesn't exist
-			bool fileExists(std::string name) {
-				std::ifstream is(name);
-				return is.good();
-			}
-
 		//@brief: RAII signal handler scope for wisdom import
 		struct SigIllGuard {
 			using Handler = void(*)(int);
@@ -393,7 +385,7 @@ namespace fft {
 	//@brief   : load FFT wisdom
 	//@param fn: file to import wisdom from
 	template <> inline void loadWisdom<float>(char const * fn) {
-		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
+		if(!::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
 		detail::importWisdomFile(std::string(fn), fftwf_import_wisdom_from_filename, &detail::Wisdom<     float >::IllegalInstructionHandler, true);
 	}
 
@@ -415,7 +407,7 @@ namespace fft {
 	//@brief   : load FFT wisdom
 	//@param fn: file to import wisdom from
 	template <> inline void loadWisdom<double>(char const * fn) {
-		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
+		if(!::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
 		detail::importWisdomFile(std::string(fn), fftw_import_wisdom_from_filename , &detail::Wisdom<     double>::IllegalInstructionHandler, true);
 	}
 
@@ -438,7 +430,7 @@ namespace fft {
 	//@brief   : load FFT wisdom
 	//@param fn: file to import wisdom from
 	template <> inline void loadWisdom<long double>(char const * fn) {
-		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
+		if(!::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
 		detail::importWisdomFile(std::string(fn), fftwl_import_wisdom_from_filename, &detail::Wisdom<long double>::IllegalInstructionHandler, true);
 	}
 

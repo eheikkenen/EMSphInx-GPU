@@ -14,7 +14,8 @@ A [database of master patterns](https://github.com/EMsoft-org/SHTdatabase) in th
 
 ## Build and test on Linux
 
-Use a Git checkout, CMake 3.17 or newer, and a C++17 compiler. By default
+Use CMake 3.17 or newer and a C++17 compiler. Source archives without Git
+metadata report the branch as `archive` and revision as `unknown`. By default
 CMake downloads SHTfile and builds FFTW and HDF5. The CPU build needs no GPU
 toolkit. Keep separate build directories for different compilers and backends.
 
@@ -63,8 +64,9 @@ the CPU. Use `--debug` to verify which kernels ran, `--backproject` to try GPU
 backprojection, or `--bin` to select a different executable.
 
 With cuFFT enabled, CMake builds the [CUDA implementation](src/cuda)
-as the static target `emsphinx_cuda`. Programs using the accelerated
-headers must link that target. The [C++ interface](include/portability/accelerator.hpp)
+as the static target `emsphinx_cuda`. Link programs in this build to
+`EMSphInx::indexing` to inherit the selected backend, libraries and compile
+definitions. The [C++ interface](include/portability/accelerator.hpp)
 keeps CUDA types and kernel launches out of FFT and spherical correlation
 code. Each worker has its own FFT plan and reuses the phase's read-only
 tables. CPU-only builds require no extra library.

@@ -39,8 +39,9 @@
 ################################################
 
 
+add_library(emsphinx_wx INTERFACE)
 if(EMSPHINX_BUILD_wxWidgets)
-	
+
 	include(FetchContent)
 	FetchContent_Declare(
 		wxWidgets
@@ -70,7 +71,7 @@ if(EMSPHINX_BUILD_wxWidgets)
 
 		# static linking has the same issue as hdf5 (the gtk .a file references commands in a .so so -ld is needed)
 		if(NOT EMSPHINX_BUILD_SHARED)
-			set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -ldl")
+			target_link_libraries(emsphinx_wx INTERFACE ${CMAKE_DL_LIBS})
 		endif()
 	endif()
 
@@ -81,10 +82,18 @@ if(EMSPHINX_BUILD_wxWidgets)
 	endif()
 
 	FetchContent_MakeAvailable(wxWidgets)
-	set(EMSPHINX_WX_LIBRARIES propgrid html core base)
-
+	target_link_libraries(emsphinx_wx INTERFACE propgrid html core base)
 else()
 	find_package(wxWidgets REQUIRED COMPONENTS propgrid html core base)
-	include(${wxWidgets_USE_FILE})
-	set(EMSPHINX_WX_LIBRARIES ${wxWidgets_LIBRARIES})
+	if(TARGET wxWidgets::wxWidgets)
+		target_link_libraries(emsphinx_wx INTERFACE wxWidgets::wxWidgets)
+	else()
+		# FindwxWidgets before CMake 3.27 exposes variables only.
+		target_include_directories(emsphinx_wx SYSTEM INTERFACE ${wxWidgets_INCLUDE_DIRS})
+		target_compile_definitions(emsphinx_wx INTERFACE ${wxWidgets_DEFINITIONS}
+			"$<$<CONFIG:Debug>:${wxWidgets_DEFINITIONS_DEBUG}>")
+		target_compile_options(emsphinx_wx INTERFACE ${wxWidgets_CXX_FLAGS})
+		target_link_directories(emsphinx_wx INTERFACE ${wxWidgets_LIBRARY_DIRS})
+		target_link_libraries(emsphinx_wx INTERFACE ${wxWidgets_LIBRARIES})
+	endif()
 endif()

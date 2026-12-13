@@ -65,53 +65,19 @@ add_executable(TestSym    ${CMAKE_CURRENT_LIST_DIR}/xtal/symmetry.cpp  )
 add_executable(TestPos    ${CMAKE_CURRENT_LIST_DIR}/xtal/position.cpp  )
 add_executable(TestHM     ${CMAKE_CURRENT_LIST_DIR}/xtal/hm.cpp        )
 
-################################
-#         dependencies         #
-################################
-
-if(${EMSPHINX_BUILD_FFTW})
-	# high level tests
-	add_dependencies(TestDict   ${FFTW_DEPENDS})
-	add_dependencies(TestDiag   ${FFTW_DEPENDS})
-
-	# tests for include/sht/*
-	add_dependencies(TestSquare ${FFTW_DEPENDS})
-	add_dependencies(TestFFT    ${FFTW_DEPENDS})
-	add_dependencies(TestXCorr  ${FFTW_DEPENDS})
-endif()
-if(${EMSPHINX_BUILD_HDF5})
-	# high level tests
-	add_dependencies(TestEBSP  hdf5)
-	add_dependencies(TestDict  hdf5)
-	add_dependencies(TestDiag  hdf5)
-
-	# tests for include/sht/*
-	add_dependencies(TestXCorr hdf5)
-
-	# tests for include/xtal/*
-	add_dependencies(TestNML   hdf5)
-endif()
-
-if(${BuildMiniZ})
-	add_dependencies(TestDiag miniz)
-endif()
-
-################################
-#           linking            #
-################################
-
-# high level tests
-target_link_libraries(TestEBSP   ${HDF5_LIBRARIES})
-target_link_libraries(TestDict   ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
-target_link_libraries(TestDiag   ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
-
-# include/sht/*
-target_link_libraries(TestSquare ${FFTW_LIBRARIES})
-target_link_libraries(TestFFT    ${FFTW_LIBRARIES})
-target_link_libraries(TestXCorr  ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
-
-# include/util/*
-target_link_libraries(TestNML                      ${HDF5_LIBRARIES})
+foreach(target IN ITEMS TestXCorr TestDict TestDiag)
+    target_link_libraries(${target} PRIVATE EMSphInx::indexing)
+endforeach()
+foreach(target IN ITEMS TestEBSP TestNML)
+    target_link_libraries(${target} PRIVATE emsphinx_runtime emsphinx_hdf5)
+endforeach()
+foreach(target IN ITEMS TestSquare TestFFT)
+    target_link_libraries(${target} PRIVATE emsphinx_fft)
+endforeach()
+foreach(target IN ITEMS TestWigner TestBase64 TestLinAlg TestThread TestTimer TestColor
+                        TestRot TestQuat TestSym TestPos TestHM TestOptions TestIndexingRun TestOutputFiles)
+    target_link_libraries(${target} PRIVATE emsphinx_runtime)
+endforeach()
 
 # TestDict and TestDiag are standalone tools, not self-checking tests.
 set(unit_tests TestEBSP TestWigner TestSquare TestXCorr TestBase64 TestLinAlg TestThread
@@ -124,19 +90,10 @@ foreach(target IN LISTS unit_tests)
     set_tests_properties(${target} PROPERTIES ENVIRONMENT "XDG_DATA_HOME=${work}")
 endforeach()
 
-foreach(target IN ITEMS ${unit_tests} TestDict TestDiag)
-    if(TARGET emsphinx_cuda)
-        target_link_libraries(${target} emsphinx_cuda)
-    endif()
-    if(EMSPHINX_ENABLE_KOKKOS)
-        target_link_libraries(${target} Kokkos::kokkos)
-    endif()
-endforeach()
-
 if(TARGET emsphinx_cuda)
     # Only the FFT implementation tests inspect private device buffers.
     target_include_directories(TestFFT PRIVATE ${PROJECT_SOURCE_DIR}/src)
-    target_link_libraries(TestFFT CUDA::cufft CUDA::cudart)
+    target_link_libraries(TestFFT PRIVATE CUDA::cufft CUDA::cudart)
     # Exercise on-the-fly Wigner products and both cached CUDA kernels.
     function(add_gpu_xcorr_test name use_cufft precompute shared)
         set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${name}")
