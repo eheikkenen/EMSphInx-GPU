@@ -129,7 +129,7 @@ struct Differences {
 	}
 };
 
-int compare(const Scan& ref, const Scan& candidate) {
+int compare(const Scan& ref, const Scan& candidate, bool points) {
 	if(ref.width != candidate.width || ref.height != candidate.height || ref.mask != candidate.mask)
 		throw std::runtime_error("scan dimensions or ROI differ");
 	if(ref.groups != candidate.groups || ref.materials != candidate.materials)
@@ -139,25 +139,38 @@ int compare(const Scan& ref, const Scan& candidate) {
 	// rounding and small refinement changes without averaging away outliers.
 	Differences degrees{0.01}, metric{1e-5}, iq{1e-5};
 	size_t phaseMismatches = 0, refMissing = 0, candidateMissing = 0;
+	// Optional CSV for comparing bandwidths. A missing match or changed
+	// phase has no comparable orientation, so its angle field stays empty.
+	if(points) {
+		std::cout << std::setprecision(10)
+		          << "x,y,reference_phase,candidate_phase,reference_score,candidate_score,angle_deg\n";
+	}
 	for(size_t i = 0; i < ref.mask.size(); ++i) {
 		if(!ref.mask[i]) continue;
 		metric.add(std::abs(ref.metric[i] - candidate.metric[i]));
 		iq.add(std::abs(ref.iq[i] - candidate.iq[i]));
 		if(ref.phase[i] == unindexed) ++refMissing;
 		if(candidate.phase[i] == unindexed) ++candidateMissing;
-		if(ref.phase[i] != candidate.phase[i]) {
-			++phaseMismatches;
-			continue;
+		if(points) {
+			std::cout << i % ref.width << ',' << i / ref.width << ','
+			          << ref.phase[i] << ',' << candidate.phase[i] << ','
+			          << ref.metric[i] << ',' << candidate.metric[i] << ',';
 		}
-		if(ref.phase[i] == unindexed) continue;
-		double q1[4], q2[4], dis[4];
-		ref.orientation(i, q1);
-		candidate.orientation(i, q2);
-		ref.groups[size_t(ref.phase[i])].disoQu(q1, q2, dis);
-		const double sine = std::hypot(dis[1], dis[2], dis[3]);
-		degrees.add(360.0 / std::acos(-1.0) * std::atan2(sine, std::abs(dis[0])));
+		if(ref.phase[i] != candidate.phase[i]) ++phaseMismatches;
+		else if(ref.phase[i] != unindexed) {
+			double q1[4], q2[4], dis[4];
+			ref.orientation(i, q1);
+			candidate.orientation(i, q2);
+			ref.groups[size_t(ref.phase[i])].disoQu(q1, q2, dis);
+			const double sine = std::hypot(dis[1], dis[2], dis[3]);
+			const double angle = 360.0 / std::acos(-1.0) * std::atan2(sine, std::abs(dis[0]));
+			degrees.add(angle);
+			if(points) std::cout << angle;
+		}
+		if(points) std::cout << '\n';
 	}
 	const bool pass = !(phaseMismatches || degrees.failures || metric.failures || iq.failures);
+	if(points) return pass ? 0 : 1;
 	std::cout << std::setprecision(10) << std::boolalpha << "{\"pass\":" << pass
 	          << ",\"pixels\":" << metric.count << ",\"phase_mismatches\":" << phaseMismatches
 	          << ",\"reference_unindexed\":" << refMissing << ",\"candidate_unindexed\":" << candidateMissing;
@@ -171,19 +184,21 @@ int compare(const Scan& ref, const Scan& candidate) {
 
 int main(int argc, char** argv) {
 	H5::Exception::dontPrint();
+	const bool points = argc > 3 && std::string(argv[argc - 1]) == "--points";
+	if(points) --argc;
 	try {
 		if(argc != 3 && !(argc == 5 && std::string(argv[3]) == "--scan"))
-			throw std::runtime_error("usage: compare_ebsd REFERENCE.h5 CANDIDATE.h5 [--scan RANK]");
+			throw std::runtime_error("usage: compare_ebsd REFERENCE.h5 CANDIDATE.h5 [--scan RANK] [--points]");
 		const std::string rank = argc == 5 ? argv[4] : "1";
 		if(rank.empty() || rank.find_first_not_of("0123456789") != std::string::npos)
 			throw std::runtime_error("invalid scan rank");
 		const Scan ref(argv[1], rank), candidate(argv[2], rank);
-		return compare(ref, candidate);
+		return compare(ref, candidate, points);
 	} catch(const H5::Exception& e) {
 		std::cerr << e.getDetailMsg() << '\n';
 	} catch(const std::exception& e) {
 		std::cerr << e.what() << '\n';
 	}
-	std::cout << "{\"pass\":false,\"error\":\"invalid or incompatible input\"}\n";
+	if(!points) std::cout << "{\"pass\":false,\"error\":\"invalid or incompatible input\"}\n";
 	return 2;
 }

@@ -84,7 +84,8 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 	std::cout << "\tScan Resolution      : " << nml.scanSteps[0] << " x " << nml.scanSteps[1]  << " microns\n";
 	std::cout << "\tPattern bitdepth     : " << idxData.pat->pixBytes() * 8 << '\n';
 	std::cout << "\tTotal Patterns       : " << idxData.pat->numPat() << '\n';
-	std::cout << "\tPatterns Processed   : " << idxData.numPatWork << '\n';
+	std::cout << "\tPatterns Processed   : " << idxData.numIdx << '\n';
+	std::cout << "\tPattern Records Read : " << idxData.numPatWork << '\n';
 	std::cout << "\tAHE grid points      : " << nml.nRegions << '\n';
 	std::cout << "\n";
 	std::cout << "Against master pattern" << (idxData.phases.size() > 1 ? "s" : "") << ":\n";

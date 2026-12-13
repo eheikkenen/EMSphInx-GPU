@@ -115,7 +115,8 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
     report["exit_code"] = run.returncode
     text = log.read_text(errors="replace")
     report["indexer"] = dict(re.findall(
-        r"^\s*(Version String|Thread Count|Batch Size|Bandwidth|Side Length|Patterns Processed|Kokkos Exec Space|Pattern SHT precision) *: (.+)$",
+        r"^\s*(Version String|Thread Count|Batch Size|Bandwidth|Side Length|Patterns Processed|"
+        r"Pattern Records Read|Kokkos Exec Space|Pattern SHT precision) *: (.+)$",
         text, re.MULTILINE))
     report["z_folds"] = [int(v) for v in re.findall(r"^\s*Z Rotational Symmetry *: (\d+)$", text, re.MULTILINE)]
     rate = re.search(r"([\d.]+)s to index \(([\d.]+) pat/s\)", text)

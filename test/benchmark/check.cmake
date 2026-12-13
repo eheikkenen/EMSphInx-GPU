@@ -23,3 +23,14 @@ check_scan(invalid   2 [["error":]])
 check_scan(metric    0 [["pass":true]] --scan 2)
 check_scan(iq        1 [["metric_abs":{[^}]*"failures":1]] --scan 2)
 check_scan(equivalent 2 [["error":]] --scan 3)
+
+execute_process(COMMAND "${compare}" reference.h5 missing.h5 --scan 1 --points
+                RESULT_VARIABLE status OUTPUT_VARIABLE points)
+if(NOT status STREQUAL "1" OR NOT points MATCHES "angle_deg\n0,0,0,255,[^\n]*,\n1,0,255,255,[^\n]*,\n$")
+    message(FATAL_ERROR "CSV should omit angles for missing matches and exclude masked points: ${points}")
+endif()
+execute_process(COMMAND "${compare}" reference.h5 rotated.h5 --points
+                RESULT_VARIABLE status OUTPUT_VARIABLE points)
+if(NOT status STREQUAL "1" OR NOT points MATCHES "0,0,0,0,[^\n]*,(29\\.99|30)")
+    message(FATAL_ERROR "Expected a 30 degree change in the first pixel: ${points}")
+endif()

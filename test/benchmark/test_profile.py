@@ -132,6 +132,8 @@ if [ "$EMSPHINX_GPU_COMPUTE" = 1 ]; then
     echo 'GPU pattern pipeline active, patterns per launch = 2'
 fi
 echo 'Bandwidth : 88'
+echo 'Patterns Processed : 20'
+echo 'Pattern Records Read : 80'
 size=2
 rate=10
 if grep -q 'batchsize = 4,' "$1"; then size=4; rate=20; fi
@@ -180,6 +182,8 @@ touch result.h5 fftw.wisdom
                 report = profile.benchmark.benchmark(exe, root / "float", original, True,
                                                      wisdom=root / "fftw.wisdom", mixed_sht=True)
             self.assertEqual(report["indexer"]["Pattern SHT precision"], "float")
+            self.assertEqual(report["indexer"]["Patterns Processed"], "20")
+            self.assertEqual(report["indexer"]["Pattern Records Read"], "80")
             self.assertEqual((root / "float/fftwf.wisdom").read_text(), "float seed")
 
             # A successful individual retry would distort the measured launch size.
