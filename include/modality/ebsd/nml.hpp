@@ -241,7 +241,7 @@ namespace emsphinx {
 			} catch (H5::Exception&) {//HDF5 library throws if patFile is ""
 					//do nothing (we don't need patdset)
 			}
-			if(!pSymFile.empty()) patFile = ipath + patFile;
+			if(!pSymFile.empty()) pSymFile = ipath + pSymFile;
 			for(std::string& str : masterFiles) str = ipath + str;
 
 			//parse scan dimensions (before pattern center since this will overwrite values)
@@ -324,8 +324,12 @@ namespace emsphinx {
 				ss << " ipath      = '" << ipath << "',\n";//ignored for fortran version
 				ss << "\n";
 			}
+			// Parsed inputs already include ipath. Store the prefix only once.
+			auto inputName = [&](const std::string& path) {
+				return path.compare(0, ipath.size(), ipath) == 0 ? path.substr(ipath.size()) : path;
+			};
 			ss << "! raw pattern file (relative to ipath) [can be up1, up2, or hdf5]\n";
-			ss << " patfile    = '" << patFile << "',\n";
+			ss << " patfile    = '" << inputName(patFile) << "',\n";
 			ss << "\n";
 			if(!patName.empty()) {
 				ss << "! h5 path of raw pattern  (ignored for non hdf5 patfile)\n";
@@ -333,11 +337,11 @@ namespace emsphinx {
 				ss << "\n";
 			}
 			ss << "! master pattern with phases to index (relative to ipath)\n";
-			ss << " masterfile = "; for(const std::string& str : masterFiles) ss << '\'' << str << "', "; ss << '\n';
+			ss << " masterfile = "; for(const std::string& str : masterFiles) ss << '\'' << inputName(str) << "', "; ss << '\n';
 			ss << "\n";
 			if(!pSymFile.empty()) {
 				ss << "! file with list of pseudo symmetric rotations to check (or '' for no psym check)\n";
-				ss << " psymfile   = '" << pSymFile << "',\n";
+				ss << " psymfile   = '" << inputName(pSymFile) << "',\n";
 				ss << "\n";
 			}
 			ss << "\n";

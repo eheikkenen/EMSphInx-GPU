@@ -35,6 +35,10 @@
 #ifndef _PAT_LOAD_PAN_H_
 #define _PAT_LOAD_PAN_H_
 
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <memory>
 #include <wx/artprov.h>
 #include <wx/xrc/xmlres.h>
 #include <wx/string.h>
@@ -152,7 +156,6 @@ class PatternLoadPanelBase : public ValidityPanel {
 		void setNreg(int  n) {m_txtNReg  ->Clear(); m_txtNReg    ->operator<<(n);}
 };
 
-#include <memory>
 #include "modality/ebsd/nml.hpp"
 
 class PatternLoadPanel : public PatternLoadPanelBase {
@@ -169,7 +172,7 @@ class PatternLoadPanel : public PatternLoadPanelBase {
 
 		//make sure file is valid when changed
 		void FileChanged( wxFileDirPickerEvent& event );
-		void NumPrvChanged( wxFileDirPickerEvent& event ) {InavlidateImages(); event.Skip();}
+		void NumPrvChanged( wxFileDirPickerEvent& event ) {InvalidateImages(); event.Skip();}
 
 		//update pattern number estimate if width/height aren't known from file
 		void WidthChanged( wxCommandEvent& event ) {DimChanged();}
@@ -180,11 +183,11 @@ class PatternLoadPanel : public PatternLoadPanelBase {
 
 	public:
 		bool LoadImages();
-		void InavlidateImages() {images->clear(), imW = -1, imH = -1, iqMap.reset();}
+		void InvalidateImages() {images->clear(), imW = -1, imH = -1, iqMap.reset();}
 		bool ImagesValid() const {return !images->empty() && getNprv() == images->size() && getW() == imW && getH() == imH && (getIqChecked() ? NULL != iqMap.get() : true);}
 		std::shared_ptr< std::vector< std::vector<char> > > GetImages() {return images;}
 		std::shared_ptr< std::vector< float             > > GetIQ() {return iqMap;}
-		PatternLoadPanel( wxWindow* parent, wxWindowID id = wxID_ANY) : PatternLoadPanelBase(parent, id) {images = std::make_shared< std::vector< std::vector<char> > >(); InavlidateImages();}
+		PatternLoadPanel( wxWindow* parent, wxWindowID id = wxID_ANY) : PatternLoadPanelBase(parent, id) {images = std::make_shared< std::vector< std::vector<char> > >(); InvalidateImages();}
 
 		bool validFile() const {return wxFileExists(getFile());}
 		std::string getAux() const {return aux;}
@@ -382,9 +385,6 @@ PatternLoadPanelBase::~PatternLoadPanelBase() {
 
 ////////////////////////////////////////////////////////////////////
 
-#include <thread>
-#include <atomic>
-
 #include <wx/msgdlg.h>
 #include <wx/choicdlg.h>
 #include "PatternPreviewPanel.h"
@@ -401,7 +401,7 @@ void PatternLoadPanel::DimChanged() {
 			numPat = fileBytes / bytes;
 		}
 		setNum(numPat);
-		InavlidateImages();
+		InvalidateImages();
 		testValid();
 	}
 }
@@ -410,7 +410,7 @@ void PatternLoadPanel::DimChanged() {
 
 void PatternLoadPanel::FileChanged( wxFileDirPickerEvent& event ) {
 	EnablePrv(false);
-	InavlidateImages();
+	InvalidateImages();
 	ClearInfo();
 	if(wxFileExists(getFile())) {
 		//get aux path for hdf files
@@ -477,7 +477,7 @@ void PatternLoadPanel::FileChanged( wxFileDirPickerEvent& event ) {
 //launch pattern preview on button click
 bool PatternLoadPanel::LoadImages() {
 	if(ImagesValid()) return true;//already up to date
-	InavlidateImages();
+	InvalidateImages();
 
 	//build the pattern file
 	std::shared_ptr<emsphinx::ebsd::PatternFile> pat;
@@ -498,99 +498,72 @@ bool PatternLoadPanel::LoadImages() {
 		return false;
 	}
 
-	//initiailize loading
-	size_t numLoad = getNprv();
-	images->reserve(numLoad);
+	const size_t numLoad = getNprv();
+	if(!numLoad || !pat->numPat()) return false;
 	dlg.SetRange(pat->numPat());
+	std::atomic<size_t> progress{0};
+	std::atomic<bool> cancelled{false};
+	try {
+		images->reserve(numLoad);
+		if(getIqChecked()) iqMap = std::make_shared<std::vector<float>>(pat->numPat());
 
-	//start a thread actually load the patterns
-	std::atomic<size_t> prg;//counter for current progress
-	prg.store(0);
-	std::atomic_flag flg;//keep working flag
-	flg.test_and_set();
-	if(getIqChecked()) iqMap = std::make_shared< std::vector< float > >(pat->numPat());
-	std::thread thd = std::thread([pat,this,numLoad,&prg,&flg](){
-		//build image quality calculator if needed
-		const bool doIq = NULL != iqMap.get();
-		std::shared_ptr< image::ImageQualityCalc<double> > pIq;
-		std::vector<double> dBuff;
-		if(doIq) {
-			dBuff.resize(pat->width() * pat->height());
-			pIq = std::make_shared< image::ImageQualityCalc<double> >(pat->width(), pat->height());//build a single image calculator
-		}
+		// The future joins the reader on every exit and delivers read errors
+		// to the GUI thread. Only this thread interacts with the dialog.
+		auto reader = std::async(std::launch::async, [pat, this, numLoad, &progress, &cancelled] {
+			std::unique_ptr<image::ImageQualityCalc<double>> calculator;
+			if(iqMap) calculator = std::make_unique<image::ImageQualityCalc<double>>(pat->width(), pat->height());
+			const double spacing = double(pat->numPat()) / numLoad;
+			size_t next = 0;
+			std::vector<char> buffer(pat->imBytes());
+			std::vector<double> pixels(pat->numPix());
+			for(size_t i = 0; i < pat->numPat() && !cancelled.load(); ++i) {
+				const auto indices = pat->extract(buffer.data(), 1);
+				if(indices.empty()) throw std::runtime_error("incomplete pattern preview");
+				progress.store(i + 1);
+				if(!calculator && i != next) continue;
 
-		size_t idxNext = 0;
-		const double spacing = double(pat->numPat()) / numLoad;
-		std::vector<char> buff(pat->imBytes());
-		std::vector<char> buff8(pat->imBytes(), 0);//fill with 0 for emsphinx::ImageSource::Bits::UNK
-		for(size_t i = 0; i < pat->numPat(); i++) {
-			if(!flg.test_and_set()) {//was a cancel requested?
-				flg.clear();//reclear flag
-				return;
-			}
-			prg.store(i);//store progress
-			pat->extract(buff.data(), 1);//read a pattern
-
-			//compute IQ if needed
-			if(doIq) {
+				auto convert = [&](const auto* values) { std::copy_n(values, pixels.size(), pixels.data()); };
 				switch(pat->pixelType()) {
-					case emsphinx::ImageSource::Bits::UNK: break;
-					case emsphinx::ImageSource::Bits::U8 : {
-						uint8_t* ptr = (uint8_t*)buff.data();
-						std::transform(ptr, ptr + pat->numPix(), dBuff.data(), [](const uint8_t& v) {return (double)v;});
-					}break;
-					case emsphinx::ImageSource::Bits::U16: {
-						uint16_t* ptr = (uint16_t*)buff.data();
-						std::transform(ptr, ptr + pat->numPix(), dBuff.data(), [](const uint16_t& v) {return (double)v;});
-					} break;
-					case emsphinx::ImageSource::Bits::F32: {
-						float* ptr = (float*)buff.data();
-						std::transform(ptr, ptr + pat->numPix(), dBuff.data(), [](const float& v) {return (double)v;});
-					} break;
+					case emsphinx::ImageSource::Bits::U8:  convert(reinterpret_cast<const uint8_t*>(buffer.data())); break;
+					case emsphinx::ImageSource::Bits::U16: convert(reinterpret_cast<const uint16_t*>(buffer.data())); break;
+					case emsphinx::ImageSource::Bits::F32: convert(reinterpret_cast<const float*>(buffer.data())); break;
+					default: throw std::runtime_error("unknown pattern bit depth");
 				}
-				iqMap->operator[](i) = (float) pIq->compute(dBuff.data());
+				if(calculator) (*iqMap)[indices.front()] = float(calculator->compute(pixels.data()));
+				if(i != next) continue;
+				if(pat->pixelType() == emsphinx::ImageSource::Bits::U8) {
+					images->push_back(buffer);
+				} else {
+					// Uniform patterns have no contrast. Show a black preview.
+					const auto range = std::minmax_element(pixels.begin(), pixels.end());
+					const double low = *range.first, span = *range.second - low;
+					auto& preview = images->emplace_back(pixels.size(), 0);
+					if(span > 0 && std::isfinite(span)) {
+						std::transform(pixels.begin(), pixels.end(), preview.begin(), [&](double v) {
+							return std::isfinite(v) ? char(std::lround((v - low) * 255 / span)) : char(0);
+						});
+					}
+				}
+				if(!calculator && images->size() == numLoad) break;
+				next = size_t(std::round(spacing * images->size()));
 			}
-
-			//save pattern if needed
-			if(i == idxNext) {
-				switch(pat->pixelType()) {
-					case emsphinx::ImageSource::Bits::UNK: break;
-					case emsphinx::ImageSource::Bits::U8 : buff8.swap(buff); break;
-					case emsphinx::ImageSource::Bits::U16: {
-						uint16_t* ptr = (uint16_t*)buff.data();
-						std::pair<uint16_t*, uint16_t*> minMax = std::minmax_element(ptr, ptr + pat->numPix());//compute minimum and maximum quality
-						const double scale = double(255) / (*minMax.second - *minMax.first);
-						std::transform(ptr, ptr + pat->numPix(), (uint8_t*)buff8.data(), [&](const uint16_t& v){return (uint8_t)std::round(scale * (v - (*minMax.first)));});
-					} break;
-					case emsphinx::ImageSource::Bits::F32: {
-						float* ptr = (float*)buff.data();
-						std::pair<float*, float*> minMax = std::minmax_element(ptr, ptr + pat->numPix());//compute minimum and maximum quality
-						const float scale = 255.0f / (*minMax.second - *minMax.first);
-						std::transform(ptr, ptr + pat->numPix(), (uint8_t*)buff8.data(), [&](const float& v){return (uint8_t)std::round(scale * (v - (*minMax.first)));});
-					} break;
-				}
-				images->push_back(buff8);
-				idxNext = (size_t) std::round(spacing * images->size());
+		});
+		while(reader.wait_for(std::chrono::milliseconds(30)) != std::future_status::ready) {
+			if(!dlg.Update(progress.load())) {
+				cancelled = true;
+				break;
 			}
 		}
-
-		//flag completion
-		prg.store(pat->numPat());
-	});
-
-	//wait for loading to finish
-	size_t curPrg = prg.load();
-	while(curPrg != pat->numPat()) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(30));//~30 fps update
-		curPrg = prg.load();//get current progress
-		if(!dlg.Update(curPrg)) {
-			flg.clear();//tell worker to stop
-			thd.join();//wait for worker to finish
-			InavlidateImages();//clear images
+		reader.get();
+		if(cancelled.load()) {
+			InvalidateImages();
 			return false;
 		}
+	} catch(const std::exception& e) {
+		InvalidateImages();
+		wxMessageDialog(this, e.what(), "Error Reading Patterns").ShowModal();
+		return false;
 	}
-	thd.join();
 
 	//update
 	imW = pat->width ();

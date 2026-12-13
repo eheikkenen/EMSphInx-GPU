@@ -669,12 +669,7 @@ namespace svg {
 
 #include "util/base64.hpp"
 
-#ifndef MZ_VERSION
-	#define MINIZ_NO_STDIO
-	#define MINIZ_NO_TIME
-	#define MINIZ_NO_ZLIB_APIS
-	#include "miniz/miniz.c"
-#endif
+#include "util/png.hpp"
 
 #include "constants.hpp"
 
@@ -1010,19 +1005,13 @@ namespace svg {
 		const int chan = (int) type;//are there 1, 2, 3 or 4 samples per pixel
 		if(buff.size() != width * height * chan) throw std::logic_error("image shape doesn't match buffer size");
 
-		//convert to png in memory
-		size_t pngSize = 0;
-		const mz_uint compr = MZ_BEST_COMPRESSION;//compression level [0,10]
-		const mz_bool flip  = MZ_FALSE;//flip the image?
-		void *pPNG_data = tdefl_write_image_to_png_file_in_memory_ex((void*)buff.data(), (int)width, (int)height, chan, &pngSize, compr, flip);
-		if(!pPNG_data) throw std::runtime_error("failed to create PNG image");
+		const auto image = emsphinx::png::encode(buff.data(), width, height, chan);
 
 		//base64 encode
 		os << "<image x = \"" << x << "\" y = \"" << y
 		   << "\" width=\"" << width << "\" height=\"" << height << "\" "
 		   << "xlink:href=\"data:image/png;base64,";
-		base64::encode((char*)pPNG_data, pngSize, os);//write png using base64 encoding
-		mz_free(pPNG_data);//cleanup memory allocated by png creation
+		base64::encode(image.bytes.get(), image.size, os);
 		return os << "\"/>";
 	}
 

@@ -185,9 +185,13 @@ if(EMSPHINX_USE_CUFFT)
 	endif()
 endif()
 
+# Compile miniz once, outside public headers and the CUDA translation unit.
+add_library(emsphinx_png STATIC src/png.cpp)
+target_link_libraries(emsphinx_png PRIVATE emsphinx_headers)
+
 add_library(emsphinx_indexing INTERFACE)
 add_library(EMSphInx::indexing ALIAS emsphinx_indexing)
-target_link_libraries(emsphinx_indexing INTERFACE emsphinx_fft emsphinx_hdf5)
+target_link_libraries(emsphinx_indexing INTERFACE emsphinx_fft emsphinx_hdf5 emsphinx_png)
 target_include_directories(emsphinx_indexing INTERFACE "${shtfile_BINARY_DIR}")
 
 if(EMSPHINX_BUILD_GUIS)

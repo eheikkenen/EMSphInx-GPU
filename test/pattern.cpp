@@ -1,0 +1,114 @@
+#include "modality/ebsd/pattern.hpp"
+#include "modality/ebsd/nml.hpp"
+#include <array>
+#include <iostream>
+
+namespace {
+using emsphinx::ebsd::PatternFile;
+using Bits = PatternFile::Bits;
+
+void check(bool ok, const char* message) {
+	if(!ok) throw std::runtime_error(message);
+}
+
+template<class F> void expectError(F f) {
+	try { f(); }
+	catch(const std::runtime_error&) { return; }
+	throw std::runtime_error("invalid input accepted");
+}
+
+template<class T>
+void checkHdf5(const H5::PredType& type, Bits bits, T value, bool chunked) {
+	const char* path = "patterns.h5";
+	const std::array<T, 6> pixels{0, 1, value, 3, 4, 5};
+	{
+		H5::H5File file(path, H5F_ACC_TRUNC);
+		H5::StrType text(H5::PredType::C_S1, 5);
+		file.createDataSet("Manufacturer", text, H5::DataSpace(H5S_SCALAR)).write("EDAX", text);
+		hsize_t dims[] = {3, 1, 2}, chunk[] = {1, 1, 2};
+		H5::DSetCreatPropList props;
+		if(chunked) props.setChunk(3, chunk);
+		file.createDataSet("Images", type, H5::DataSpace(3, dims), props).write(pixels.data(), type);
+	}
+	int w, h;
+	Bits reported;
+	uint64_t n;
+	check(PatternFile::GetFileDims(path, w, h, reported, n, "Images") && w == 2 && h == 1 &&
+	      n == 3 && reported == bits, "invalid HDF5 metadata");
+	const auto file = PatternFile::Read(path, "Images");
+	check(file->pixelType() == bits && file->flipY(), "invalid HDF5 pixel type or flip");
+	std::array<T, 6> out{};
+	check(file->extract(reinterpret_cast<char*>(out.data()), 2) == std::vector<size_t>{0, 1}, "first batch");
+	check(file->extract(reinterpret_cast<char*>(out.data() + 4), 2) == std::vector<size_t>{2}, "last batch");
+	check(file->extract(nullptr, 1).empty() && out == pixels, "HDF5 changed pixel values");
+}
+
+void checkInputPaths() {
+	emsphinx::ebsd::Namelist original, parsed;
+	original.defaults();
+	original.ipath = "my data/";
+	original.patFile = "my data/scan.up2";
+	original.masterFiles = {"my data/alpha.sht", "my data/beta.sht"};
+	original.pSymFile = "my data/operators.txt";
+	parsed.from_string(original.to_string());
+	check(parsed.patFile == original.patFile && parsed.masterFiles == original.masterFiles &&
+	      parsed.pSymFile == original.pSymFile, "input folder was lost or repeated");
+}
+
+void checkStreams() {
+	{
+		const int32_t legacy[] = {4, 1, 0x12345678, 0};
+		std::ofstream("legacy.up2", std::ios::binary).write(reinterpret_cast<const char*>(legacy), sizeof(legacy));
+		auto file = PatternFile::Read("legacy.up2");
+		int32_t pixels[2]{};
+		check(file->numPat() == 1 && file->extract(reinterpret_cast<char*>(pixels), 1).size() == 1 &&
+		      pixels[0] == legacy[2], "legacy UP data offset");
+	}
+	const char* path = "patterns.up2";
+	auto header = [&](int32_t width, int32_t offset) {
+		const int32_t fields[] = {1, width, 1, offset};
+		std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(fields), sizeof(fields));
+	};
+	header(2, 99);
+	expectError([&] { PatternFile::Read(path); });
+	header(0, 16);
+	expectError([&] { PatternFile::Read(path); });
+	header(2, 16);
+	const uint16_t values[] = {1500, 64000};
+	std::ofstream(path, std::ios::binary | std::ios::app).write(reinterpret_cast<const char*>(values), sizeof(values));
+	auto file = PatternFile::Read(path);
+	uint16_t out[2]{};
+	check(file->numPat() == 1 && file->flipY(), "invalid UP metadata");
+	check(file->extract(reinterpret_cast<char*>(out), 2).size() == 1 &&
+	      out[0] == values[0] && out[1] == values[1], "UP pixels changed");
+	file->setNum(2); // Simulate a file that ended before the final record.
+	expectError([&] { file->extract(reinterpret_cast<char*>(out), 1); });
+	emsphinx::ebsd::BufferedPatternFile buffer;
+	buffer.setShape(2, 1, Bits::U8);
+	buffer.setNum(1);
+	buffer.allocate();
+	buffer.data()[0] = 'x';
+	char copy[2];
+	check(buffer.extract(copy, 1).size() == 1 && copy[0] == 'x' && buffer.extract(copy, 1).empty(),
+	      "buffered pattern cursor");
+}
+}
+
+int main() {
+	H5::Exception::dontPrint();
+	try {
+		for(bool chunked : {false, true}) {
+			checkHdf5<uint8_t>(H5::PredType::NATIVE_UINT8, Bits::U8, 200, chunked);
+			checkHdf5<uint16_t>(H5::PredType::NATIVE_UINT16, Bits::U16, 61000, chunked);
+			checkHdf5<float>(H5::PredType::NATIVE_FLOAT, Bits::F32, -0.125f, chunked);
+		}
+		checkStreams();
+		checkInputPaths();
+	} catch(const H5::Exception& e) {
+		std::cerr << e.getDetailMsg() << '\n';
+		return 1;
+	} catch(const std::exception& e) {
+		std::cerr << e.what() << '\n';
+		return 1;
+	}
+}

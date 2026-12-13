@@ -1,4 +1,5 @@
 #include "util/output_files.hpp"
+#include "util/png.hpp"
 #include "util/sysnames.hpp"
 #include <iostream>
 
@@ -22,6 +23,13 @@ std::string read(const fs::path& file) {
 }
 
 void exercise(const fs::path& dir) {
+	const unsigned char pixel[] = {15, 135, 225, 255};
+	for(unsigned channels = 1; channels <= 4; ++channels) {
+		const auto png = dir / "pixel.png";
+		emsphinx::png::write(pixel, 1, 1, channels, png.string());
+		check(read(png).substr(0, 8) == "\x89PNG\r\n\x1a\n", "invalid PNG signature");
+	}
+	expectError([&] { emsphinx::png::write(pixel, 1, 1, 3, dir.string()); });
 	const auto data = dir / "scan.h5";
 	const auto map = dir / "images" / "map.png";
 	const auto nested = (dir / "data cache" / "subdir").string();

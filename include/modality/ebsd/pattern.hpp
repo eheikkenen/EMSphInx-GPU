@@ -35,7 +35,16 @@
 #ifndef _EBSD_PATTERN_H_
 #define _EBSD_PATTERN_H_
 
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <limits>
 #include <memory>
+#include <numeric>
+#include <stdexcept>
+#include <H5Cpp.h>
+#include "util/sysnames.hpp"
+#include "util/bmp.hpp"
 #include <vector>
 #include <string>
 #include <istream>
@@ -119,110 +128,107 @@ namespace emsphinx {
 				static std::shared_ptr<PatternFile> FromImages(const std::string fmt, const size_t px, const size_t py);
 
 			protected:
-				size_t             num ;//number of patterns
-				size_t             byt ;//bytes per pattern (w * h * bytes/pix)
-				bool               flp ;//do the patterns need to be vertically flipped
-				mutable std::mutex mut ;//mutex for thread safe access to extraction
+				size_t num = 0;
+				bool flp = false;
+				mutable std::mutex mut;
 		};
 
-		//@brief: abstract intermediate class for cases where all patterns are stored contiguously
-		class ContigousPatternFile : public PatternFile {
-			protected:
-				mutable size_t       idx ;//index of next pattern to extract
-				mutable char const * ptr ;//pointer to next pattern to extract
+		// All ordered formats share the same cursor. Advance only after the
+		// complete batch has been read, including a short final batch.
+		class SequentialPatternFile : public PatternFile {
+			mutable size_t next = 0;
+			virtual void readBatch(char* out, size_t first, size_t count) const = 0;
 
 			public:
-				//@brief    : extract the next batch of patterns into a buffer
-				//@param ptr: location to write
-				//@param cnt: maximum number of patterns to extract
-				//@return   : vector of the indices of each pattern extracted (e.g. {0,2,1,3} for the first 4 patterns but out of order)
-				//@note     : implementations should be thread safe (only for other extract calls)
-				std::vector<size_t> extract(char * const out, const size_t cnt) const;
-
-				//@brief: virtual destructor (this is an abstract intermediate class)
-				virtual ~ContigousPatternFile() = 0;
+				std::vector<size_t> extract(char* out, size_t count) const final {
+					std::lock_guard<std::mutex> lock(mut);
+					if(!count || next >= num) return {};
+					count = std::min(count, num - next);
+					if(!imBytes() || count > std::numeric_limits<size_t>::max() / imBytes())
+						throw std::runtime_error("invalid pattern batch size");
+					std::vector<size_t> indices(count);
+					std::iota(indices.begin(), indices.end(), next);
+					readBatch(out, next, count);
+					next += count;
+					return indices;
+				}
 		};
 
-		//@bierf: intermediate class for cases where all patterns are NOT stored contiguously (e.g. individual image file per patterb)
-		class StreamedPatternFile : public PatternFile {
-			protected:
-				//all streamed pattern files need an input source
-				mutable size_t idx;//index of next pattern to extract
-				std::istream&  is ;
+		class BufferedPatternFile : public SequentialPatternFile {
+			std::vector<char> buffer;
+
+			void readBatch(char* out, size_t first, size_t count) const override {
+				if(num > buffer.size() / imBytes()) throw std::runtime_error("incomplete pattern buffer");
+				std::copy_n(buffer.data() + first * imBytes(), count * imBytes(), out);
+			}
 
 			public:
-				//@brief    : extract the next batch of patterns into a buffer
-				//@param ptr: location to write
-				//@param cnt: maximum number of patterns to extract
-				//@return   : vector of the indices of each pattern extracted (e.g. {0,2,1,3} for the first 4 patterns but out of order)
-				//@note     : implementations should be thread safe (only for other extract calls)
-				std::vector<size_t> extract(char * const out, const size_t cnt) const;
-
-				//@brief  : construct a streamed pattern file
-				//@param s: input stream to pull patterns from
-				StreamedPatternFile(std::istream& s) : is(s) {}
-
-				//@brief: virtual destructor (this is an abstract intermediate class)
-				virtual ~StreamedPatternFile() = 0;
+				void allocate() {
+					if(!imBytes() || num > buffer.max_size() / imBytes()) throw std::runtime_error("invalid pattern buffer size");
+					buffer.resize(imBytes() * num);
+				}
+				char* data() {return buffer.data();}
 		};
 
-		//@bierf: abstract intermediate class for cases where all patterns are NOT stored contiguously (e.g. individual image file per patter or chunked hdf5)
-		class ChunkedPatternFile : public PatternFile {
-			public:
-				//@brief: virtual destructor (this is an abstract intermediate class)
-				virtual ~ChunkedPatternFile() = 0;
-		};
+		// Raw and UP files are read in order from an owned stream.
+		class IfStreamedPatternFile : public SequentialPatternFile {
+			mutable std::ifstream input;
 
-	}//ebsd
-
-}//emsphinx
-
-////////////////////////////////////////////////////////////////////////
-//                        Non-abstract Classes                        //
-////////////////////////////////////////////////////////////////////////
-
-#include <fstream>
-
-#include "util/sysnames.hpp"//fileSize
-#include "util/bmp.hpp"
-#include "H5Cpp.h"
-
-namespace emsphinx {
-
-	namespace ebsd {
-
-		//@brief: class to hold all patterns in memory
-		class BufferedPatternFile : public ContigousPatternFile {
-			// std::vector<char> buff;//pattern buffer
+			void readBatch(char* out, size_t, size_t count) const override {
+				const size_t bytes = count * imBytes();
+				if(bytes > std::numeric_limits<std::streamsize>::max() ||
+				   !input.read(out, static_cast<std::streamsize>(bytes)))
+					throw std::runtime_error("incomplete pattern data");
+			}
 
 			public:
-			std::vector<char> buff;//pattern buffer
-				//@brief: allocate buffer using current pattern size + number
-				//@note : buffer is unitialized
-				void allocate() {buff = std::vector<char>(imBytes() * num); ptr = data();}
-
-				//@param : get pointer to underlying buffer
-				//@return: pointer to buffer
-				char* data() {return buff.data();}
+				IfStreamedPatternFile(const std::string& name, size_t width, size_t height, Bits type,
+				                      int64_t offset, bool flip) : input(name, std::ios::binary | std::ios::ate) {
+					setShape(width, height, type);
+					const std::streamoff length = input.tellg();
+					if(offset < 0 || length < offset || !input.seekg(offset))
+						throw std::runtime_error("cannot read pattern data from " + name);
+					num = (length - offset) / imBytes();
+					flp = flip;
+				}
 		};
 
-		//@brief: class to read patterns from an ifstream (this actually performs as well as a memory map on the linux systems tested)
-		class IfStreamedPatternFile : public StreamedPatternFile {
-			std::ifstream ifs ;//underlying file
-			const int64_t fByt;//size of underlying file in bytes
-			//if this class is modified to include pre/post padding bytes it will be significantly more flexible (and can accommodate the oxford format)
+		namespace detail {
+			inline ImageSource::Bits patternBits(const H5::DataType& type) {
+				using Bits = ImageSource::Bits;
+				if(type == H5::PredType::NATIVE_UINT8 ) return Bits::U8;
+				if(type == H5::PredType::NATIVE_UINT16) return Bits::U16;
+				if(type == H5::PredType::NATIVE_FLOAT ) return Bits::F32;
+				throw std::runtime_error("only uint8, uint16, and float HDF5 patterns are supported");
+			}
 
-			public:
-				//@brief     : open a memory mapped pattern file
-				//@param name: name of file to map
-				//@note      : all other members are uninitalized
-				IfStreamedPatternFile(std::string name) : ifs(name, std::ios::in | std::ios::binary), fByt(fileSize(name)), StreamedPatternFile(ifs) {}
+			// Let HDF5 handle both contiguous and chunked layouts. The dataset
+			// keeps its file open. Only the requested patterns enter memory.
+			class Hdf5PatternFile : public SequentialPatternFile {
+				H5::DataSet data;
+				H5::DataType type;
 
-				//@brief   : construct the pointer to the data start from an offset in bytes
-				//@param of: offset to data start in bytes
-				//@note    : sets number of patterns using file size and pattern size
-				void setOffset(const int64_t of);
-		};
+				void readBatch(char* out, size_t first, size_t count) const override {
+					try {
+						const hsize_t start[] = {first, 0, 0};
+						const hsize_t shape[] = {count, height(), width()};
+						auto space = data.getSpace();
+						space.selectHyperslab(H5S_SELECT_SET, shape, start);
+						data.read(out, type, H5::DataSpace(3, shape), space);
+					} catch(const H5::Exception& e) {
+						throw std::runtime_error("failed to read HDF5 patterns: " + e.getDetailMsg());
+					}
+				}
+
+				public:
+					Hdf5PatternFile(const H5::DataSet& source, const hsize_t* dims, bool flip)
+						: data(source), type(data.getDataType()) {
+						setShape(dims[2], dims[1], patternBits(type));
+						num = dims[0];
+						flp = flip;
+					}
+			};
+		}
 
 		//@brief: oxford has enough peculiarities that I've written a separate class for now (it may be worth generalizing the streamed pattern file interface to make this unnecessary)
 		class OxfordPatternFile : public PatternFile {
@@ -267,8 +273,6 @@ namespace emsphinx {
 //                          Implementations                           //
 ////////////////////////////////////////////////////////////////////////
 
-#include <algorithm>
-#include <numeric>
 #include <cctype>
 #include <sstream>
 #include <stack>
@@ -362,27 +366,13 @@ namespace emsphinx {
 		//@param py: height of pattern in pixels
 		//@param bt: bit depth of pixels
 		void PatternFile::setShape(const size_t px, const size_t py, const Bits bt) {
-			bits = bt;//pixel type
-			w    = px;//width of patterns
-			h    = py;//height of patterns
-			switch(bt) {
-				case Bits::U8 : byt = 1; break;
-				case Bits::U16: byt = 2; break;
-				case Bits::F32: byt = 4; break;
-				case Bits::UNK: 
-				default       : throw std::runtime_error("unvalid bit type");
-			}
-			byt *= w * h;
+			bits = bt;
+			const size_t bytes = pixBytes();
+			if(!bytes || !px || !py || px > std::numeric_limits<size_t>::max() / bytes / py)
+				throw std::runtime_error("invalid pattern shape or bit depth");
+			w = px;
+			h = py;
 		}
-
-		//@brief: virtual constructor (this is an abstract intermediate class)
-		ContigousPatternFile::~ContigousPatternFile() {}
-
-		//@brief: virtual constructor (this is an abstract intermediate class)
-		StreamedPatternFile::~StreamedPatternFile() {}
-
-		//@brief: virtual constructor (this is an abstract intermediate class)
-		ChunkedPatternFile::~ChunkedPatternFile() {}
 
 		//@brief     : get pattern info from a file without reading entire thing
 		//@param name: file name to get info from
@@ -397,7 +387,6 @@ namespace emsphinx {
 			num = 0;
 			bit = Bits::UNK;
 			const std::string ext = detail::getFileExt(name);
-			const uint64_t fileBytes = fileSize(name);
 
 			//handle easy types first (these have a header with all required data)
 			if("up1" == ext || "up2" == ext || "ebsp" == ext) {
@@ -407,6 +396,8 @@ namespace emsphinx {
 				num =      pat->numPat   ();
 				bit =      pat->pixelType();
 			} else if("data" == ext) {
+				const auto fileBytes = fileSize(name);
+				if(fileBytes < 0) return false;
 				bit = Bits::F32;
 				num = fileBytes;
 			} else if("h5" == ext || "hdf" == ext || "hdf5" == ext) {
@@ -419,13 +410,7 @@ namespace emsphinx {
 				h   = (int)dims[1];
 				num =      dims[0];
 
-				//determine data type
-				H5::DataType type = dSet.getDataType();
-				if     (type == H5::DataType(H5::PredType::NATIVE_UINT8 )) bit = ImageSource::Bits::U8 ;
-				else if(type == H5::DataType(H5::PredType::NATIVE_UCHAR )) bit = ImageSource::Bits::U8 ;
-				else if(type == H5::DataType(H5::PredType::NATIVE_UINT16)) bit = ImageSource::Bits::U16;
-				else if(type == H5::DataType(H5::PredType::NATIVE_FLOAT )) bit = ImageSource::Bits::F32;
-				if(ImageSource::Bits::UNK == bit) throw std::runtime_error("only uint8, uint16, and float hdf patterns are supported");
+				bit = detail::patternBits(dSet.getDataType());
 			} else {
 				return false;
 			}
@@ -441,7 +426,6 @@ namespace emsphinx {
 		std::shared_ptr<PatternFile> PatternFile::Read(const std::string name, const std::string aux, const size_t px, const size_t py) {
 			//extract extension
 			const std::string ext = detail::getFileExt(name);
-			const uint64_t fileBytes = fileSize(name);
 
 			//read based on file extension
 			if(0 == ext.compare("up1") || 0 == ext.compare("up2")) {
@@ -457,12 +441,10 @@ namespace emsphinx {
 				if((0 != px && px != header.patDim[0]) || (0 != py && py != header.patDim[1])) throw std::runtime_error("patterns aren't expected shape");
 				const Bits b = 0 == ext.compare("up1") ? ImageSource::Bits::U8 : ImageSource::Bits::U16;
 
-				//construct with either ifstream
-				std::shared_ptr<IfStreamedPatternFile> ptr = std::make_shared<IfStreamedPatternFile>(name);//memory map entire file
-				ptr->setShape((size_t)header.patDim[0], (size_t)header.patDim[1], b);
-				ptr->setOffset(header.dStart);
-				ptr->flp = true;//EDAX files need to be flipped
-				return std::shared_ptr<PatternFile>(ptr);
+				// Legacy v0 stores only width and height before the first pattern.
+				if(header.patDim[0] <= 0 || header.patDim[1] <= 0 || header.dStart < (header.vers == 0 ? 8 : 16))
+					throw std::runtime_error("invalid UP pattern header");
+				return std::make_shared<IfStreamedPatternFile>(name, header.patDim[0], header.patDim[1], b, header.dStart, true);
 			} else if(0 == ext.compare("h5") || 0 == ext.compare("hdf") || 0 == ext.compare("hdf5")) {
 				try {
 					//open the dataset and get information
@@ -484,52 +466,7 @@ namespace emsphinx {
 					else if("EMsoft"   == vendor) vendorFlip = true;
 					else throw std::runtime_error("unknown EBSD vendor: " + vendor);
 
-					//determine data type
-					Bits bits = ImageSource::Bits::UNK;
-					H5::DataType type = dSet.getDataType();
-					if     (type == H5::DataType(H5::PredType::NATIVE_UINT8 )) bits = ImageSource::Bits::U8 ;
-					else if(type == H5::DataType(H5::PredType::NATIVE_UCHAR )) bits = ImageSource::Bits::U8 ;
-					else if(type == H5::DataType(H5::PredType::NATIVE_UINT16)) bits = ImageSource::Bits::U16;
-					else if(type == H5::DataType(H5::PredType::NATIVE_FLOAT )) bits = ImageSource::Bits::F32;
-					if(ImageSource::Bits::UNK == bits) throw std::runtime_error("only uint8, uint16, and float hdf patterns are supported");
-
-					//get offset from file start
-					haddr_t offset;
-					try {
-						offset = dSet.getOffset();//get the offset to the dataset start
-					} catch(H5::DataSetIException&) {
-						offset = (haddr_t)-1;//HAADR_UNDEF if not contigous (<0)
-					}
-
-					//try to raw access the dataset
-					H5::DSetCreatPropList props = dSet.getCreatePlist();
-					if(0 == props.getExternalCount()                                               &&   //we can't use a memory map if the dataset references external files
-					   ((H5D_COMPACT == props.getLayout() || H5D_CONTIGUOUS == props.getLayout())) &&   //we can't memory map datasets unless they are contigous in memory
-					   0 != props.getNfilters()                                                    &&   //we can't memory map compressed datasets
-					   offset != (haddr_t)-1                                                         ) {//negative value (HADDR_UNDEF) means that hdf5 couldn't compute the data offset
-						//we can try memory mapping the file
-						try {
-							std::shared_ptr<IfStreamedPatternFile> ptr = std::make_shared<IfStreamedPatternFile>(name);//memory map entire file
-							ptr->setShape((size_t)dims[2], (size_t)dims[1], bits);
-							ptr->setOffset(dSet.getOffset());
-							ptr->setNum((size_t)dims[0]);
-							ptr->flp = vendorFlip;
-							return std::shared_ptr<PatternFile>(ptr);
-						} catch (...) {
-							//fall back to normal hdf5 reading if we failed
-						}
-					}
-
-					//if we made it this far we either can't get raw access or failed to do so
-					//just read entire dataset into memory (it may be good to add a ChunkedPatternFile derived option for large files)
-					std::shared_ptr<BufferedPatternFile> ptr = std::make_shared<BufferedPatternFile>();
-					ptr->setShape((size_t)dims[2], (size_t)dims[1], bits);
-					ptr->setNum((size_t)dims[0]);
-					ptr->allocate();
-					dSet.read((void*)ptr->data(), H5::PredType::NATIVE_UINT8);
-					ptr->flp = vendorFlip;
-					return std::shared_ptr<PatternFile>(ptr);
-
+					return std::make_shared<detail::Hdf5PatternFile>(dSet, dims, vendorFlip);
 				} catch (H5::Exception& e) {//convert hdf5 exceptions into std::exception
 					std::ostringstream ss;
 					ss << "H5 error attempting to read EBSD patterns:\n";
@@ -540,29 +477,9 @@ namespace emsphinx {
 					throw std::runtime_error(ss.str());
 				}
 			} else if(0 == ext.compare("data")) {
-				//raw 32bit float patterns with no header, construct with ifstream
-				std::shared_ptr<IfStreamedPatternFile> ptr = std::make_shared<IfStreamedPatternFile>(name);//memory map entire file
-				ptr->setShape(px, py, Bits::F32);
-				ptr->setOffset(0);
-				ptr->flp = false;
-				return std::shared_ptr<PatternFile>(ptr);
-			} else if(0 == ext.compare("ebsp")) {//oxford raw pattern format
-				//the format for this reader was parsed from the dream3d reader in OxfordReader.cpp
-				// const std::string ext2 = detail::getFileExt(aux);
-				// if(0 != ext2.compare("dat")) throw std::runtime_error(name + " doesn't have associated `dat' file");
-				//there is a binary ctf type file in the associated .dat file
-				//for each pixel in the orientation map there are 25 bytes in a planar format:
-				//  -uint8_t : phase
-				//  -3x float: euler angles
-				//  -float   : MAD
-				//  -uint8_t : BC
-				//  -uint8_t : BS
-				//  -uint8_t : bands
-				//  -uint8_t : unknown
-				//  -float   : unknown
-				//with first numPat bytes with the phase of each pixel, then 12*numPat bytes with eulers, etc
-				std::shared_ptr<OxfordPatternFile> ptr = std::make_shared<OxfordPatternFile>(name);
-				return ptr;
+				return std::make_shared<IfStreamedPatternFile>(name, px, py, Bits::F32, 0, false);
+			} else if(ext == "ebsp") {
+				return std::make_shared<OxfordPatternFile>(name);
 			}
 			throw std::runtime_error("couldn't find EBSD pattern reader for '" + name + "'");
 		}
@@ -661,9 +578,10 @@ namespace emsphinx {
 			std::string name;//location to write filename
 			for(size_t j = 0; j < py; j++) {
 				for(size_t i = 0; i < px; i++) {
-					const size_t bytes = std::snprintf(NULL, 0, fmt.data(), i, j) + 1;//how much space will it take to create the string (+ null character)
-					if(bytes > name.size()) name.resize(bytes);
-					std::snprintf(&name[0], name.size(), fmt.data(), i, j);
+					const int length = std::snprintf(nullptr, 0, fmt.c_str(), i, j);
+					if(length < 0) throw std::runtime_error("invalid image file name");
+					name.resize(length);
+					std::snprintf(name.data(), name.size() + 1, fmt.c_str(), i, j);
 					fileNames.push_back(name);
 				}
 			}
@@ -676,11 +594,11 @@ namespace emsphinx {
 				bmp::Header hdr;
 				{
 					std::ifstream is(fileNames.front(), std::ios::in | std::ios::binary);
-					hdr.read(is);
+					if(!is || !hdr.read(is)) throw std::runtime_error("failed to read bitmap header");
 				}
 
 				//parse shape etc
-				std::shared_ptr<BufferedPatternFile> ptr = std::make_shared<BufferedPatternFile>();
+				auto ptr = std::make_shared<BufferedPatternFile>();
 				const size_t bitCount = hdr.bitCount;
 				switch(bitCount) {
 					case 8 : break;
@@ -696,71 +614,24 @@ namespace emsphinx {
 				char* buff = ptr->data();
 
 				//loop over images reading
-				for(const std::string nm : fileNames) {
+				for(const auto& nm : fileNames) {
 					//open file and read header
 					std::ifstream is(nm, std::ios::in | std::ios::binary);
-					hdr.read(is);
+					if(!is || !hdr.read(is)) throw std::runtime_error("failed to read bitmap header");
 
 					//make sure the pattern size is the same
 					if(hdr.width != ptr->width() || hdr.height != ptr->height()) throw std::runtime_error("pattern shape mismatch");
 					if(hdr.bitCount != bitCount) throw std::runtime_error("pattern bitdepth mismatch");
 
 					//read the pattern
-					hdr.readImage(is, buff, true);
+					if(!hdr.readImage(is, buff, true)) throw std::runtime_error("failed to read bitmap data");
 					buff += imBytes;
 				}
 
-				std::ofstream os("test.raw", std::ios::out | std::ios::binary);
-				os.write(ptr->data(), ptr->imBytes() * fileNames.size());
-
-				//return upcasted pointer
-				return std::shared_ptr<PatternFile>(ptr);
+				return ptr;
 			}
 
 			throw std::runtime_error("couldn't find reader for '" + name + "' (currently only bmp images are supported)");
-		}
-
-		//@brief    : extract the next batch of patterns into a buffer
-		//@param ptr: location to write
-		//@param cnt: maximum number of patterns to extract
-		//@return   : index of first and last pattern extract (exlusive so second - first patterns were extracted)
-		//@note     : implementations should be thread safe (only for other extract calls)
-		std::vector<size_t> ContigousPatternFile::extract(char * const out, const size_t cnt) const {
-			std::lock_guard<std::mutex> lock(mut);//only 1 thread can get patterns at once
-			const size_t numExt = std::min(numPat() - idx, cnt);//determine how many patterns we can extract
-			char const * const ptrNew = ptr + numExt * imBytes();//get end of range to copy
-			std::copy(ptr, ptrNew, out);//copy patterns to output
-			std::vector<size_t> res(numExt);//build vector to hold extraction index list
-			std::iota(res.begin(), res.end(), idx);//fill index list
-			idx += numExt;//update index of next patterns
-			ptr = ptrNew;//update pointer to next pattern
-			if(idx == numPat()) ptr = 0;//we've run out of patterns
-			return res;
-		}
-
-		//@brief    : extract the next batch of patterns into a buffer
-		//@param ptr: location to write
-		//@param cnt: maximum number of patterns to extract
-		//@return   : vector of the indices of each pattern extracted (e.g. {0,2,1,3} for the first 4 patterns but out of order)
-		//@note     : implementations should be thread safe (only for other extract calls)
-		std::vector<size_t> StreamedPatternFile::extract(char * const out, const size_t cnt) const {
-			std::lock_guard<std::mutex> lock(mut);//only 1 thread can get patterns at once
-			const size_t numExt = std::min(numPat() - idx, cnt);//determine how many patterns we can extract
-			const size_t readBytes = numExt * imBytes();//get end of range to copy
-			is.read(out, readBytes);//read from istream into the output
-			std::vector<size_t> res(numExt);//build vector to hold extraction index list
-			std::iota(res.begin(), res.end(), idx);//fill index list
-			idx += numExt;//update index of next patterns
-			return res;
-		}
-
-		//@brief   : construct the pointer to the data start from an offset in bytes
-		//@param of: offset to data start in bytes
-		//@note    : sets number of patterns using file size and pattern size
-		void IfStreamedPatternFile::setOffset(const int64_t of) {
-			num = size_t( (fByt - of) / imBytes() );
-			ifs.seekg(of);
-			idx = 0;
 		}
 
 		//@brief     : open an oxford pattern file and get order

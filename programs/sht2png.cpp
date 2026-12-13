@@ -41,30 +41,7 @@
 #include "util/image.hpp"//bilinear interpolation
 #include "portability/runtime.hpp"
 
-#define MINIZ_NO_STDIO
-#define MINIZ_NO_TIME
-#define MINIZ_NO_ZLIB_APIS
-#include "miniz/miniz.c"
-
-//@brief     : write a gray or rgb image to a png
-//@param im  : image to write
-//@param w   : image width
-//@param h   : image height
-//@param samp: samples per pixel (1 for gray, 3 for rgb)
-//@param name: file name to write to (*.png)
-void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, std::string name) {
-	//convert to png in memory
-	size_t pngSize = 0;
-	const mz_uint compr = MZ_BEST_COMPRESSION;//compression level [0,10]
-	const mz_bool flip  = MZ_FALSE;//flip the image?
-	void *pPNG_data = tdefl_write_image_to_png_file_in_memory_ex((void*)im, (int)w, (int)h, (int)samp, &pngSize, compr, flip);
-	if(!pPNG_data) throw std::runtime_error("failed to create PNG image");
-
-	//write to file
-	std::ofstream os(name, std::ios::out | std::ios::binary);
-	os.write((char*)pPNG_data, pngSize);
-	mz_free(pPNG_data);//cleanup memory allocated by png creation
-}
+#include "util/png.hpp"
 
 int main(int argc, char *argv[]) {
 	emsphinx::Runtime runtime(argc, argv);
@@ -108,7 +85,7 @@ int main(int argc, char *argv[]) {
 			std::copy(nh8.begin() + r * dim, nh8.begin() + (r+1) * dim, hconcat.begin() + r * dim * 2       );
 			std::copy(sh8.begin() + r * dim, sh8.begin() + (r+1) * dim, hconcat.begin() + r * dim * 2 + dim );
 		}
-		writePng(hconcat.data(), dim * 2, dim, 1, argv[2]);//write square legendre image
+		emsphinx::png::write(hconcat.data(), dim * 2, dim, 1, argv[2]);//write square legendre image
 
 		//reinterpolate square lambert master pattern
 		//we could synthesize directly onto the lambert grid but this is a little easier with existing code
@@ -174,7 +151,7 @@ int main(int argc, char *argv[]) {
 				std::copy(nh8.begin() + r * dim * 2, nh8.begin() + (r+1) * dim * 2, hconcat.begin() + r * dim * 4           );
 				std::copy(sh8.begin() + r * dim * 2, sh8.begin() + (r+1) * dim * 2, hconcat.begin() + r * dim * 4 + dim * 2 );
 			}
-			writePng(hconcat.data(), dim * 2, dim, 2, argv[3]);//write square legendre image
+			emsphinx::png::write(hconcat.data(), dim * 2, dim, 2, argv[3]);//write square legendre image
 		}
 
 		//now read in the raw SHT file and print header information

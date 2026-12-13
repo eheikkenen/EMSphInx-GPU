@@ -233,7 +233,7 @@ EbsdNamelistWizard::~EbsdNamelistWizard() {
 
 void EbsdNamelistWizard::setNamelist(emsphinx::ebsd::Namelist& n) {
 	//set pattern file
-	wxFileName fn(n.ipath + n.patFile);
+	wxFileName fn(n.patFile);
 	m_patLoadPan->setAux(n.patName);
 	m_patLoadPan->SetFile(fn);
 	if(!m_patLoadPan->hasW()) m_patLoadPan->setW(n.patDims[0]);

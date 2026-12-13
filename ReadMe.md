@@ -29,6 +29,10 @@ The tests include a comparison of synthetic EBSD scans. For experimental
 data, see the [benchmark instructions](test/benchmark/README.md). Initial
 runs can take longer while FFTW plans transforms.
 
+- For an offline CPU build, supply local sources with
+  `FETCHCONTENT_SOURCE_DIR_SHTFILE`, `EMSPHINX_FFTW_SOURCE_DIR` and
+  `EMSPHINX_HDF5_SOURCE_DIR`. Use the pinned SHTfile revision `e49ad6b`
+  so the version written into the generated header matches the source.
 - To use installed libraries, set `-DEMSPHINX_BUILD_FFTW=OFF` and
   `-DEMSPHINX_BUILD_HDF5=OFF`. Supply `FFTW_ROOT` and `HDF5_ROOT` as CMake
   paths for installations outside the system search path.
@@ -69,7 +73,8 @@ as the static target `emsphinx_cuda`. Link programs in this build to
 definitions. The [C++ interface](include/portability/accelerator.hpp)
 keeps CUDA types and kernel launches out of FFT and spherical correlation
 code. Each worker has its own FFT plan and reuses the phase's read-only
-tables. CPU-only builds require no extra library.
+tables. Both builds use the shared PNG encoder in `emsphinx_png` for scan
+maps, diagrams and `sht2png`. The indexing target links it automatically.
 
 ### Running a scan from C++
 
@@ -86,6 +91,19 @@ on the calling thread. Progress counts selected patterns only. To cancel,
 point `stop` at an atomic flag that stays alive throughout the call. Workers
 finish their current batches before returning. A cancelled scan leaves existing
 results intact.
+
+### Reading patterns
+
+Use `PatternFile::Read` to open a scan and `extract` to read the next
+batch. The returned indices identify the corresponding scan pixels.
+HDF5 inputs are read by batch, including chunked datasets. The reader
+preserves the native unsigned 8-bit, unsigned 16-bit or float pixel type.
+An incomplete read raises an error before the cursor advances.
+
+For custom C++ readers, derive from `SequentialPatternFile` and implement
+`readBatch` for ordered data, or implement `PatternFile::extract` for
+reordered data. This replaces the old contiguous, streamed and chunked
+helper classes. The unused `ThreadedIqCalc` helper has been removed.
 
 ### Saving results
 

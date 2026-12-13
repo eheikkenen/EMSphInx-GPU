@@ -32,56 +32,30 @@
  *                                                                     *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include "util/timer.hpp"
 #include <iostream>
-#include "portability/runtime.hpp"
-
-//@brief : check if timer works
-//@return: true / false if tests pass / fail
-bool testTimer(std::ostream& os);
+#include <sstream>
 
 int main() {
-	int argc = 0;
-	char** argv = nullptr;
-	ex_init(argc, argv);
-	bool pass = testTimer(std::cout);
-	ex_finalize();
-	return pass ? EXIT_SUCCESS : EXIT_FAILURE;
-}
-
-#include <thread>
-#include <vector>
-#include <numeric>
-#include <cmath>
-
-#include "util/timer.hpp"
-
-//@brief : check if timer works
-//@return: true / false if tests pass / fail
-bool testTimer(std::ostream& os) {
-	Timer::Timer t;//build a timer
-	std::vector<double> times(3);//build space to store timing results (3 trials)
-	for(size_t ms = 8; ms < 4096; ms *= 2) {
-		//convert from ms to fractional seconds and print info
-		const double dMs = double(ms) / 1000;
-		os << "testing " << times.size() << " * " << dMs << "s: ";
-		os.flush();
-
-		//time sleep for a few runs
-		for(double& v : times) {
-			t.poll();
-			std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-			v = t.poll();
+	using Clock = std::chrono::high_resolution_clock;
+	using Seconds = std::chrono::duration<double>;
+	Timer::Timer timer;
+	// Check the recorded interval against the surrounding clock reads.
+	// Sleep duration varies with scheduling, particularly during parallel tests.
+	for(int ms = 8; ms < 4096; ms *= 2) {
+		const auto start = Clock::now() - std::chrono::milliseconds(ms);
+		timer.set(start);
+		const auto before = Clock::now();
+		const double elapsed = timer.poll(false);
+		const auto after = Clock::now();
+		if(elapsed < Seconds(before - start).count() || elapsed > Seconds(after - start).count() || timer.tp != start) {
+			std::cerr << "wrong interval for " << ms << " ms\n";
+			return 1;
 		}
-		double v = std::accumulate(times.cbegin(), times.cend(), 0.0) / times.size();
-
-		//print result and check
-		std::cout << v << '\n';
-		if(std::fabs(dMs - v) * 1000 > 6) {
-			os << "error outside of 4ms tolerance\n";
-			return false;
-		}
+		const double reset = timer.poll();
+		if(reset != Seconds(timer.tp - start).count() || timer.tp < after) return 1;
 	}
-
-	//if we made it this far all tests passed
-	return true;
+	std::ostringstream text;
+	Timer::Timer::PrintSeconds(90061, text);
+	return text.str() == "1:01:01:01" ? 0 : 1;
 }

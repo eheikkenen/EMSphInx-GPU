@@ -46,6 +46,8 @@ namespace emsphinx {
 	class ImageSource {
 
 		public:
+			virtual ~ImageSource() = default;
+
 			//possible pixel types
 			enum class Bits {
 				UNK = 0 ,//unknown
@@ -86,9 +88,9 @@ namespace emsphinx {
 			virtual std::vector<size_t> extract(char * const out, const size_t cnt) const = 0;
 
 		protected:
-			Bits               bits;//pixel type
-			size_t             w   ;//width of image
-			size_t             h   ;//height of image
+			Bits               bits = Bits::UNK;//pixel type
+			size_t             w = 0;//width of image
+			size_t             h = 0;//height of image
 	};
 
 	//@brief: abstract base class to preprocess images

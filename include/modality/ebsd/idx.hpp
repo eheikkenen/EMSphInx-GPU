@@ -35,38 +35,12 @@
 #ifndef _EBSD_IDX_H_
 #define _EBSD_IDX_H_
 
-#define MINIZ_NO_STDIO
-#define MINIZ_NO_TIME
-#define MINIZ_NO_ZLIB_APIS
-#include "miniz/miniz.c"
+#include "util/png.hpp"
 
 #include <fstream>
 #include <iomanip>
 #include <shared_mutex>
-
-//@brief     : write a gray or rgb image to a png
-//@param im  : image to write
-//@param w   : image width
-//@param h   : image height
-//@param samp: samples per pixel (1 for gray, 3 for rgb)
-//@param name: file name to write to (*.png)
-void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, std::string name) {
-	//convert to png in memory
-	size_t pngSize = 0;
-	const mz_uint compr = MZ_BEST_COMPRESSION;//compression level [0,10]
-	const mz_bool flip  = MZ_FALSE;//flip the image?
-	void *pPNG_data = tdefl_write_image_to_png_file_in_memory_ex((void*)im, (int)w, (int)h, (int)samp, &pngSize, compr, flip);
-	if(!pPNG_data) throw std::runtime_error("failed to create PNG image");
-
-	//write to file
-	std::ofstream os(name, std::ios::out | std::ios::binary);
-	os.write((char*)pPNG_data, pngSize);
-	mz_free(pPNG_data);
-	os.close();
-	if(!os) throw std::runtime_error("failed to write PNG: " + name);
-}
-
-#include <atomic>
+#include <memory>
 #include <vector>
 #include <functional>
 #include <utility>
@@ -139,36 +113,6 @@ namespace emsphinx {
 			template<class Pixel> size_t indexBatch(size_t id, size_t count);
 			size_t writeBatch(const std::vector<size_t>& indices, const Result<Real>* results);
 			void save(H5::H5File& file, const detail::ScanOutputs& output, std::time_t start, std::time_t end, double seconds);
-		};
-
-		//@brief: helper to compute image quality in parallel
-		template <typename Real>
-		class ThreadedIqCalc {
-			ThreadPool                                                      pool ;//worker threads
-			std::vector< std::shared_ptr< image::ImageQualityCalc<Real> > > calcs;//image quality calculators
-			std::vector<                  std::vector<char>               > buffs;//pattern read buffers
-			std::vector<                  std::vector<Real>               > dBufs;//pattern conversion buffers
-			std::atomic<int64_t>                                            cmplt;//count of completed patterns
-
-			public:
-				//@brief     : construct a threaded IQ calculator
-				//@param nThd: number of worker threads
-				ThreadedIqCalc(const size_t nThd = std::max<size_t>(ThreadPool::Concurrency() / 2, 1)) : pool(nThd), calcs(nThd), buffs(nThd), dBufs(nThd) {cmplt.store(-1);}
-
-				//@brief: destructor cancels work immediatley (you must keep the object in scope long enough for completion)
-				~ThreadedIqCalc() {pool.clear();}
-
-				//@brief    : set the pattern file and start computing (non-blocking)
-				//@param pat: patterns to compute for
-				//@param iq : vector to start writing image quality
-				//@param upd: callback function for updates (called once when calculations have started and once when all calculations are queued)
-				void start(std::shared_ptr<PatternFile> pat, std::vector<Real>& iq, std::function<void()> upd = NULL);
-
-				//@brief        : wait for the thread pool to finish
-				//@param timeout: how long to wait
-				//@return       : number of completed patterns (-1 for unstarted)
-				template <class Rep, class Period = std::ratio<1> >
-				int64_t wait(std::chrono::duration<Rep, Period> timeout) const {pool.waitAll(timeout); return cmplt.load();}
 		};
 
 		template <typename Real>
@@ -254,13 +198,13 @@ namespace emsphinx {
 			om.assign(phases.size() + extraScans, newOm);
 
 			//build image processor
-			std::unique_ptr< PatternProcessor<Real> > prc(new PatternProcessor<Real>());
+			auto prc = std::make_unique<PatternProcessor<Real>>();
 			prc->setSize(geom.w, geom.h, nml.circRad, nml.gausBckg, nml.nRegions);
 
 			//build back projector
 			const size_t gridDim = nml.bw + (nml.bw % 2 == 0 ? 3 : 2);
 			std::array<Real, 4> quNp = geom.northPoleQuat();
-			std::unique_ptr< BackProjector<Real> > prj(new BackProjector<Real>(geom, gridDim, std::sqrt(Real(2)), quNp.data()));
+			auto prj = std::make_unique<BackProjector<Real>>(geom, gridDim, std::sqrt(Real(2)), quNp.data());
 
 			//build cross correlators
 			std::vector< std::unique_ptr< sphere::PhaseCorrelator<Real> > > corrs;
@@ -282,15 +226,15 @@ namespace emsphinx {
 					std::transform(sph.cbegin(), sph.cend(), sph.cbegin(), sph.begin(), std::multiplies<Real>());//square function
 
 					sht.analyze(sph.data(), flm2.data());//compute SHT(function^2)
-					std::unique_ptr< sphere::NormalizedCorrelator<Real> > pCorr(new sphere::NormalizedCorrelator<Real>((int)nml.bw, p.data(), flm2.data(), p.mirror(), p.nFold(), mlm.data() ) );//build correlator
-					corrs.push_back( std::move( pCorr ) );
+					corrs.push_back(std::make_unique<sphere::NormalizedCorrelator<Real>>(
+						static_cast<int>(nml.bw), p.data(), flm2.data(), p.mirror(), p.nFold(), mlm.data()));
 				}
 			} else {
 				//build unnormalized spherical cross correlators
 				for(const MasterSpectra<Real>& p : phases) {
-					std::shared_ptr< std::vector< std::complex<Real> > > flm = std::make_shared< std::vector< std::complex<Real> > >(p.data(), p.data() + nml.bw * nml.bw);//copy harmonics into shared pointer
-					std::unique_ptr< sphere::UnNormalizedCorrelator<Real> > pCorr(new sphere::UnNormalizedCorrelator<Real>((int)nml.bw, flm, p.mirror(), p.nFold() ) );//build correlator
-					corrs.push_back( std::move( pCorr ) );
+					auto flm = std::make_shared<std::vector<std::complex<Real>>>(p.data(), p.data() + nml.bw * nml.bw);//copy harmonics into shared pointer
+					corrs.push_back(std::make_unique<sphere::UnNormalizedCorrelator<Real>>(
+						static_cast<int>(nml.bw), flm, p.mirror(), p.nFold()));
 				}
 			}
 
@@ -367,8 +311,8 @@ namespace emsphinx {
 			std::vector<uint8_t> xcMap  = image::to8Bit(om.front().metric.data(), om.front().metric.size());
 			std::vector<uint8_t> iqMap  = image::to8Bit(om.front().imQual.data(), om.front().imQual.size());
 			if(!output.vendor.empty()) om.front().write(output.vendor);
-			if(!output.ipf.empty()) writePng(ipfMap.data(), om.front().width, om.front().height, 3, output.ipf);
-			if(!output.quality.empty()) writePng(xcMap.data(), om.front().width, om.front().height, 1, output.quality);
+			if(!output.ipf.empty()) png::write(ipfMap.data(), om.front().width, om.front().height, 3, output.ipf);
+			if(!output.quality.empty()) png::write(xcMap.data(), om.front().width, om.front().height, 1, output.quality);
 
 			//write all scans to HDF5
 			size_t padNum = (size_t) ceil(std::log10(om.size()+1));//how many digits does the longest number take
@@ -492,59 +436,6 @@ namespace emsphinx {
 				++completed;
 			}
 			return completed;
-		}
-
-		//@brief    : set the pattern file and start computing (non-blocking)
-		//@param pat: pattern file to set
-		//@param iq : vector to start writing image quality
-		//@param upd: callback function for updates (called once when calculations have started and once when all calculations are queued)
-		template <typename Real>
-		void ThreadedIqCalc<Real>::start(std::shared_ptr<PatternFile> pat, std::vector<Real>& iq, std::function<void()> upd) {
-			//build calculators
-			const size_t batSz = 10;//arbitrarily set batch size for now
-			calcs.front() = std::make_shared< image::ImageQualityCalc<Real> >(pat->width(), pat->height());//build a single image calculator
-			for(size_t i = 1; i < calcs.size(); i++) calcs[i] = std::make_shared< image::ImageQualityCalc<Real> >(*calcs.front());//copy the rest
-			for(size_t i = 0; i < calcs.size(); i++) {//allocate buffers
-				buffs[i].resize(batSz * pat->imBytes ());
-				dBufs[i].resize(        pat->numPix  ());
-			}
-
-			//compute number of batches
-			const size_t totNm = pat->numPat();
-			size_t batches = totNm / batSz;//how many batches are needed
-			if(batches * batSz < totNm) ++batches;//extra batch for leftovers
-
-			//build a work item to process a single batch
-			std::function<void(size_t)> work = [batSz,pat,&iq,this](const size_t id) {
-				//extract a batch of patterns and get pointer to first pattern
-				const std::vector<size_t> indices = pat->extract(this->buffs[id].data(), batSz);
-				const size_t bytes = pat->imBytes();
-				char const * ptr = this->buffs[id].data();
-
-				//loop over patterns computing image quality
-				for(const size_t i : indices) {//loop over indices to index (may not be contiguous or in order)
-					switch(pat->pixelType()) {//convert pattern to double
-						case PatternFile::Bits::UNK: std::fill(this->dBufs[id].begin(), this->dBufs[id].end(), 0); break;
-						case PatternFile::Bits::U8 : std::copy((uint8_t  const*)ptr, (uint8_t  const*)(ptr+bytes), this->dBufs[id].begin()); break;
-						case PatternFile::Bits::U16: std::copy((uint16_t const*)ptr, (uint16_t const*)(ptr+bytes), this->dBufs[id].begin()); break;
-						case PatternFile::Bits::F32: std::copy((float    const*)ptr, (float    const*)(ptr+bytes), this->dBufs[id].begin()); break;
-					}
-					iq[i] = this->calcs[id]->compute(this->dBufs[id].data());//compute image quality
-					(this->cmplt)++;//increment count
-					ptr += bytes;//move to next pattern
-				}
-			};
-
-			//queue work
-			cmplt.store(0);//we haven't finished any patterns
-			iq.resize(totNm);//make sure there is space to write outputs
-			if(NULL != upd) upd();
-			for(size_t i = 0; i < batches; i++) {//loop over batches
-				const size_t start = i * batSz;//first pattern
-				const size_t end = std::min(start + batSz, pat->numPat());//last pattern
-				pool.schedule(std::bind(work, std::placeholders::_1));//queue computatino
-			}
-			if(NULL != upd) upd();
 		}
 
 	}//ebsd

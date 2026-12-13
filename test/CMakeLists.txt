@@ -38,8 +38,10 @@
 
 # high level tests
 add_executable(TestEBSP   ${CMAKE_CURRENT_LIST_DIR}/ebsp.cpp      )
+add_executable(TestPattern ${CMAKE_CURRENT_LIST_DIR}/pattern.cpp)
 add_executable(TestIndexingRun ${CMAKE_CURRENT_LIST_DIR}/ebsd_run.cpp)
 add_executable(TestOutputFiles ${CMAKE_CURRENT_LIST_DIR}/output_files.cpp)
+target_link_libraries(TestOutputFiles PRIVATE emsphinx_png)
 add_executable(TestDict   ${CMAKE_CURRENT_LIST_DIR}/dict.cpp      )
 add_executable(TestDiag   ${CMAKE_CURRENT_LIST_DIR}/diagram.cpp   )
 
@@ -68,7 +70,7 @@ add_executable(TestHM     ${CMAKE_CURRENT_LIST_DIR}/xtal/hm.cpp        )
 foreach(target IN ITEMS TestXCorr TestDict TestDiag)
     target_link_libraries(${target} PRIVATE EMSphInx::indexing)
 endforeach()
-foreach(target IN ITEMS TestEBSP TestNML)
+foreach(target IN ITEMS TestEBSP TestPattern TestNML)
     target_link_libraries(${target} PRIVATE emsphinx_runtime emsphinx_hdf5)
 endforeach()
 foreach(target IN ITEMS TestSquare TestFFT)
@@ -80,7 +82,7 @@ foreach(target IN ITEMS TestWigner TestBase64 TestLinAlg TestThread TestTimer Te
 endforeach()
 
 # TestDict and TestDiag are standalone tools, not self-checking tests.
-set(unit_tests TestEBSP TestWigner TestSquare TestXCorr TestBase64 TestLinAlg TestThread
+set(unit_tests TestEBSP TestPattern TestWigner TestSquare TestXCorr TestBase64 TestLinAlg TestThread
                TestTimer TestColor TestNML TestFFT TestOptions TestRot TestQuat TestSym TestPos TestHM TestIndexingRun TestOutputFiles)
 foreach(target IN LISTS unit_tests)
     # Each test can generate its own FFTW wisdom and temporary data.
