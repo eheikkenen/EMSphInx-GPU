@@ -146,6 +146,10 @@ when at least one group fits. Explicit sizes are preserved. To measure both
 settings on a representative region, see [tuning the worker count and
 batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
 
+- Leave `EMSPHINX_GRID_SIDE=0` (default) to keep the established rotation
+  grid. An explicit side changes the orientations sampled at the same
+  bandwidth. The [experimental grid tuner](test/benchmark/README.md#compare-rotation-grids)
+  times candidate grids and checks their results against the default.
 - `EMSPHINX_GPU_GN_PRE` (default: `1`): set `0` to disable fused shared-memory `gn` spectrum path.
 - `EMSPHINX_CUFFT_FULL3D` (default: `1`): set `0` to disable full 3D inverse and use separable inverse.
 - `EMSPHINX_GPU_TPB` (default: `256`): CUDA thread-block size for spectrum kernels (`32` to `1024`, multiple of 32).

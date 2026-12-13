@@ -80,6 +80,8 @@ the compiled CUDA backend and the shared CLI and GUI runner. The
 titanium indexing, CPU and GPU agreement, and output failure tests.
 The [phase 5 measurements](phase-5.md) cover independent alpha and beta
 scans, CPU work per pattern, tuning and mixed precision.
+The [phase 6 measurements](phase-6.md) cover symmetry, rotation grids,
+CUDA memory use and an experimental single-precision GPU search.
 
 Run from the repository root using Python 3.8 or newer. Each `--case`
 sets bandwidth, worker count and batch size. A batch size of zero enables
@@ -156,6 +158,43 @@ keeps the original scan selection and paths, including output filenames.
 Check those destinations before running it and resolve relative paths from
 the same working directory as the original. The best settings can change
 with scan size, bandwidth, symmetry and other GPU workloads.
+
+## Compare rotation grids
+
+For a single master, use the CUDA tuner to test rotation grids at the
+namelist bandwidth. The grid samples the orientation search. Changing
+it can move the starting point of refinement to a different peak.
+Keep the default grid for routine indexing.
+
+```sh
+python3 -B scripts/tune_grid.py /path/to/scan.nml build-validation/grids \
+  --cuda build-validation/gpu/IndexEBSD \
+  --compare build-validation/cpu/test/compare_ebsd \
+  --roi 0 0 548 8 --repeats 3 --verify-full
+```
+
+Choose a fresh output directory. The script reads the master's Z rotation
+order and the default side from a double-precision reference run. It
+shortlists nearby FFT sizes using the number of active orders and the
+period of the sampled rotation. Use repeated `--side N` arguments to
+supply your own candidates. Each side must cover at least
+`2 * bandwidth - 1` samples.
+
+One warm-up per grid precedes timed rounds in randomized order. The
+script rejects a grid as soon as an output fails comparison against the
+default. It ranks survivors by median indexing rate. With `--verify-full`,
+a faster alternative must also pass on the original scan selection.
+This preserves any mask already in the input. Omitting `--roi` runs
+every trial on that original selection.
+
+`grid.json` records the recommendation, test region and failed runs.
+The script leaves the namelist and runtime defaults unchanged. An ROI-only
+result is provisional. Recheck after changing the master, bandwidth,
+dataset or hardware. To reproduce a specific candidate, use
+`--grid-side N` with `scripts/benchmark.py` or set `EMSPHINX_GRID_SIDE=N`
+for a single IndexEBSD invocation. An unset value or zero restores the
+default. All alternate sides tested on the [titanium scan](phase-6.md)
+failed the numerical limits.
 
 ## Trace CUDA activity
 
