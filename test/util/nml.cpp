@@ -105,7 +105,7 @@ namespace nml {
 		testList += " vBools   = .true., .false., .false.,\n";
 		testList += " vInts    = 1, 2, 3 , 4,\n";
 		testList += " vDoubles = 1, 2, 3., 4,\n";//a mix of doubles/integers should be cast up to doubles
-		testList += " vStrs    = 'abc', '123', 'XYZ', '!@#',\n";
+		testList += " vStrs    = 'abc', '123', 'second phase.sht', '!@#',\n";
 
 		////////////////////////////////////////////////////////////////////////
 		//                                                                    //
@@ -195,7 +195,7 @@ namespace nml {
 		}
 
 		//check strings parsing
-		if("abc" != sVec[0] || "123" != sVec[1] || "XYZ" != sVec[2] || "!@#" != sVec[3]) {
+		if("abc" != sVec[0] || "123" != sVec[1] || "second phase.sht" != sVec[2] || "!@#" != sVec[3]) {
 			os << "failed to extract string vec from namelist\n";
 			return false;
 		}

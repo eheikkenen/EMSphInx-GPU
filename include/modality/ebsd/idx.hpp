@@ -63,7 +63,6 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 }
 
 #include <atomic>
-#include <mutex>
 #include <vector>
 #include <functional>
 #include <utility>
@@ -77,110 +76,10 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 #include "modality/ebsd/detector.hpp"
 #include "idx/indexer.hpp"
 
-#ifdef EMSPHINX_USE_KOKKOS
-#include <Kokkos_Core.hpp>
-#endif
-
 namespace emsphinx {
 
 	namespace ebsd {
 
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-		template <typename Real>
-		struct DeviceOrientationMaps {
-			Kokkos::View<Real***>   qu    ;//[map][pixel][wxyz]
-			Kokkos::View<Real**>    metric;//[map][pixel]
-			Kokkos::View<Real**>    imQual;//[map][pixel]
-			Kokkos::View<uint8_t**> phase ;//[map][pixel]
-		};
-
-		template <typename Real>
-		struct DeviceApplyBuffers {
-			using IdxView = Kokkos::View<size_t*>;
-			using MskView = Kokkos::View<char*>;
-			using QuView  = Kokkos::View<Real***>;
-			using MtView  = Kokkos::View<Real**>;
-			using IqView  = Kokkos::View<Real**>;
-			using PhView  = Kokkos::View<int**>;
-
-			IdxView dIdx;
-			MskView dMsk;
-			QuView  dQu ;
-			MtView  dMt ;
-			IqView  dIq ;
-			PhView  dPh ;
-
-			typename IdxView::HostMirror hIdx;
-			typename MskView::HostMirror hMsk;
-			typename QuView ::HostMirror hQu ;
-			typename MtView ::HostMirror hMt ;
-			typename IqView ::HostMirror hIq ;
-			typename PhView ::HostMirror hPh ;
-
-			size_t cap = 0;
-
-			void initialize(const size_t batchCap, const size_t omN) {
-				cap = batchCap;
-				dIdx = IdxView("emsphinx_idx_stage", cap);
-				dMsk = MskView("emsphinx_msk_stage", cap);
-				dQu  = QuView ("emsphinx_qu_stage" , cap, omN, 4);
-				dMt  = MtView ("emsphinx_mt_stage" , cap, omN   );
-				dIq  = IqView ("emsphinx_iq_stage" , cap, omN   );
-				dPh  = PhView ("emsphinx_ph_stage" , cap, omN   );
-
-				hIdx = Kokkos::create_mirror_view(dIdx);
-				hMsk = Kokkos::create_mirror_view(dMsk);
-				hQu  = Kokkos::create_mirror_view(dQu );
-				hMt  = Kokkos::create_mirror_view(dMt );
-				hIq  = Kokkos::create_mirror_view(dIq );
-				hPh  = Kokkos::create_mirror_view(dPh );
-			}
-		};
-
-		template <
-			typename DIdxView, typename DMskView, typename DQuView, typename DMtView, typename DIqView, typename DPhView,
-			typename GQuView, typename GMtView, typename GIqView, typename GPhView
-		>
-		struct ApplyResultsFunctor {
-			DIdxView dIdxView;
-			DMskView dMskView;
-			DQuView  dQuView ;
-			DMtView  dMtView ;
-			DIqView  dIqView ;
-			DPhView  dPhView ;
-			GQuView  gQuView ;
-			GMtView  gMtView ;
-			GIqView  gIqView ;
-			GPhView  gPhView ;
-			size_t omNView;
-
-			KOKKOS_INLINE_FUNCTION void operator()(const size_t k) const {
-				const size_t i = dIdxView(k);
-				const char mask = dMskView(k);
-				if(0x00 == mask) return;
-				if(0x01 & mask) {
-					for(size_t j = 0; j < omNView; ++j) {
-						gQuView(j, i, 0) = dQuView(k, j, 0);
-						gQuView(j, i, 1) = dQuView(k, j, 1);
-						gQuView(j, i, 2) = dQuView(k, j, 2);
-						gQuView(j, i, 3) = dQuView(k, j, 3);
-						gMtView(j, i)    = dMtView(k, j);
-						gIqView(j, i)    = dIqView(k, j);
-						gPhView(j, i)    = static_cast<uint8_t>(dPhView(k, j));
-					}
-				}
-				else if(0x02 & mask) {
-					gQuView(0, i, 0) = dQuView(k, 0, 0);
-					gQuView(0, i, 1) = dQuView(k, 0, 1);
-					gQuView(0, i, 2) = dQuView(k, 0, 2);
-					gQuView(0, i, 3) = dQuView(k, 0, 3);
-					gMtView(0, i)    = dMtView(k, 0);
-					gIqView(0, i)    = dIqView(k, 0);
-				}
-			}
-		};
-#endif
-		
 		template <typename Real>
 		struct IndexingData {
 		private:
@@ -188,9 +87,6 @@ namespace emsphinx {
 			//@param nml : namelist to initailze with
 			//@param pIpf: location to write ipf colorsnamelist to initailze with
 			void initialize(Namelist& nml, char * pIpf);
-
-			//@brief: pull orientation map updates back from device to host buffers
-			void syncDeviceToHost();
 
 		public:
 
@@ -214,13 +110,6 @@ namespace emsphinx {
 				std::atomic<uint64_t>                                     idxCtr     ;//indexed pattern counter
 				size_t                                                    threadCount;//number of worker threads
 				bool                                                      liveIpf    ;//true for live UI coloring, false for deferred map coloring
-				std::vector< char >                                       ipfBuf     ;//ipf map
-
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-				bool                                                      useDeviceApply;//apply map updates on GPU
-				DeviceOrientationMaps<Real>                               devMaps       ;//device staging for orientation maps
-				std::vector<DeviceApplyBuffers<Real> >                    devApplyBufs  ;//per-worker staging to avoid per-batch allocations
-#endif
 
 				//@brief  : save results 
 				//@param s: start time
@@ -250,14 +139,7 @@ namespace emsphinx {
 				std::atomic<uint64_t>&                                     ctr,//counter for indexed pattern count
 				char       * const                                         ipf,//ipf map
 				const bool                                                 liv//live ipf map updates in worker
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-				, const bool                                               useDevApply,//apply map updates on device
-				DeviceOrientationMaps<Real>* const                         devMaps,//device map buffers
-				std::vector<DeviceApplyBuffers<Real> >* const              devApplyBufs,//per-worker device staging buffers
-				std::mutex* const                                          devMtx //device launch lock
-#endif
 				);
-
 
 		//@brief: helper to compute image quality in parallel
 		template <typename Real>
@@ -297,9 +179,6 @@ namespace emsphinx {
 				namelist = nml;
 				nml.writeFileHeader();//save meta data up front
 				liveIpf = NULL != pIpf;
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-				useDeviceApply = false;
-#endif
 
 			//read master patterns
 			for(const std::string& file : nml.masterFiles) {
@@ -442,90 +321,12 @@ namespace emsphinx {
 				//build thread work item
 				idxCtr.store(0);
 				patBufs.assign(threadCount, std::vector<char>(nml.batchSize * pat->imBytes()));
-				if(liveIpf && NULL == pIpf) {
-					ipfBuf.resize(nml.scanDims[0] * nml.scanDims[1] * 3);
-					pIpf = ipfBuf.data();
-				}
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-				//keep map updates on device and synchronize once before saving
-				//when live IPF rendering isn't required.
-				if(!liveIpf) {
-					const size_t numMap = om.size();
-					const size_t numPix = om.front().qu.size();
-					devMaps.qu     = Kokkos::View<Real***  >("emsphinx_qu"    , numMap, numPix, 4);
-					devMaps.metric = Kokkos::View<Real**   >("emsphinx_metric", numMap, numPix   );
-					devMaps.imQual = Kokkos::View<Real**   >("emsphinx_imqual", numMap, numPix   );
-					devMaps.phase  = Kokkos::View<uint8_t**>("emsphinx_phase" , numMap, numPix   );
-
-					auto hQu  = Kokkos::create_mirror_view(devMaps.qu    );
-					auto hMet = Kokkos::create_mirror_view(devMaps.metric);
-					auto hIq  = Kokkos::create_mirror_view(devMaps.imQual);
-					auto hPhs = Kokkos::create_mirror_view(devMaps.phase );
-					for(size_t j = 0; j < numMap; ++j) {
-						for(size_t i = 0; i < numPix; ++i) {
-							hQu(j, i, 0) = om[j].qu[i].w;
-							hQu(j, i, 1) = om[j].qu[i].x;
-							hQu(j, i, 2) = om[j].qu[i].y;
-							hQu(j, i, 3) = om[j].qu[i].z;
-							hMet(j, i)   = om[j].metric[i];
-							hIq (j, i)   = om[j].imQual[i];
-							hPhs(j, i)   = static_cast<uint8_t>(om[j].phase[i]);
-						}
-					}
-					Kokkos::deep_copy(devMaps.qu    , hQu );
-					Kokkos::deep_copy(devMaps.metric, hMet);
-					Kokkos::deep_copy(devMaps.imQual, hIq );
-					Kokkos::deep_copy(devMaps.phase , hPhs);
-					devApplyBufs.assign(threadCount, DeviceApplyBuffers<Real>());
-					const size_t batchCap = nml.batchSize > 0 ? static_cast<size_t>(nml.batchSize) : size_t(1);
-					for(size_t t = 0; t < threadCount; ++t) devApplyBufs[t].initialize(batchCap, numMap);
-					useDeviceApply = true;
-				}
-#endif
-				switch(pat->pixelType()) {//templated lambda functions don't exist yet so we'll need to select the appropriate type here
-					case PatternFile::Bits::U8 : workItem = ebsdWorkItem<uint8_t , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					, useDeviceApply, &devMaps, &devApplyBufs, &kokkosLaunchMutex()
-#endif
-					); break;
-					case PatternFile::Bits::U16: workItem = ebsdWorkItem<uint16_t, Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					, useDeviceApply, &devMaps, &devApplyBufs, &kokkosLaunchMutex()
-#endif
-					); break;
-					case PatternFile::Bits::F32: workItem = ebsdWorkItem<float   , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					, useDeviceApply, &devMaps, &devApplyBufs, &kokkosLaunchMutex()
-#endif
-					); break;
+				switch(pat->pixelType()) {
+					case PatternFile::Bits::U8 : workItem = ebsdWorkItem<uint8_t , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf); break;
+					case PatternFile::Bits::U16: workItem = ebsdWorkItem<uint16_t, Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf); break;
+					case PatternFile::Bits::F32: workItem = ebsdWorkItem<float   , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf); break;
 					case PatternFile::Bits::UNK: throw std::runtime_error("unsupported pattern pixel type");
 				}
-			}
-
-			template <typename Real>
-			void IndexingData<Real>::syncDeviceToHost() {
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-				if(!useDeviceApply) return;
-				auto hQu  = Kokkos::create_mirror_view(devMaps.qu    );
-				auto hMet = Kokkos::create_mirror_view(devMaps.metric);
-				auto hIq  = Kokkos::create_mirror_view(devMaps.imQual);
-				auto hPhs = Kokkos::create_mirror_view(devMaps.phase );
-				Kokkos::deep_copy(hQu , devMaps.qu    );
-				Kokkos::deep_copy(hMet, devMaps.metric);
-				Kokkos::deep_copy(hIq , devMaps.imQual);
-				Kokkos::deep_copy(hPhs, devMaps.phase );
-				for(size_t j = 0; j < om.size(); ++j) {
-					for(size_t i = 0; i < om[j].qu.size(); ++i) {
-						om[j].qu[i].w   = hQu(j, i, 0);
-						om[j].qu[i].x   = hQu(j, i, 1);
-						om[j].qu[i].y   = hQu(j, i, 2);
-						om[j].qu[i].z   = hQu(j, i, 3);
-						om[j].metric[i] = hMet(j, i);
-						om[j].imQual[i] = hIq (j, i);
-						om[j].phase[i]  = hPhs(j, i);
-					}
-				}
-#endif
 			}
 
 			//@brief  : save results 
@@ -534,8 +335,6 @@ namespace emsphinx {
 			//@param t: total time in s
 			template <typename Real>
 			void IndexingData<Real>::save(time_t& s, time_t& e, double t) {
-				syncDeviceToHost();
-
 				//reopen HDF output
 				H5::H5File file(namelist.opath + namelist.dataFile, H5F_ACC_RDWR);//we made the file earlier
 			{//write indexing start / stop times
@@ -564,13 +363,15 @@ namespace emsphinx {
 			if(!namelist.ipfName   .empty()) writePng(ipfMap.data(), om.front().width, om.front().height, 3, namelist.opath + namelist.ipfName );
 			if(!namelist.qualName  .empty()) writePng(xcMap .data(), om.front().width, om.front().height, 1, namelist.opath + namelist.qualName);
 
-			//write write all scans to hdf
+			//write all scans to HDF5
 			size_t padNum = (size_t) ceil(std::log10(om.size()+1));//how many digits does the longest number take
 			for(size_t i = 0; i < om.size(); i++) {
-				//make maps
-				ipfMap = om.front().ipfColor(n, h2r);
-				xcMap  = image::to8Bit(om.front().metric.data(), om.front().metric.size());
-				iqMap  = image::to8Bit(om.front().imQual.data(), om.front().imQual.size());
+				// The first map was also used for the optional standalone images.
+				if(i != 0) {
+					ipfMap = om[i].ipfColor(n, h2r);
+					xcMap = image::to8Bit(om[i].metric.data(), om[i].metric.size());
+					iqMap = image::to8Bit(om[i].imQual.data(), om[i].imQual.size());
+				}
 
 				//build string prefix "0i_"
 				std::stringstream ss;
@@ -609,18 +410,8 @@ namespace emsphinx {
 				std::atomic<uint64_t>&                                     ctr,//counter for indexed pattern count
 				char       * const                                         ipf,//ipf map
 				const bool                                                 liv//live ipf map updates in worker
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-				, const bool                                               useDevApply,//apply map updates on device
-				DeviceOrientationMaps<Real>* const                         devMaps,//device map buffers
-				std::vector<DeviceApplyBuffers<Real> >* const              devApplyBufs,//per-worker device staging buffers
-				std::mutex* const                                          devMtx //device launch lock
-#endif
 				)  {
-				return [&om,pat,&idx,&buf,cnt,msk,&ctr,ipf,liv
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-				,useDevApply,devMaps,devApplyBufs,devMtx
-#endif
-				](const size_t id){//work function
+				return [&om,pat,&idx,&buf,cnt,msk,&ctr,ipf,liv](const size_t id){//work function
 					//extract patterns and get pointer to first pattern
 					const std::vector<size_t> indices = pat->extract(buf[id].data(), cnt);
 					const size_t bytes = pat->imBytes();
@@ -643,19 +434,19 @@ namespace emsphinx {
 								// Batch only contiguous patterns with the same indexing mode.
 								// A failed run is retried individually to isolate bad inputs.
 								if constexpr(std::is_same<Real, double>::value) {
-									if(omN == 1 && k >= runEnd) {
+									if(k >= runEnd) {
 										runEnd = k + 1;
 										while(runEnd < indices.size() && msk[indices[runEnd]] == mask) ++runEnd;
 										try {
-											if(idx[id]->tryIndexBatch(reinterpret_cast<const TPix*>(ptr), runEnd-k, res, ref)) {
-												ptr += bytes * (runEnd-k);
+											if(idx[id]->tryIndexBatch(reinterpret_cast<const TPix*>(ptr), runEnd - k, res, omN, ref)) {
+												ptr += bytes * (runEnd - k);
 												k = runEnd - 1;
 												continue;
 											}
 										} catch(const std::exception&) {
 											// Retry through the standard path below.
 										}
-										std::fill(res, res + (runEnd-k), emsphinx::Result<Real>{0, 0, -1, {}});
+										std::fill(res, res + (runEnd - k) * omN, emsphinx::Result<Real>{0, 0, -1, {}});
 									}
 								}
 #endif
@@ -683,57 +474,9 @@ namespace emsphinx {
 						ptr += bytes;
 					}
 
-					//map-update stage on GPU when possible and live IPF rendering isn't needed
-#if defined(EMSPHINX_USE_KOKKOS) && defined(KOKKOS_ENABLE_CUDA)
-					if(useDevApply && !liv && nullptr != devMaps && nullptr != devApplyBufs) {
-						const size_t batchN = indices.size();
-						if(0 == batchN) return;
-						DeviceApplyBuffers<Real>& stage = (*devApplyBufs)[id];
-						if(batchN > stage.cap) throw std::runtime_error("device apply staging buffer too small for batch");
-
-						for(size_t k = 0; k < batchN; ++k) {
-							stage.hIdx(k) = indices[k];
-							stage.hMsk(k) = msk[indices[k]];
-							const emsphinx::Result<Real>* const res = batchRes.data() + k * omN;
-							for(size_t j = 0; j < omN; ++j) {
-								stage.hQu(k, j, 0) = res[j].qu[0];
-								stage.hQu(k, j, 1) = res[j].qu[1];
-								stage.hQu(k, j, 2) = res[j].qu[2];
-								stage.hQu(k, j, 3) = res[j].qu[3];
-								stage.hMt(k, j)    = res[j].corr ;
-								stage.hIq(k, j)    = res[j].iq   ;
-								stage.hPh(k, j)    = res[j].phase;
-							}
-						}
-
-						std::lock_guard<std::mutex> guard(*devMtx);
-						// Deep-copy full staging views: some Kokkos builds cannot deep_copy sliced mirrors here.
-						Kokkos::deep_copy(stage.dIdx, stage.hIdx);
-						Kokkos::deep_copy(stage.dMsk, stage.hMsk);
-						Kokkos::deep_copy(stage.dQu , stage.hQu );
-						Kokkos::deep_copy(stage.dMt , stage.hMt );
-						Kokkos::deep_copy(stage.dIq , stage.hIq );
-						Kokkos::deep_copy(stage.dPh , stage.hPh );
-
-						auto gQu = devMaps->qu;
-						auto gMt = devMaps->metric;
-						auto gIq = devMaps->imQual;
-						auto gPh = devMaps->phase;
-						Kokkos::parallel_for(
-							"emsphinx_apply_results",
-							Kokkos::RangePolicy<>(0, batchN),
-							ApplyResultsFunctor<
-								decltype(stage.dIdx), decltype(stage.dMsk), decltype(stage.dQu), decltype(stage.dMt), decltype(stage.dIq), decltype(stage.dPh),
-								decltype(gQu), decltype(gMt), decltype(gIq), decltype(gPh)
-							>{stage.dIdx, stage.dMsk, stage.dQu, stage.dMt, stage.dIq, stage.dPh, gQu, gMt, gIq, gPh, omN}
-						);
-						Kokkos::fence();
-						for(const size_t i : indices) if(0x00 != msk[i]) ++ctr;
-						return;
-					}
-#endif
-
-					//host fallback: also handles live IPF updates
+					// Each worker owns its extracted pixels. Results and final maps
+					// are already on the host, including when correlation uses cuFFT.
+					size_t completed = 0;
 					Real n[3] = {0, 0, 1}, nx[3], rgb[3];
 					std::function<void(Real const*const, Real*const)> h2r = xtal::sph2rgb<Real>;
 					for(size_t k = 0; k < indices.size(); ++k) {
@@ -763,8 +506,9 @@ namespace emsphinx {
 							om[0].metric[i] = res[0].corr;
 							om[0].imQual[i] = res[0].iq  ;
 						}
-						++ctr;
+						++completed;
 					}
+					ctr += completed;
 				};
 			}
 
@@ -824,7 +568,6 @@ namespace emsphinx {
 	}//ebsd
 
 }//emsphinx
-
 
 
 #endif//_EBSD_IDX_H_

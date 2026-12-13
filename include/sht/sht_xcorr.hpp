@@ -650,7 +650,7 @@ namespace emsphinx {
 				}
 
 					//@brief : fused device spectrum build for fmPre using gn in shared memory
-					//@note  : each block handles one (k,n) pair, precomputes gn(j)=conj(gln)*d in shared memory, then sweeps m
+					//@note  : each thread row shares gn(j)=conj(gln)*d for one (k,n), then sweeps m
 					__global__ inline void buildSpectrumFmPreGnSharedKernel(
 						const cufftDoubleComplex* __restrict__ fmPre,
 						const cufftDoubleComplex* __restrict__ gln,
@@ -662,29 +662,25 @@ namespace emsphinx {
 						const int mStep,
 						const bool fMir, const bool packed
 					) {
-						extern __shared__ cufftDoubleComplex gnShared[];
+						extern __shared__ cufftDoubleComplex tile[];
+						auto* gnShared = tile + threadIdx.y * bw;
 						const int orders = (bw + mStep - 1) / mStep;
 						gln += size_t(blockIdx.z) * bw * bw;
 						fxc += size_t(blockIdx.z) * orders * slP * slP;
-						const int n = int(blockIdx.x);
+						const int n = int(blockIdx.x * blockDim.y + threadIdx.y);
 						const int k = int(blockIdx.y);
-						if(n >= bw || k >= bw) return;
 
 						const int maxKN = max(k, n);
 						const int wigKnBase = (k * bw + n) * bw;
 						const int glnBase = n * bw;
-						for(int j = int(threadIdx.x); j < bw; j += int(blockDim.x)) {
-							if(j < maxKN) {
-								gnShared[j].x = 0;
-								gnShared[j].y = 0;
-								continue;
-							}
+						for(int j = maxKN + int(threadIdx.x); j < bw; j += int(blockDim.x)) {
 							const cufftDoubleComplex g = gln[glnBase + j];
 							const double dlnk = wigD[wigKnBase + j];
 							gnShared[j].x =  g.x * dlnk;
 							gnShared[j].y = -g.y * dlnk;
 						}
 						__syncthreads();
+						if(n >= bw) return;
 
 						for(int mi = int(threadIdx.x); mi < orders; mi += int(blockDim.x)) {
 							const int m = mi * mStep;
@@ -699,25 +695,21 @@ namespace emsphinx {
 								if(fMir) {
 									int start = start0;
 									if(((start + m) & 1) != 0) ++start;
-									const bool toggle = ((start + m) & 1) == 0;
-									const cufftDoubleComplex* pFm = fmPre + fmBase + start;
-									const cufftDoubleComplex* pGn = gnShared + start;
-									for(int j = start; j < bw; j += 2, pFm += 2, pGn += 2) {
-										const cufftDoubleComplex f = *pFm;
-										const cufftDoubleComplex g = *pGn;
-										const double rr = f.x * g.x;
-										const double ii = f.y * g.y;
-										const double ri = f.x * g.y;
-										const double ir = f.y * g.x;
-										vRe   += rr - ii;
-										vIm   += ir + ri;
-										vncRe += rr + ii;
-										vncIm += ir - ri;
+									// The mirror selects j+m even. Accumulate four dot
+									// products and form both complex sums just once.
+									double rr = 0, ii = 0, ri = 0, ir = 0;
+									for(int j = start; j < bw; j += 2) {
+										const auto f = fmPre[fmBase + j];
+										const auto g = gnShared[j];
+										rr += f.x * g.x;
+										ii += f.y * g.y;
+										ri += f.x * g.y;
+										ir += f.y * g.x;
 									}
-									if(!toggle) {
-										vncRe = -vncRe;
-										vncIm = -vncIm;
-									}
+									vRe = rr - ii;
+									vIm = ir + ri;
+									vncRe = rr + ii;
+									vncIm = ir - ri;
 								} else {
 									bool toggle = ((start0 + m) & 1) == 0;
 									const cufftDoubleComplex* pFm = fmPre + fmBase + start0;
@@ -1315,10 +1307,11 @@ namespace emsphinx {
 					const size_t mCount = (mBw + mStep - 1) / mStep;
 					const auto& options = runtimeOptions();
 					const bool packed = mStep > 1 && options.gpuBatchedFft && st->preparePacked(int(mCount), mStep);
-					auto* spectrum = st->dSpec.get();
 					const bool shared = useFmPre && options.gpuGnShared;
 
 					auto assemble = [&]() -> cudaError_t {
+						if(!packed && !st->prepareSpectrum()) return cudaErrorMemoryAllocation;
+						auto* spectrum = st->dSpec.get();
 						auto err = dGln.reserve(coeffCount);
 						if(err != cudaSuccess) return err;
 						// Packed planes contain no missing m orders. Only padded k,n
@@ -1846,9 +1839,13 @@ namespace emsphinx {
 			   sizeof(cufftDoubleComplex), stream) != cudaSuccess) return false;
 			if(cudaMemcpyAsync(this->dGln.get(), gln, count * sizeof(*gln), cudaMemcpyHostToDevice, stream) != cudaSuccess)
 				return false;
-			const dim3 grid{unsigned(bw), unsigned(bw), unsigned(batch)};
-			const int threads = std::min(runtimeOptions().gpuThreadsPerBlock, 128);
-			detail::buildSpectrumFmPreGnSharedKernel<<<grid, threads, bw * sizeof(cufftDoubleComplex), stream>>>(
+			const int limit = std::min(runtimeOptions().gpuThreadsPerBlock, 128);
+			// If a warp covers the active orders, let each warp in the
+			// block handle a different n while sharing the same k.
+			const unsigned rows = planes <= 32 ? limit / 32 : 1;
+			const dim3 grid{(unsigned(bw) + rows - 1) / rows, unsigned(bw), unsigned(batch)};
+			const dim3 threads{rows == 1 ? unsigned(limit) : 32u, rows, 1};
+			detail::buildSpectrumFmPreGnSharedKernel<<<grid, threads, rows * bw * sizeof(cufftDoubleComplex), stream>>>(
 				ncLut->master.device.get(), this->dGln.get(), this->xcLut->deviceWigD.get(),
 				st.dSpec.get(), bw, n, int(this->bwP), step, ncLut->mr, true);
 			if(cudaGetLastError() != cudaSuccess || !st.enqueuePeaks(ncLut->dRDen.get())) {
@@ -1983,7 +1980,7 @@ namespace emsphinx {
 				if(runtimeOptions().gpuNormFast && cor->plan.gpuState && cor->plan.gpuState->ready) {
 					// A compact search is valid only if the normalization has the
 					// same exact period as the signal, including after FFT fallback.
-					if(runtimeOptions().gpuPatterns && runtimeOptions().gpuBatchedFft && nf > 1 && nf <= cor->bw) {
+					if(runtimeOptions().gpuPatterns && runtimeOptions().gpuBatchedFft && nf >= 1 && nf <= cor->bw) {
 						const size_t n = cor->slP;
 						const size_t period = n / std::gcd(n, nf);
 						periodic = true;
@@ -2162,7 +2159,7 @@ namespace emsphinx {
 				                 + a120 * x[0] * yy        + a012 * x[1] * zz          + a201 * x[2] * xx
 				                 + a210 * xx   * x[1]      + a021 * yy   * x[2]        + a102 * zz   * x[0]
 				                 + a220 * xx   * yy        + a022 * yy   * zz          + a202 * zz   * xx
-				                 + a112 * xy   * x[2]      + a211 * yz   * x[0]        + a121 * zx   * x[1]
+				                 + a112 * xy   * zz        + a211 * yz   * xx          + a121 * zx   * yy
 				                 + a122 * x[0] * yy   * zz + a212 * xx   * x[1] * zz   + a221 * xx   * yy   * x[2];
 				return vPeak;
 			}

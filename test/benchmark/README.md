@@ -65,8 +65,8 @@ of their time reading the scan or setting up the GPU.
 
 ## Repeat GPU benchmarks
 
-See the [phase 3.4 baseline](phase-3.4.md), [phase 3.5 results](phase-3.5.md)
-and [phase 3.6 results](phase-3.6.md) for throughput, GPU traces and
+See the [phase 3.4 baseline](phase-3.4.md) and results for [3.5](phase-3.5.md),
+[3.6](phase-3.6.md) and [3.7](phase-3.7.md) for throughput, GPU traces and
 numerical comparisons.
 
 Run from the repository root using Python 3.8 or newer. Each `--case`
@@ -177,10 +177,13 @@ Test the analysis helpers without GPU hardware using
 
 Run `compare_ebsd reference.h5 candidate.h5` on two normalized IndexEBSD
 outputs from the same input and settings. The tool compares the best match
-(`Scan 1/EBSD`). It checks scan dimensions, material names, TSL symmetries,
-and the region selected by the saved `roimask`. As in IndexEBSD, an omitted
-or empty selection means the whole scan. Only selected pixels contribute to
-the differences. Zero-valued measurements inside the selection still count.
+(`Scan 1/EBSD`) by default. For multiphase runs, repeat with `--scan 2`
+and each additional rank. Use the rank exactly as written in the HDF5
+group name, including leading zeros. The tool checks scan dimensions,
+material names, TSL symmetries and the region selected by the saved
+`roimask`. As in IndexEBSD, an omitted or empty selection means the
+whole scan. Only selected pixels contribute to the differences.
+Zero-valued measurements inside the selection still count.
 
 | Measurement | Maximum allowed difference per selected pixel |
 | --- | ---: |

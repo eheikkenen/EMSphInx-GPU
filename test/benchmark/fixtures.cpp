@@ -22,6 +22,8 @@ void writeScan(const char* path, double degrees = 0, int phase = 0,
 	const H5::StrType type(0, H5T_VARIABLE);
 	nml.createDataSet("roimask", type, H5::DataSpace(H5S_SCALAR)).write(std::string("0,0,2,1"), type);
 	scan.writeH5(file.createGroup("Scan 1"));
+	scan.metric[0] = iq;
+	scan.writeH5(file.createGroup("Scan 2"));
 }
 
 int main() {

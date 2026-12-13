@@ -134,12 +134,13 @@ namespace emsphinx {
 		void indexImage(Pix* pat, Result<Real>*const res, const size_t n, const bool ref);
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-		// Two host groups share one worker stream. The GPU only needs the
+		// Two host groups share each phase stream. The GPU only needs the
 		// current group's scratch while the CPU refines the preceding one.
 		std::array<std::vector<std::complex<Real>>, 2> spectra;
+		std::vector<sphere::NormalizedCorrelator<Real>*> batchPhases;
 		bool pipelineFailed = false;
 		template <typename Pix>
-		bool tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, bool ref);
+		bool tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, size_t ranks, bool ref);
 #endif
 
 		//@brief       : refine the orientation of a single image
@@ -158,6 +159,23 @@ namespace emsphinx {
 		const StageStats& getStageStats() const {return stageStats;}
 
 		protected:
+			// Insert after equal scores so ties keep the input phase order.
+			static void insertMatch(Result<Real>* results, size_t n, const Result<Real>& match) {
+				auto* pos = std::upper_bound(results, results + n, match);
+				if(pos == results + n) return;
+				std::move_backward(pos, results + n - 1, results + n);
+				*pos = match;
+			}
+
+			void toSampleFrame(Result<Real>* results, size_t n) const {
+				for(size_t i = 0; i < n; ++i) {
+					auto* q = results[i].qu;
+					xtal::zyz2qu(q, q);
+					xtal::quat::mul(quNp.data(), q, q);
+					for(size_t j = 1; j < 4; ++j) q[j] = -q[j];
+				}
+			}
+
 
 			//@brief   : process an image, unproject to the sphere, and compute spherical harmonic coefficients
 			//@param im: image to process
@@ -271,12 +289,7 @@ namespace emsphinx {
 	template <typename Real>
 	template <typename Pix>
 	void Indexer<Real>::indexImage(Pix* pat, Result<Real>*const res, const size_t n, const bool ref) {
-		//fill output with empty result
-		for(size_t i = 0; i < n; i++) {
-			res[i].corr  =  0;//only keep something with a positive phase
-			res[i].phase = -1;//start with 'bad' phase
-			std::fill(res[i].qu, res[i].qu+4, Real(0));
-		}
+		std::fill_n(res, n, Result<Real>{0, 0, -1, {}});
 		const Real iq = computeHarmonics(pat);//do image processing, back project to sphere, and compute spherical harmonic transform
 
 		//loop over phases
@@ -288,12 +301,7 @@ namespace emsphinx {
 			r.iq = iq;
 			r.phase = (int)p;
 
-			//save the result if it is good enough
-			size_t idx = std::distance(res, std::upper_bound(res, res+n, r));//determine where in sorted list of outputs this falls (should we keep it)
-			if(idx < n) {//this is good enough to bump at least 1 result of the list
-				for(size_t i = n-1; i != idx; i--) res[i] = res[i-1];//loop from back to front shifting results down one
-				res[idx] = r;//insert this result into the list
-			}
+			insertMatch(res, n, r);
 
 			//check pseudo symmetric misorientations
 			xtal::zyz2qu(r.qu, q0.data());//convert to quaternion
@@ -309,56 +317,58 @@ namespace emsphinx {
 				r = refine(p, gln.data(), eu);
 				r.iq = iq;
 
-				//save the result if it is good enough
-				idx = std::distance(res, std::upper_bound(res, res+n, r));//determine where in sorted list of outputs this falls (should we keep it)
-				if(idx < n) {//this is good enough to bump at least 1 result of the list
-					for(size_t i = n-1; i != idx; i--) res[i] = res[i-1];//loop from back to front shifting results down one
-					res[idx] = r;//insert this result into the list
-				}
+				insertMatch(res, n, r);
 			}
 		}
 
-		//loop over results converting to quaterions
-		for(size_t i = 0; i < n; i++) {
-			xtal::zyz2qu(res[i].qu, res[i].qu);//convert to quaternion
-			xtal::quat::mul(Indexer<Real>::quNp.data(), res[i].qu, res[i].qu);//correct for rotated detector frame
-			for(size_t j = 1; j < 4; j++) res[i].qu[j] = -res[i].qu[j];//conjugate result (crystal->sample to sample->crystal)
-		}
+		toSampleFrame(res, n);
 	}
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 	template <typename Real>
 	template <typename Pix>
-	bool Indexer<Real>::tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, bool ref) {
-		if(pipelineFailed || xc.size() != 1 || !pSym.front().empty() || !count) return false;
-		auto* phase = dynamic_cast<sphere::NormalizedCorrelator<Real>*>(xc.front().get());
-		if(!phase) return false;
-		const size_t width = std::min(count, size_t(phase->batchWidth()));
-		if(!width) return false;
+	bool Indexer<Real>::tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, size_t ranks, bool ref) {
+		if(pipelineFailed || xc.empty() || !count || ranks != xc.size() + (xc.size() > 1)) return false;
+		// All phases use the same spectra. Choose a width that fits every
+		// phase, and fall back as a group if any needs individual indexing.
+		size_t width = count;
+		batchPhases.clear();
+		for(size_t p = 0; p < xc.size(); ++p) {
+			auto* phase = dynamic_cast<sphere::NormalizedCorrelator<Real>*>(xc[p].get());
+			if(!phase || !pSym[p].empty()) return false;
+			width = std::min(width, size_t(phase->batchWidth()));
+			if(!width) return false;
+			batchPhases.push_back(phase);
+		}
 		const size_t stride = mBw * mBw;
 		for(auto& group : spectra) group.resize(width * stride);
 		auto prepare = [&](size_t base, size_t slot) {
 			for(size_t j = 0; j < width && base + j < count; ++j) {
-				results[base + j].iq = computeHarmonics(images + (base + j) * wrk.size());
+				results[(base + j) * ranks].iq = computeHarmonics(images + (base + j) * wrk.size());
 				std::copy(gln.begin(), gln.end(), spectra[slot].begin() + j * stride);
 			}
 		};
 		auto finish = [&](size_t base, size_t slot) {
 			for(size_t j = 0; j < width && base + j < count; ++j) {
-				auto& r = results[base + j];
-				if(ref) {
-					const auto start = stageStats.enabled ? Clock::now() : Clock::time_point{};
-					r.corr = phase->refinePeak(spectra[slot].data() + j * stride, r.qu);
-					if(stageStats.enabled) {
-						++stageStats.refineCalls;
-						stageStats.refineSec += std::chrono::duration<double>(Clock::now() - start).count();
+				auto* row = results + (base + j) * ranks;
+				const Real iq = row[0].iq;
+				for(size_t p = 0; p < batchPhases.size(); ++p) {
+					// Entries after p still hold unranked, interpolated angles.
+					auto match = row[p];
+					match.iq = iq;
+					match.phase = int(p);
+					if(ref) {
+						const auto start = stageStats.enabled ? Clock::now() : Clock::time_point{};
+						match.corr = batchPhases[p]->refinePeak(spectra[slot].data() + j * stride, match.qu);
+						if(stageStats.enabled) {
+							++stageStats.refineCalls;
+							stageStats.refineSec += std::chrono::duration<double>(Clock::now() - start).count();
+						}
 					}
+					row[p] = Result<Real>{0, 0, -1, {}};
+					insertMatch(row, p + 1, match);
 				}
-				if(r.corr > 0) r.phase = 0;
-				else r = Result<Real>{0, 0, -1, {}};
-				xtal::zyz2qu(r.qu, r.qu);
-				xtal::quat::mul(quNp.data(), r.qu, r.qu);
-				for(size_t k = 1; k < 4; ++k) r.qu[k] = -r.qu[k];
+				toSampleFrame(row, ranks);
 			}
 		};
 
@@ -366,7 +376,13 @@ namespace emsphinx {
 		prepare(0, slot);
 		for(size_t base = 0; base < count; base += width) {
 			const auto start = stageStats.enabled ? Clock::now() : Clock::time_point{};
-			if(!phase->submitBatch(spectra[slot].data(), int(width))) {
+			size_t pending = 0;
+			for(auto* phase : batchPhases) {
+				if(!phase->submitBatch(spectra[slot].data(), int(width))) break;
+				++pending;
+			}
+			if(pending != batchPhases.size()) {
+				for(size_t p = 0; p < pending; ++p) batchPhases[p]->waitBatch();
 				sphere::detail::logGpuDebug("GPU pattern pipeline unavailable, retrying individually");
 				pipelineFailed = true;
 				return false;
@@ -376,23 +392,29 @@ namespace emsphinx {
 				if(base) finish(base - width, 1 - slot);
 				if(base + width < count) prepare(base + width, 1 - slot);
 			} catch(...) {
-				phase->waitBatch();
+				for(auto* phase : batchPhases) phase->waitBatch();
 				throw;
 			}
 			const auto wait = stageStats.enabled ? Clock::now() : Clock::time_point{};
-			const auto* peaks = phase->waitBatch();
-			if(!peaks) {
+			const size_t valid = std::min(count - base, width);
+			for(size_t p = 0; p < batchPhases.size(); ++p) {
+				auto* phase = batchPhases[p];
+				const auto* peaks = phase->waitBatch();
+				if(!peaks) {
+					pipelineFailed = true;
+					continue; // Drain all streams before reusing either host group.
+				}
+				for(size_t j = 0; j < valid; ++j) {
+					auto& r = results[(base + j) * ranks + p];
+					r.corr = phase->interpolatePeak(peaks[j].maximum.key, peaks[j].neighbors, r.qu);
+				}
+			}
+			if(pipelineFailed) {
 				sphere::detail::logGpuDebug("GPU pattern pipeline unavailable, retrying individually");
-				pipelineFailed = true;
 				return false;
 			}
-			const size_t valid = std::min(count - base, width);
-			for(size_t j = 0; j < valid; ++j) {
-				auto& r = results[base + j];
-				r.corr = phase->interpolatePeak(peaks[j].maximum.key, peaks[j].neighbors, r.qu);
-			}
 			if(stageStats.enabled) {
-				stageStats.corrCalls += valid;
+				stageStats.corrCalls += valid * batchPhases.size();
 				stageStats.corrSec += std::chrono::duration<double>((submitted - start) + (Clock::now() - wait)).count();
 			}
 			last = base;

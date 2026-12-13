@@ -100,10 +100,61 @@ int main() {
 #include "xtal/rotations.hpp"
 #include "xtal/quaternion.hpp"
 #include "idx/master.hpp"
+#include "idx/indexer.hpp"
 
 namespace emsphinx {
 
 	namespace sphere {
+
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+		// Feed the masked spherical grid directly to the indexer. Two copies
+		// of the same master force a tie for every valid orientation.
+		void checkBatchRanking(size_t bw, const NormalizedCorrelator<double>& phase,
+		                       const std::vector<double>& grid) {
+			struct Input : ImageProcessor<double> {
+				size_t size;
+				explicit Input(size_t n) : size(n) {}
+				size_t numPix() const override { return size; }
+				void process(const float* p, double* out) override { std::copy_n(p, size, out); }
+				void process(const uint8_t*, double*) override { throw std::logic_error("expected floats"); }
+				void process(const uint16_t*, double*) override { throw std::logic_error("expected floats"); }
+				std::unique_ptr<ImageProcessor<double>> clone() const override { return std::make_unique<Input>(*this); }
+			};
+			struct Projection : BackProjector<double> {
+				size_t size;
+				explicit Projection(size_t n) : size(n) {}
+				double unproject(double* p, double* out, double* iq) override {
+					std::copy_n(p, size, out);
+					*iq = std::inner_product(p, p + size, p, 0.0);
+					return 1;
+				}
+				std::unique_ptr<BackProjector<double>> clone() const override { return std::make_unique<Projection>(*this); }
+			};
+			std::vector<std::unique_ptr<PhaseCorrelator<double>>> phases;
+			phases.push_back(phase.clone());
+			phases.push_back(phase.clone());
+			Indexer<double> idx(bw, std::make_unique<Input>(grid.size()), std::make_unique<Projection>(grid.size()), phases);
+			constexpr size_t count = 5, ranks = 3;
+			std::vector<float> patterns;
+			for(size_t i = 0; i < count; ++i) for(double v : grid) patterns.push_back(float(v * (i+1)));
+			for(bool refine : {false, true}) {
+				std::vector<Result<double>> batch(count * ranks, {0, 0, -1, {}});
+				if(!idx.tryIndexBatch(patterns.data(), count, batch.data(), ranks, refine))
+					throw std::runtime_error("Eligible multiphase batch failed");
+				for(size_t i = 0; i < count; ++i) {
+					Result<double> expected[ranks];
+					idx.indexImage(patterns.data() + i * grid.size(), expected, ranks, refine);
+					for(size_t j = 0; j < ranks; ++j) {
+						const auto& r = batch[i*ranks + j];
+						if(r.phase != (j == 2 ? -1 : int(j)) || r.phase != expected[j].phase ||
+						   r.iq != expected[j].iq || !(std::abs(r.corr - expected[j].corr) < 1e-8) ||
+						   !std::equal(r.qu, r.qu + 4, expected[j].qu, [](double a, double b) { return std::abs(a-b) < 1e-7; }))
+							throw std::runtime_error("Incorrect batched match order or values");
+					}
+				}
+			}
+		}
+#endif
 
 		//@brief     : generate a random spherical function
 		//@param gen : random generator
@@ -284,6 +335,7 @@ namespace emsphinx {
 			// Scaling each spectrum by a power of two preserves its rotation
 			// and distinguishes the scores of neighboring patterns in memory.
 			if(const int count = s2.batchWidth()) {
+				if(bw == 53 && nFld == 6 && mir) checkBatchRanking(bw, s2, work);
 				std::vector<std::complex<Real>> spectra(count * gln.size());
 				for(int i = 0; i < count; ++i) {
 					std::transform(gln.begin(), gln.end(), spectra.begin() + i * gln.size(),
@@ -313,6 +365,30 @@ namespace emsphinx {
 			const Real dot = std::inner_product(r, r + 4, u.data(), Real(0));
 			// return 100;
 			return 180.0 * std::acos(std::min(dot, Real(1))) / emsphinx::Constants<Real>::pi;
+		}
+
+		// Mixed fourth-degree terms in the interpolation must retain their
+		// squared factor. Reflecting any axis must leave the peak score intact.
+		template <typename Real>
+		bool testInterpolatedScore(std::ostream& os) {
+			auto polynomial = [](Real x, Real y, Real z) {
+				return Real(3) - x*x - y*y - z*z + Real(0.4)*x - Real(0.5)*y + Real(0.6)*z
+				       + x*y*z * (Real(0.1)*x - Real(0.2)*y + Real(0.3)*z);
+			};
+			Real reference = 0;
+			for(int sign : {1, -1}) {
+				Real samples[3][3][3], peak[3];
+				for(int i = 0; i < 3; ++i) for(int j = 0; j < 3; ++j) for(int k = 0; k < 3; ++k)
+					samples[i][j][k] = polynomial(sign * (i-1), j-1, k-1);
+				const Real score = detail::interpolateMaxima(samples, peak);
+				if(sign == 1) reference = score;
+				const Real expected = polynomial(sign * peak[0], peak[1], peak[2]);
+				if(!(score > Real(3) && std::abs(score - expected) < Real(1e-12) && std::abs(score - reference) < Real(1e-12))) {
+					os << "Incorrect interpolated peak value\n";
+					return false;
+				}
+			}
+			return true;
 		}
 
 		// Check the beta recurrence independently of the Newton solver. The
@@ -349,7 +425,7 @@ namespace emsphinx {
 		//@param os: location to write errors
 		//@return  : true / false if the tests pass/fail
 		template <typename Real> bool runTests(std::ostream& os) {
-			if(!testCorrelationDerivatives<Real>(os)) return false;
+			if(!testInterpolatedScore<Real>(os) || !testCorrelationDerivatives<Real>(os)) return false;
 			//build tolerance and sizes
 			Real eps = std::cbrt(std::numeric_limits<float>::epsilon());//this is ~6e-6 degrees for double and 0.005 degrees for float
 			const std::vector<size_t> sizes = {

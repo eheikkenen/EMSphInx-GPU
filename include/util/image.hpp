@@ -238,6 +238,7 @@ namespace image {
 	//@note      : intensities are rescaled so that [min,max] maps to [0,255]
 	template <typename TPix>
 	void to8Bit(TPix * const im, const size_t nPix, uint8_t * const p8) {
+		if(nPix == 0) return;
 		//handle trivial case first
 		if(std::is_same<TPix, uint8_t>::value) {
 			std::transform(im, im + nPix, p8, [](const TPix& v){return (uint8_t)v;});//casting needed to supress compiler warnings on nont same types
@@ -247,6 +248,11 @@ namespace image {
 		//compute minimum and maximum quality
 		std::pair<TPix*, TPix*> minMax = std::minmax_element(im, im + nPix);
 		const TPix delta = *minMax.first;
+		// A rank with no matches has a constant map and no range to scale.
+		if(*minMax.second == delta) {
+			std::fill_n(p8, nPix, uint8_t(0));
+			return;
+		}
 
 		//rescale to 8 bit range
 		if(std::numeric_limits<TPix>::is_integer) {

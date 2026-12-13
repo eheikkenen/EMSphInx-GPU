@@ -13,6 +13,16 @@ static bool testBatchedInverse(int n) {
     if(!state || !state->ready) return true; // CUDA is optional at runtime.
     const int h = n / 2 + 1;
     const size_t count = size_t(n) * n * h;
+    // Starting in compact mode must not allocate the generic plans or a
+    // full input spectrum. The first general inverse below grows it.
+    if(state->dSpec.capacity() || state->dReal.capacity() || state->pX.get()) return false;
+    if(n >= 12 && n % 3 == 0) {
+        const int planes = ((n + 1) / 2 + 2) / 3;
+        if(!state->preparePacked(planes, 3, 1, true) || state->pX.get() ||
+           state->dSpec.capacity() >= count ||
+           state->packedWork.capacity() != std::max({state->packedX.workspaceBytes(),
+               state->packedY.workspaceBytes(), state->packedZ.workspaceBytes()})) return false;
+    }
     std::vector<double> expected(count), actual(count + 1, -1);
     for(int step : {2, 3, 4, 6, 6, 2}) {
         // An even, padded grid has no Nyquist plane in the assembled data.

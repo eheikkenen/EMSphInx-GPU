@@ -4,7 +4,7 @@ if(NOT status STREQUAL "0")
 endif()
 
 function(check_scan scan expected pattern)
-    execute_process(COMMAND "${compare}" reference.h5 "${scan}.h5"
+    execute_process(COMMAND "${compare}" reference.h5 "${scan}.h5" ${ARGN}
                     RESULT_VARIABLE status OUTPUT_VARIABLE report)
     if(NOT status STREQUAL expected OR (NOT expected STREQUAL "2" AND NOT report MATCHES "\"pixels\":2,")
        OR NOT report MATCHES "${pattern}")
@@ -20,3 +20,6 @@ check_scan(phase      1 [["phase_mismatches":1]])
 check_scan(metric     1 [["metric_abs":{[^}]*"failures":1]])
 check_scan(iq         1 [["iq_abs":{[^}]*"failures":1]])
 check_scan(invalid   2 [["error":]])
+check_scan(metric    0 [["pass":true]] --scan 2)
+check_scan(iq        1 [["metric_abs":{[^}]*"failures":1]] --scan 2)
+check_scan(equivalent 2 [["error":]] --scan 3)

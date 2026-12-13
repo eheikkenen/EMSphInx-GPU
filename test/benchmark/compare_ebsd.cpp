@@ -1,4 +1,4 @@
-// Compare the best matches from two EMSphInx IndexEBSD outputs.
+// Compare a ranked match from two EMSphInx IndexEBSD outputs.
 #include <H5Cpp.h>
 #include <algorithm>
 #include <cmath>
@@ -52,9 +52,10 @@ struct Scan {
 	std::vector<char> mask;
 	std::vector<double> phase, phi1, phi, phi2, metric, iq;
 
-	explicit Scan(const char* path) {
+	Scan(const char* path, const std::string& rank) {
 		H5::H5File file(path, H5F_ACC_RDONLY);
-		auto header = file.openGroup("Scan 1/EBSD/Header");
+		auto scan = file.openGroup("Scan " + rank + "/EBSD");
+		auto header = scan.openGroup("Header");
 		width = integer(header, "nColumns");
 		height = integer(header, "nRows");
 		if(width <= 0 || height <= 0) throw std::runtime_error("invalid scan dimensions");
@@ -71,7 +72,7 @@ struct Scan {
 		}
 
 		// OrientationMap::read expects CI, but IndexEBSD writes Metric.
-		auto data = file.openGroup("Scan 1/EBSD/Data");
+		auto data = scan.openGroup("Data");
 		phase = field(data, "Phase", n);
 		for(double id : phase)
 			if(id != unindexed && (id < 0 || id >= count || std::floor(id) != id))
@@ -171,8 +172,12 @@ int compare(const Scan& ref, const Scan& candidate) {
 int main(int argc, char** argv) {
 	H5::Exception::dontPrint();
 	try {
-		if(argc != 3) throw std::runtime_error("usage: compare_ebsd REFERENCE.h5 CANDIDATE.h5");
-		const Scan ref(argv[1]), candidate(argv[2]);
+		if(argc != 3 && !(argc == 5 && std::string(argv[3]) == "--scan"))
+			throw std::runtime_error("usage: compare_ebsd REFERENCE.h5 CANDIDATE.h5 [--scan RANK]");
+		const std::string rank = argc == 5 ? argv[4] : "1";
+		if(rank.empty() || rank.find_first_not_of("0123456789") != std::string::npos)
+			throw std::runtime_error("invalid scan rank");
+		const Scan ref(argv[1], rank), candidate(argv[2], rank);
 		return compare(ref, candidate);
 	} catch(const H5::Exception& e) {
 		std::cerr << e.getDetailMsg() << '\n';

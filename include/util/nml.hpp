@@ -308,7 +308,7 @@ namespace nml {
 					char c;
 					tok.clear();//create an empty string to accumlate into
 					bool found = false;
-					while(iss >> c) {//extract one character from the input stream
+					while(iss >> std::noskipws >> c) {//preserve spaces inside every quoted string
 						if('\'' == c) {//we may have found a closing (unescaped quote)
 							if(tok.empty() ? true : '\\' != tok.back()) {
 								found = true;//closing found
