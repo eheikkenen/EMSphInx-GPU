@@ -12,9 +12,63 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import profile_ebsd as profile
 import trace_ebsd as trace
+import tune_grid as grid
 
 
 class ProfileTests(unittest.TestCase):
+    def test_grid_candidates(self):
+        for fold in (1, 2, 3, 4, 6):
+            sizes = grid.candidates(225, 113, fold)
+            self.assertIn(240, sizes)
+            self.assertIn(256, sizes)
+            self.assertEqual(len(sizes), len(set(sizes)))
+            self.assertTrue(all(225 < n <= 258 for n in sizes))
+        self.assertNotEqual(grid.candidates(225, 113, 1), grid.candidates(225, 113, 6))
+
+    @patch("builtins.print")
+    def test_grid_rejects_mismatches(self, _print):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "case.nml"
+            source.write_text("\n bw=113,\n")
+            args = SimpleNamespace(input=source, output=root / "out", cuda=source, compare=source,
+                                   roi=[0, 0, 10, 10], repeats=2, seed=61, side=[240, 256], verify_full=True)
+
+            def run(binary, folder, settings, gpu, *, grid_side=0, wisdom=None):
+                folder.mkdir()
+                return dict(sha256="test", z_folds=[4], patterns_per_second=grid_side or 225,
+                            indexer={"Pattern SHT precision": "double", "Side Length": "225", "Bandwidth": "113"})
+
+            def compare(exe, ref, folder):
+                return folder.name not in ("00-side256", "full-side240")
+
+            with patch.object(grid.benchmark, "benchmark", run), patch.object(grid, "compare", compare), \
+                    patch.object(grid.benchmark, "hardware", return_value={}):
+                grid.run(args)
+                result = json.loads((args.output / "grid.json").read_text())
+                self.assertEqual(result["selected"], 225)
+                self.assertTrue(result["full_recheck"])
+                self.assertFalse(result["results"]["256"]["passed"])
+                self.assertFalse(result["results"]["240"]["passed"])
+                self.assertFalse((args.output / "01-side256").exists())
+                args.verify_full = False
+                args.output = root / "roi"
+                grid.run(args)
+                result = json.loads((args.output / "grid.json").read_text())
+                self.assertTrue(result["roi_only"])
+                self.assertFalse(result["full_recheck"])
+                self.assertEqual(result["selected"], 240)
+                args.verify_full = True
+                args.output = root / "verified"
+                with patch.object(grid, "compare", return_value=True):
+                    grid.run(args)
+                result = json.loads((args.output / "grid.json").read_text())
+                self.assertEqual(result["selected"], 256)
+                self.assertTrue(result["full_recheck"])
+                self.assertFalse(result["roi_only"])
+                self.assertTrue((args.output / "full-side256").is_dir())
+                self.assertEqual(source.read_text(), "\n bw=113,\n")
+
     def test_overrides(self):
         original = "\n BW=113,\n nthread = 12,\n batchsize=0,\n normed=.TRUE.,\n"
         changed = profile.configure(original, 88, 6, 24)
@@ -116,6 +170,8 @@ touch result.h5 fftw.wisdom
 
             with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "Mixed SHT"):
                 profile.benchmark.benchmark(exe, root / "unsupported", original, True, mixed_sht=True)
+            with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "Requested correlation grid"):
+                profile.benchmark.benchmark(exe, root / "ignored-side", original, True, grid_side=240)
             with exe.open("a") as stream:
                 stream.write('if [ "$EMSPHINX_MIXED_SHT" = 1 ]; then echo "Pattern SHT precision: float"; fi\n')
             (root / "fftwf.wisdom").write_text("float seed")

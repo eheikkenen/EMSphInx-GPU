@@ -98,8 +98,11 @@ def capture(source, folder, nsys):
         raise ValueError("Nsight Systems CLI was not found")
     prefix = [str(Path(nsys).resolve()), "profile", "--trace=cuda", "--sample=none",
               "--cpuctxsw=none", "--export=sqlite", "-o", "trace"]
+    env = run.get("environment", {})
     benchmark.benchmark(binary, folder, (source / "input.nml").read_text(), True,
-                        wisdom=source / "fftw.wisdom", prefix=prefix)
+                        wisdom=source / "fftw.wisdom", prefix=prefix,
+                        grid_side=int(env.get("EMSPHINX_GRID_SIDE", 0)),
+                        mixed_sht=env.get("EMSPHINX_MIXED_SHT") == "1")
     return folder / "trace.sqlite"
 
 

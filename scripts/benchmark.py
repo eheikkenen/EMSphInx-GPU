@@ -63,7 +63,8 @@ def hardware():
     return info
 
 
-def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None, mixed_sht=False):
+def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None, mixed_sht=False,
+              grid_side=0):
     binary = binary.resolve(strict=True)
     folder.mkdir()
     if wisdom:
@@ -78,6 +79,8 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
                EMSPHINX_GPU_DEBUG=str(int(gpu)), EMSPHINX_GPU_BACKPROJECT="0")
     if mixed_sht:
         env["EMSPHINX_MIXED_SHT"] = "1"
+    if grid_side:
+        env["EMSPHINX_GRID_SIDE"] = str(grid_side)
     report = dict(binary=str(binary), sha256=file_hash(binary),
                   environment={k: v for k, v in env.items() if k.startswith(
                       ("EMSPHINX_", "OMP_", "CUDA_VISIBLE_DEVICES", "KOKKOS_"))})
@@ -112,8 +115,9 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
     report["exit_code"] = run.returncode
     text = log.read_text(errors="replace")
     report["indexer"] = dict(re.findall(
-        r"^\s*(Version String|Thread Count|Batch Size|Bandwidth|Patterns Processed|Kokkos Exec Space|Pattern SHT precision) *: (.+)$",
+        r"^\s*(Version String|Thread Count|Batch Size|Bandwidth|Side Length|Patterns Processed|Kokkos Exec Space|Pattern SHT precision) *: (.+)$",
         text, re.MULTILINE))
+    report["z_folds"] = [int(v) for v in re.findall(r"^\s*Z Rotational Symmetry *: (\d+)$", text, re.MULTILINE)]
     rate = re.search(r"([\d.]+)s to index \(([\d.]+) pat/s\)", text)
     if rate:
         report["index_seconds"], report["patterns_per_second"] = map(float, rate.groups())
@@ -130,6 +134,8 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
         raise SystemExit(f"Indexing failed, see {log}")
     if mixed_sht and report["indexer"].get("Pattern SHT precision") != "float":
         raise SystemExit(f"Mixed SHT execution could not be confirmed, see {log}")
+    if grid_side and report["indexer"].get("Side Length") != str(grid_side):
+        raise SystemExit(f"Requested correlation grid could not be confirmed, see {log}")
     if gpu and (not report["gpu_active"] or "falling back to FFTW" in text
                 or "assembly disabled" in text or "GPU pattern pipeline unavailable" in text):
         raise SystemExit(f"CUDA execution could not be confirmed, see {log}")
@@ -147,9 +153,12 @@ def main():
     parser.add_argument("--cpu", type=Path, help="CPU IndexEBSD")
     parser.add_argument("--cuda", type=Path, help="CUDA IndexEBSD")
     parser.add_argument("--mixed-sht", action="store_true", help="use float pattern transforms in candidates only")
+    parser.add_argument("--grid-side", type=int, default=0, help="experimental candidate rotation grid side")
     parser.add_argument("--compare", type=Path, help="defaults to test/compare_ebsd beside the first candidate")
     parser.add_argument("--roi", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     args = parser.parse_args()
+    if args.grid_side < 0:
+        parser.error("Grid side must be nonnegative")
     if args.roi and (min(args.roi[:2]) < 0 or min(args.roi[2:]) < 1):
         parser.error("ROI requires nonnegative coordinates and positive dimensions")
     if not (args.cpu or args.cuda):
@@ -179,7 +188,7 @@ def main():
         if not binary:
             continue
         folder = root / name
-        benchmark(binary, folder, nml, name == "cuda", mixed_sht=args.mixed_sht)
+        benchmark(binary, folder, nml, name == "cuda", mixed_sht=args.mixed_sht, grid_side=args.grid_side)
         result = subprocess.run([compare, reference, folder / "result.h5"],
                                 stdout=subprocess.PIPE, text=True)
         (folder / "comparison.json").write_text(result.stdout)
