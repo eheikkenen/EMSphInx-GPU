@@ -17,7 +17,8 @@ A [database of master patterns](https://github.com/EMsoft-org/SHTdatabase) in th
 Start with the [platform validation guide](documentation/platform-validation.md)
 for Windows, Apple Silicon macOS and Linux. It covers the CPU, desktop and
 CUDA presets, the self-contained indexing test and native handoff checks.
-Windows and Apple Silicon still need native validation.
+All five presets passed on Windows x64. See the [Windows results](documentation/platform-validation.md#windows-x64-results)
+for the tested toolchain, GPU and scan coverage. Apple Silicon still needs native validation.
 
 With CMake 3.21 or newer, run these commands in the repository root.
 

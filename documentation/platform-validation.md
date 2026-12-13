@@ -5,9 +5,9 @@ toolchain. Run commands in the repository root. Use a separate build tree
 on each machine. Keep scans, output files, FFTW plans and build directories
 local. The small indexing test needs only the files already in Git.
 
-The Linux checks below have run on x86-64 under WSL2. Windows x64 and
-Apple Silicon macOS are the next native validation targets. The macOS
-build uses CPU indexing. GPU correlation currently uses NVIDIA CUDA.
+The checks below have run on Windows x64 and Linux x86-64 under WSL2.
+Apple Silicon macOS remains to be validated. The macOS build uses CPU
+indexing. GPU correlation currently uses NVIDIA CUDA.
 
 ## Build configurations
 
@@ -38,6 +38,23 @@ Use native PowerShell with Visual Studio C++ desktop tools and an x64
 Windows SDK. This example uses the Visual Studio 2022 generator. Choose
 the installed generator if different. A short checkout path helps with
 nested dependency builds.
+
+Choose a directory where MSBuild, CTest, Python and the new executables
+can all write. Windows Controlled Folder Access may block writes in
+Documents even if configuration succeeds. In that case, keep the checkout
+in place and specify a writable build directory for each preset.
+
+```powershell
+$preset = "cpu-release"
+$build = Join-Path $env:LOCALAPPDATA "EMSphInx-build/$preset"
+cmake --preset $preset -B $build -G "Visual Studio 17 2022" -A x64
+cmake --build $build --config Release --parallel 4
+ctest --test-dir $build -C Release --output-on-failure --output-junit "$build/tests.xml"
+```
+
+Use `Debug` for both configuration arguments with `cpu-debug`. Choose a
+writable location for benchmark outputs and GUI test files as well.
+The following commands use the default preset directories.
 
 ```powershell
 git switch -c platform/windows
@@ -70,6 +87,12 @@ For a manual GPU run in this PowerShell session, set
 `$env:EMSPHINX_GPU_DEBUG = "1"` before launching the CUDA executable.
 The benchmark runner and CTest set these values themselves. The
 `cuda-gui-release` preset also uses the normal host compiler for wxWidgets.
+Set these variables for the CUDA GUI as well. With CUDA 13.1, make sure
+the toolkit's `bin/x64` directory is on `PATH` for `cufft64_12.dll`.
+
+Bundled wxWidgets 3.1.2 defaults to precompiled headers off with CMake 4.
+If upgrading a build tree that failed in `cotire.cmake`, rerun configuration
+with `-UwxBUILD_PRECOMP` to clear the old cached value.
 
 ## Apple Silicon macOS
 
@@ -185,3 +208,57 @@ build path with spaces. The four 12-pattern titanium comparisons
 (two masters, CPU and CUDA) had zero phase, angle, score or image
 quality differences. Interactive indexing on native desktops remains
 part of the platform handoff.
+
+### Windows x64 results
+
+Phase 9 ran on `platform/windows` at `1f4f0fc`, based on
+`refactor/indexebsd-core` at `a6f8b3a`. The host ran Windows 11 Pro 26H2
+(build 26300) on an AMD Ryzen 9 9950X. CMake 4.3.1-msvc1 used the Visual
+Studio 17 2022 x64 generator, MSVC 19.44.35219 and SDK 10.0.26100.0.
+The CUDA builds used an RTX 4090 (SM 8.9), driver 621.47, CUDA 13.1.115,
+cuFFT 12.1.0 and `CMAKE_CUDA_ARCHITECTURES=native`.
+
+Separate build trees reused pinned sources for SHTfile `e49ad6b`,
+FFTW 3.3.7, HDF5 1.8.20 and wxWidgets 3.1.2. All used static project
+dependencies, double precision only, FFTW SIMD off and no Kokkos.
+The Python 3.15.2 benchmark suite passed all 11 tests.
+
+| Preset | CTest passed |
+|---|---:|
+| `cpu-release` | 22/22 |
+| `cpu-debug` | 22/22 |
+| `gui-release` | 22/22 |
+| `cuda-release` | 27/27 |
+| `cuda-gui-release` | 27/27 |
+
+Every six-pattern regression matched the Linux fits exactly. Both CUDA
+suites confirmed GPU correlation without fallback in the indexing test.
+Desktop checks covered the name, icon, menus, file dialogs, saving and
+reopening a namelist in a Unicode path with spaces, and retaining the
+nickel master after restart. Both GUIs produced the same ANG and PNG
+files as the CPU CLI. Cancelling a large scan restored the Start button
+and left no partial outputs. Both staged applications launched outside
+the checkout with the installed MSVC and NVIDIA runtimes.
+
+| Titanium 852 at bandwidth 113 | Alpha pixels | Beta pixels | Linux reference |
+|---|---:|---:|---|
+| Windows CPU and CUDA, each | 12 | 12 | Handoff CPU samples |
+| Windows CPU, larger regions | 4,384 | 548 | Saved CPU runs, first 8 and 1 rows respectively |
+| Windows CUDA, full scan | 236,188 | 236,188 | Phase 7 CUDA full scans |
+
+All comparisons had zero phase or missing-match changes. Maximum
+symmetry-aware disorientation was 0 degrees. Maximum absolute score
+and image quality differences were both 0. The full runs reproduced one
+unindexed alpha pixel and two unindexed beta pixels. The regional CPU
+checks include the first 12 patterns. Full Windows CPU scans were skipped.
+The full CUDA scans and larger CPU regions ran with the fixes before
+commit, so their logs show the base hash. The suites and 12-pattern
+comparisons were repeated with the committed build.
+
+Three failures required changes. `TestOutputFiles` reported an invalid
+PNG signature because Windows text mode translated binary data.
+The CUDA build referenced three [cuFFT status codes removed in CUDA 13](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-toolkit-release-notes/index.html).
+The status conversion now follows the cuFFT header version. Both GUI
+builds failed because the separate cotire script requested compatibility
+with CMake versions below 3.5. Disabling its precompiled headers on
+CMake 4 resolved the build failure.
