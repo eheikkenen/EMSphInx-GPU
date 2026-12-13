@@ -23,6 +23,11 @@ void expectFailure(const char* message, Function run) {
 }
 
 void testSchedule() {
+	require(detail::alignBatchSize(35, 2) == 34, "padded pair");
+	require(detail::alignBatchSize(35, 4) == 32, "padded group");
+	require(detail::alignBatchSize(48, 2) == 48, "aligned batch changed");
+	require(detail::alignBatchSize(1, 2) == 1, "tiny batch lost");
+	require(detail::alignBatchSize(35, 0) == 35, "CPU batch changed");
 	std::atomic<int> full{0}, partial{0};
 	const auto caller = std::this_thread::get_id();
 	int saves = 0;

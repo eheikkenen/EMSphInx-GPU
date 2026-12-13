@@ -94,6 +94,7 @@ namespace emsphinx {
 
 			RunResult run(const RunOptions& options = {});
 			typename Indexer<Real>::StageStats stageStats() const;
+			bool usesMixedSht() const {return indexers.front()->usesMixedSht();}
 
 			std::vector<MasterSpectra<Real>> phases;
 			std::shared_ptr<PatternFile> pat;
@@ -226,8 +227,12 @@ namespace emsphinx {
 					std::transform(sph.cbegin(), sph.cend(), sph.cbegin(), sph.begin(), std::multiplies<Real>());//square function
 
 					sht.analyze(sph.data(), flm2.data());//compute SHT(function^2)
-					corrs.push_back(std::make_unique<sphere::NormalizedCorrelator<Real>>(
-						static_cast<int>(nml.bw), p.data(), flm2.data(), p.mirror(), p.nFold(), mlm.data()));
+					auto corr = std::make_unique<sphere::NormalizedCorrelator<Real>>(
+						static_cast<int>(nml.bw), p.data(), flm2.data(), p.mirror(), p.nFold(), mlm.data());
+					if(!nml.batchSize && phases.size() == 1) {
+						batchSize = detail::alignBatchSize(batchSize, corr->batchWidth());
+					}
+					corrs.push_back(std::move(corr));
 				}
 			} else {
 				//build unnormalized spherical cross correlators
@@ -238,6 +243,9 @@ namespace emsphinx {
 				}
 			}
 
+			// Each worker owns a transform workspace. Skip workers that cannot
+			// receive even one batch, including when a large batch was specified.
+			if(!nml.nThread && numPatWork) threadCount = std::min(threadCount, 1 + (numPatWork - 1) / batchSize);
 			indexers.reserve(threadCount);
 			indexers.push_back(std::make_unique<Indexer<Real>>(nml.bw, std::move(prc), std::move(prj), corrs));
 			for(size_t i = 1; i < threadCount; ++i) indexers.push_back(indexers.front()->clone());

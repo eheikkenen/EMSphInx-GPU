@@ -35,6 +35,12 @@ struct RunResult {
 
 namespace detail {
 
+// A partial GPU group still runs a full transform. Keep the estimated
+// upper bound and avoid padding the last group of every host batch.
+inline size_t alignBatchSize(size_t estimate, size_t group) {
+	return group > 1 && estimate >= group ? estimate - estimate % group : estimate;
+}
+
 struct BatchSchedule {
 	size_t workers, patterns, batchSize, selected;
 };
