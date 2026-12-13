@@ -27,6 +27,7 @@
 
 #include "phase.hpp"
 #include "quaternion.hpp"
+#include "util/hdf5_output.hpp"
 
 #define XTAL_USE_TSL
 #define XTAL_USE_HKL
@@ -438,6 +439,7 @@ namespace xtal {
 		//allocate scan data and copy
 		om.allocate( hkl::OrientationMap::CTF_Phase
 			       | hkl::OrientationMap::CTF_Error
+			       | hkl::OrientationMap::CTF_BC
 			       | hkl::OrientationMap::CTF_Euler
 			       | hkl::OrientationMap::CTF_X
 			       | hkl::OrientationMap::CTF_Y);
@@ -584,31 +586,25 @@ namespace xtal {
 	void OrientationMap<Real>::write(const std::string fileName) const {
 		//first try to write as an h5 file
 		if(detail::isH5(fileName)) {
-			std::string folder = "Scan 1";
-			H5::H5File file(fileName.c_str(), H5F_ACC_TRUNC);
-			writeH5(file.createGroup(folder));
+			emsphinx::io::writeHdf5(fileName, [&](H5::H5File& file) {
+				writeH5(file.createGroup("Scan 1"));
+			});
 			return;
 		}
 
 	#ifdef XTAL_USE_TSL
-		//first try tsl writers
-		try {
+		if(tsl::getFileType(fileName) == tsl::FileType::Ang) {
 			toTSL().write(fileName);
 			return;
-		} catch(...) {
 		}
 	#endif
 
-		//next try hkl writers
 	#ifdef XTAL_USE_HKL
-		try {
+		if(hkl::getFileType(fileName) == hkl::FileType::Ctf) {
 			toHKL().write(fileName);
 			return;
-		} catch(...) {
 		}
 	#endif
-
-		//if we haven't read the file yet no reader was found
 		throw std::runtime_error("couldn't find a writer for " + fileName);
 	}
 

@@ -61,7 +61,9 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 	//write to file
 	std::ofstream os(name, std::ios::out | std::ios::binary);
 	os.write((char*)pPNG_data, pngSize);
-	mz_free(pPNG_data);//cleanup memory allocated by png creation
+	mz_free(pPNG_data);
+	os.close();
+	if(!os) throw std::runtime_error("failed to write PNG: " + name);
 }
 
 #include <atomic>
@@ -70,6 +72,8 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 #include <utility>
 
 #include "modality/ebsd/run.hpp"
+#include "util/hdf5_output.hpp"
+#include "util/output_files.hpp"
 #include "util/image.hpp"
 #include "xtal/orientation_map.hpp"
 #include "modality/ebsd/pattern.hpp"
@@ -81,6 +85,29 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 namespace emsphinx {
 
 	namespace ebsd {
+
+		namespace detail {
+			struct ScanOutputs {
+				io::OutputFiles files;
+				std::string data, vendor, ipf, quality;
+
+				explicit ScanOutputs(const Namelist& nml) {
+					if(!nml.vendorFile.empty() && !xtal::detail::isH5(nml.vendorFile)
+					   && tsl::getFileType(nml.vendorFile) != tsl::FileType::Ang
+					   && hkl::getFileType(nml.vendorFile) != hkl::FileType::Ctf)
+						throw std::runtime_error("unsupported vendor output: " + nml.vendorFile);
+					auto inputs = nml.masterFiles;
+					inputs.insert(inputs.end(), {nml.patFile, nml.pSymFile, nml.scanFile});
+					auto prepare = [&](const std::string& name) {
+						return name.empty() ? std::string{} : files.add(nml.opath + name, inputs);
+					};
+					vendor = prepare(nml.vendorFile);
+					ipf = prepare(nml.ipfName);
+					quality = prepare(nml.qualName);
+					data = prepare(nml.dataFile); // Publish the primary result last.
+				}
+			};
+		}
 
 		template <typename Real>
 		struct IndexingData {
@@ -107,11 +134,11 @@ namespace emsphinx {
 			std::vector<std::vector<char>> patBufs;
 			char* ipf;
 			std::shared_mutex* ipfMutex;
-			bool started = false;
+			std::unique_ptr<detail::ScanOutputs> pending;
 
 			template<class Pixel> size_t indexBatch(size_t id, size_t count);
 			size_t writeBatch(const std::vector<size_t>& indices, const Result<Real>* results);
-			void save(std::time_t start, std::time_t end, double seconds);
+			void save(H5::H5File& file, const detail::ScanOutputs& output, std::time_t start, std::time_t end, double seconds);
 		};
 
 		//@brief: helper to compute image quality in parallel
@@ -148,6 +175,7 @@ namespace emsphinx {
 		IndexingData<Real>::IndexingData(const Namelist& nml, char* preview, std::shared_mutex* previewLock)
 			: namelist(nml), ipf(preview), ipfMutex(previewLock) {
 			nml.sanityCheck(); // Also validate edited and programmatically created settings.
+			pending = std::make_unique<detail::ScanOutputs>(nml);
 			//read master patterns
 			for(const std::string& file : nml.masterFiles) {
 				phases.push_back(MasterSpectra<Real>(file));//compute SHT of master patterns once
@@ -216,8 +244,7 @@ namespace emsphinx {
 			for(const MasterSpectra<Real>& mp : phases) newOm.phsList.push_back(mp.phase()); 
 			newOm.calib.sTlt  = phases.front().getSig();
 			newOm.calib.cTlt  = geom.dTlt;
-			// newOm.calib.wd    = NAN;
-			// newOm.calib.kv    = NAN;
+			newOm.calib.kv    = phases.front().getKv();
 			newOm.calib.ven   = ::ebsd::Calibration<Real>::Vendor::EDAX;//just use tsl pattern center for now (it will be converted when a vendor file is written)
 			newOm.calib.ratio = Real(geom.w) / geom.h;
 			newOm.calib.xStar = (geom.cX + Real(geom.w) / 2) / geom.w;
@@ -277,8 +304,8 @@ namespace emsphinx {
 		template <typename Real>
 		RunResult IndexingData<Real>::run(const RunOptions& options) {
 			// PatternFile advances its read cursor. Restarting requires a fresh scan.
-			if(started) throw std::logic_error("indexing run already started");
-			started = true;
+			if(!pending) throw std::logic_error("indexing run already started");
+			auto output = std::move(pending); // Clean up on all exits, including cancellation.
 			const detail::BatchSchedule schedule{threadCount, numPatWork, batchSize, numIdx};
 			auto work = [this](size_t id, size_t count) {
 				switch(pat->pixelType()) {
@@ -288,8 +315,12 @@ namespace emsphinx {
 					default: throw std::runtime_error("unsupported pattern pixel type");
 				}
 			};
-			return detail::runBatches(schedule, options, work,
-				[this](std::time_t start, std::time_t end, double seconds) { save(start, end, seconds); });
+			return detail::runBatches(schedule, options, work, [&](std::time_t start, std::time_t end, double seconds) {
+				io::writeHdf5(output->data, [&](H5::H5File& file) {
+					save(file, *output, start, end, seconds);
+				});
+				output->files.publish();
+			});
 		}
 
 		template <typename Real>
@@ -311,10 +342,8 @@ namespace emsphinx {
 		}
 
 		template <typename Real>
-		void IndexingData<Real>::save(std::time_t s, std::time_t e, double t) {
-			// Only a completed run may replace an existing scan.
-			namelist.writeFileHeader();
-			H5::H5File file(namelist.opath + namelist.dataFile, H5F_ACC_RDWR);
+		void IndexingData<Real>::save(H5::H5File& file, const detail::ScanOutputs& output, std::time_t s, std::time_t e, double t) {
+			namelist.writeFileHeader(file);
 			{//write indexing start / stop times
 				std::stringstream ss;
 				ss << std::put_time(std::localtime(&s), "%a %b %d %Y %T");
@@ -337,9 +366,9 @@ namespace emsphinx {
 			std::vector<uint8_t> ipfMap = om.front().ipfColor(n, h2r);
 			std::vector<uint8_t> xcMap  = image::to8Bit(om.front().metric.data(), om.front().metric.size());
 			std::vector<uint8_t> iqMap  = image::to8Bit(om.front().imQual.data(), om.front().imQual.size());
-			if(!namelist.vendorFile.empty()) om.front().write(namelist.opath + namelist.vendorFile);
-			if(!namelist.ipfName   .empty()) writePng(ipfMap.data(), om.front().width, om.front().height, 3, namelist.opath + namelist.ipfName );
-			if(!namelist.qualName  .empty()) writePng(xcMap .data(), om.front().width, om.front().height, 1, namelist.opath + namelist.qualName);
+			if(!output.vendor.empty()) om.front().write(output.vendor);
+			if(!output.ipf.empty()) writePng(ipfMap.data(), om.front().width, om.front().height, 3, output.ipf);
+			if(!output.quality.empty()) writePng(xcMap.data(), om.front().width, om.front().height, 1, output.quality);
 
 			//write all scans to HDF5
 			size_t padNum = (size_t) ceil(std::log10(om.size()+1));//how many digits does the longest number take
@@ -365,7 +394,6 @@ namespace emsphinx {
 				grp.createDataSet("XC Map" , H5::PredType::NATIVE_UINT8, H5::DataSpace(2, dims)).write(xcMap .data(), H5::PredType::NATIVE_UINT8);
 				grp.createDataSet("IQ Map" , H5::PredType::NATIVE_UINT8, H5::DataSpace(2, dims)).write(iqMap .data(), H5::PredType::NATIVE_UINT8);
 			}
-
 		}
 
 		template <typename Real>

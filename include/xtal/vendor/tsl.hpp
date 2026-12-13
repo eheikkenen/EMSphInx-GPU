@@ -692,6 +692,8 @@ namespace tsl {
 		std::ofstream os(fileName.c_str());//open file
 		writeAngHeader(os);//write data
 		writeAngData(os);//write data
+		os.close();
+		if(!os) throw std::runtime_error("failed to write ANG: " + fileName);
 	}
 
 	//@brief   : write ang header

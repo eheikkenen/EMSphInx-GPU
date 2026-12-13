@@ -148,8 +148,8 @@ namespace emsphinx {
 			//@note     : may parse pattern center, camera tilt, scan dimensions, and pixel size
 			bool readScanFile(std::vector<float>* pIq = NULL, std::vector<float>* pCi = NULL);
 
-			//@brief: create the output data file and write header data to it
-			void writeFileHeader() const;
+			//@brief: write the original namelist and provenance to an open file
+			void writeFileHeader(H5::H5File& file) const;
 
 			//@brief: sanity check some basic values
 			//@note : throws an exception if check fails
@@ -572,8 +572,8 @@ namespace emsphinx {
 			return false;
 		}
 
-		//@brief: create the output data file and write header data to it
-		void Namelist::writeFileHeader() const {
+		//@brief: write the original namelist and provenance to an open file
+		void Namelist::writeFileHeader(H5::H5File& file) const {
 			//reconstruct namelist
 			std::string str = namelistFile.empty() ? to_string() : namelistFile;//original string if parsed from file, to_string if built programatically
 			std::istringstream iss(str);
@@ -582,9 +582,6 @@ namespace emsphinx {
 			ebsd::Namelist dummy;
 			dummy.parse_nml(nameList);//read files so hdf5 writes used/unused fields correctly
 
-			//open the file and write top level values
-			// Opening the result truncates it. Only call this when ready to save.
-			H5::H5File file(opath + dataFile, H5F_ACC_TRUNC);
 			std::string manufact = "EMSphInx", version = emsphinx::Version;
 			file.createDataSet("Manufacturer", H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(manufact, H5::StrType(0, H5T_VARIABLE));
 			file.createDataSet("Version"     , H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(version , H5::StrType(0, H5T_VARIABLE));

@@ -714,8 +714,6 @@ void IndexingFrame::stopIdx() {
 }
 
 IndexingFrame::IndexingFrame( wxWindow* parent, wxWindowID id, const wxString& title, const wxPoint& pos, const wxSize& size, long style ) : wxFrame( parent, id, title, pos, size, style ) {
-	this->SetSizeHints( wxDefaultSize, wxDefaultSize );
-
 	//build menus
 	m_menubar  = new wxMenuBar( 0 );
 	m_menuFile = new wxMenu();
@@ -802,8 +800,10 @@ IndexingFrame::IndexingFrame( wxWindow* parent, wxWindowID id, const wxString& t
 	hSizer->Add( m_btn   , 0, wxEXPAND, 0 );
 
 	//layout
-	this->SetSizer( vSizer );
 	m_statBar = this->CreateStatusBar( 1, wxSTB_ELLIPSIZE_END|wxSTB_SIZEGRIP, wxID_ANY );
+	SetSizer(vSizer);
+	SetMinClientSize(vSizer->GetMinSize());
+	SetClientSize(size);
 	this->Centre( wxBOTH );
 
 	// Connect Events

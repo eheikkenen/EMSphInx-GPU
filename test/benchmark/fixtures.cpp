@@ -17,13 +17,20 @@ void writeScan(const char* path, double degrees = 0, int phase = 0,
 	scan.phase[1] = 255; // Both scans have an unindexed point inside the ROI.
 	scan.metric[2] = degrees; // A difference here must be ignored outside the ROI.
 
-	H5::H5File file(path, H5F_ACC_TRUNC);
-	auto nml = file.createGroup("NMLparameters").createGroup("IndexEBSD");
-	const H5::StrType type(0, H5T_VARIABLE);
-	nml.createDataSet("roimask", type, H5::DataSpace(H5S_SCALAR)).write(std::string("0,0,2,1"), type);
-	scan.writeH5(file.createGroup("Scan 1"));
-	scan.metric[0] = iq;
-	scan.writeH5(file.createGroup("Scan 2"));
+	emsphinx::io::writeHdf5(path, [&](H5::H5File& file) {
+		auto nml = file.createGroup("NMLparameters").createGroup("IndexEBSD");
+		const H5::StrType type(0, H5T_VARIABLE);
+		nml.createDataSet("roimask", type, H5::DataSpace(H5S_SCALAR)).write(std::string("0,0,2,1"), type);
+		scan.writeH5(file.createGroup("Scan 1"));
+		scan.metric[0] = iq;
+		scan.writeH5(file.createGroup("Scan 2"));
+	});
+	if(std::string(path) == "reference.h5") {
+		const auto ctf = scan.toHKL();
+		if(ctf.bc.size() != 3 || ctf.bc[0] != float(iq))
+			throw std::runtime_error("missing CTF band contrast column");
+		scan.write("reference.ctf");
+	}
 }
 
 int main() {

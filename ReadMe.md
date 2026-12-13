@@ -83,8 +83,21 @@ Pass [`RunOptions`](include/modality/ebsd/run.hpp) to receive periodic progress
 on the calling thread. Progress counts selected patterns only. To cancel,
 point `stop` at an atomic flag that stays alive throughout the call. Workers
 finish their current batches before returning. A cancelled scan leaves existing
-results intact. The runner first opens the HDF5 output at save time, so a
-write error can surface after indexing.
+results intact.
+
+### Saving results
+
+Before reading the masters, both clients check the output paths and reserve
+temporary files alongside the destinations. Use existing, writable folders
+and distinct filenames for the HDF5, vendor and PNG outputs. An output
+cannot be a symbolic link or overwrite a pattern file or master.
+
+The runner finishes all writes before replacing any result. It publishes
+the primary HDF5 file last and attempts to restore earlier files if a rename
+fails. A power loss can still interrupt a multi-file update. Allow disk space
+for the new results alongside the previous ones. HDF5 export uses memory
+for the file image and a copy so disk errors can be reported after closing
+the library. A successful path check cannot guarantee free space at save time.
 
 ## Runtime environment variables
 

@@ -65,11 +65,12 @@ namespace hkl {
 		std::vector<float >  bs                    ;//BS
 
 		//@brief: construct an empty orientation map
-		OrientationMap(): zCells(1) {}
+		OrientationMap() : xCells(0), yCells(0), zCells(1), xStep(0), yStep(0), zStep(0),
+		                   acqE1(0), acqE2(0), acqE3(0), mag(0), cover(0), dev(0), kv(0), angle(0), axis(0) {}
 
 		//@brief         : construct an orientation map from a file
 		//@param fileName: file to read (currently only .ctf is supported)
-		OrientationMap(std::string fileName) {read(fileName);}
+		OrientationMap(std::string fileName) : OrientationMap() {read(fileName);}
 
 		//@brief : check if a file can be ready by this class (based on file extension)
 		//@return: true/false if the file type can/cannot be read
@@ -460,6 +461,8 @@ namespace hkl {
 		std::ofstream os(fileName.c_str());//open file
 		writeCtfHeader(os);//write data
 		writeCtfData(os);//write data
+		os.close();
+		if(!os) throw std::runtime_error("failed to write CTF: " + fileName);
 	}
 
 	//@brief   : write ctf header

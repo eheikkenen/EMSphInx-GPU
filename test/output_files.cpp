@@ -1,0 +1,79 @@
+#include "util/output_files.hpp"
+#include <iostream>
+
+namespace fs = std::filesystem;
+using emsphinx::io::OutputFiles;
+
+namespace {
+void check(bool value, const char* message) {
+	if(!value) throw std::runtime_error(message);
+}
+
+template<class F> void expectError(F action) {
+	try { action(); }
+	catch(const std::runtime_error&) { return; }
+	throw std::runtime_error("expected an output error");
+}
+
+std::string read(const fs::path& file) {
+	std::ifstream input(file);
+	return {std::istreambuf_iterator<char>(input), {}};
+}
+
+void exercise(const fs::path& dir) {
+	const auto data = dir / "scan.h5";
+	const auto map = dir / "images" / "map.png";
+	fs::create_directory(map.parent_path());
+	std::ofstream(data) << "previous";
+	{
+		OutputFiles files;
+		const auto staged = files.add(data);
+		check(fs::path(staged).extension() == ".h5", "writer lost file extension");
+		std::ofstream(staged) << "cancelled";
+		files.add(map);
+		check(read(data) == "previous" && !fs::exists(map), "preflight modified the outputs");
+	} // Simulate cancellation or an exception before publication.
+	check(read(data) == "previous" && fs::is_empty(map.parent_path()), "failed to clean up on cancel");
+	{
+		OutputFiles files;
+		expectError([&] { files.add(dir / "missing" / "result"); });
+		expectError([&] { files.add(map.parent_path()); });
+		expectError([&] { files.add(data, {data.string()}); });
+		std::ofstream(files.add(data)) << "incomplete";
+		files.add(map);
+		expectError([&] { files.add(map.parent_path() / "." / map.filename()); });
+		expectError([&] { files.publish(); }); // One writer left an empty file.
+	}
+	check(read(data) == "previous" && !fs::exists(map), "partial result published");
+	{
+		OutputFiles files;
+		std::ofstream(files.add(data)) << "updated";
+		std::ofstream(files.add(map)) << "image";
+		files.publish();
+	}
+	check(read(data) == "updated" && read(map) == "image", "missing new output");
+	{
+		OutputFiles files;
+		std::ofstream(files.add(data)) << "newer";
+		std::ofstream(files.add(map)) << "replacement";
+		fs::remove(map);
+		fs::create_directory(map); // Destination changed during indexing.
+		expectError([&] { files.publish(); });
+	}
+	check(read(data) == "updated" && fs::is_directory(map), "replaced an invalid destination");
+	for(const auto& item : fs::recursive_directory_iterator(dir))
+		check(item.path().filename().string().find(".emsphinx-") != 0, "staging directory leaked");
+}
+}
+
+int main() {
+	const auto dir = fs::current_path() / ("output test " + std::to_string(std::random_device{}()));
+	try {
+		check(fs::create_directory(dir), "could not create test folder");
+		exercise(dir);
+		fs::remove_all(dir);
+	} catch(const std::exception& ex) {
+		std::cerr << ex.what() << '\n';
+		return 1;
+	}
+}
