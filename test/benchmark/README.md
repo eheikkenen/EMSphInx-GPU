@@ -1,5 +1,9 @@
-# Benchmarking IndexEBSD on Linux
+# Benchmarking IndexEBSD
 
+The Python benchmark runner and comparator support single-configuration
+and Visual Studio output layouts. See the [platform validation guide](../../documentation/platform-validation.md)
+for a self-contained numerical test, native paths and Windows examples.
+The original reference build helper and tracing examples below use Linux.
 Build the CPU tools and tests as described in the [main README](../../ReadMe.md).
 Use a fresh working directory for every benchmark. The scripts leave the
 source scan, saved outputs and normal FFTW cache alone.

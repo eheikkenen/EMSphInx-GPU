@@ -15,38 +15,25 @@ EMSphInx was developed with support from an ONR Vannevar Bush Faculty Fellowship
 Installation
 ------------
 
-Nightly builds will be available soon for a variety of operating systems. Binaries are also available as assets for `tagged releases <https://github.com/EMsoft-org/EMSphInx/releases>`_
-.
-
-EMSphInx requires `CMake 3.14 or higher <https://www.cmake.org/download>`_ to build. All dependencies are downloaded and compiled as part of the build process by default. The easiest way to build a non-default version of EMSphInx is with the cmake gui or ccmake. If you are restricted to the command line and only need the default configuration you can build with the following sequence:
-
-1. Download the source, create a build directory, and move into it
+Use a C++17 compiler and CMake 3.21 or newer for the build presets.
+Run the following in the repository root to build the double-precision
+CPU tools and run the tests, including a complete synthetic indexing scan.
 
 .. code-block:: console
 
-   $ git clone https://github.com/EMsoft-org/EMSphInx
-   $ mkdir EMSphInxBuild
-   $ cd EMSphInxBuild
+   $ cmake --preset cpu-release
+   $ cmake --build --preset cpu-release --parallel
+   $ ctest --preset cpu-release
 
-2. Run cmake and build
+Use ``gui-release`` for the wxWidgets desktop application. The optional
+``cuda-release`` and ``cuda-gui-release`` presets require the NVIDIA CUDA
+toolkit with cuFFT. Use the CPU presets on Apple Silicon. FFTW x86 SIMD
+extensions are disabled by default.
 
-
-Run cmake and build. If you would like to build the GUIs you can optionally set the GUI CMake flag (EMSPHINX_BUILD_GUIS).
-
-.. code-block:: console
-
-   $ cmake ../EMSphInx
-   $ make -j
-
-FFTW can compile SIMD instructions on some platforms even if they are not available on the current hardware. If you encounter illegal instructions at runtime try compiling with SIMD disabled (EMSPHINX_FFTW_SIMD). AVX2 instructions are disabled by default but can be enabled (EMSPHINX_FFTW_AVX2).
-
-For example to build the GUI with no SIMD:
-
-.. code-block:: console
-
-   $ cmake ../EMSphInx -DEMSPHINX_BUILD_GUIS=ON -DEMSPHINX_FFTW_SIMD=OFF
-   $ make -j
-
+The default build downloads SHTfile, FFTW and HDF5. The repository
+README covers local dependencies and manual CPU builds with CMake 3.17
+or newer. See ``documentation/platform-validation.md`` in the source
+tree for native build commands and platform checks.
 
 Contribute
 ----------

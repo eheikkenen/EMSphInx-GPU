@@ -12,7 +12,22 @@ The *EMSphInx* code was developed with support from an ONR Vannevar Bush Faculty
 ## Master Pattern Database
 A [database of master patterns](https://github.com/EMsoft-org/SHTdatabase) in the new SHT file format is now available. New EMSphInx releases (0.2+) use the same file version as the database (1.1) but EMSphInx 0.1 uses an older format and is incompatable.
 
-## Build and test on Linux
+## Build and test
+
+Start with the [platform validation guide](documentation/platform-validation.md)
+for Windows, Apple Silicon macOS and Linux. It covers the CPU, desktop and
+CUDA presets, the self-contained indexing test and native handoff checks.
+Windows and Apple Silicon still need native validation.
+
+With CMake 3.21 or newer, run these commands in the repository root.
+
+```sh
+cmake --preset cpu-release
+cmake --build --preset cpu-release --parallel
+ctest --preset cpu-release
+```
+
+### Manual Linux build
 
 Use CMake 3.17 or newer and a C++17 compiler. Source archives without Git
 metadata report the branch as `archive` and revision as `unknown`. By default
@@ -48,24 +63,28 @@ runs can take longer while FFTW plans transforms.
 
 ### CUDA indexing
 
-Use a CUDA toolkit with cuFFT and a compatible host compiler. Kokkos detects
-the GPU architecture at configure time. When building without access to the
-target device, pass the matching native `-DKokkos_ARCH_<name>=ON` option.
-If the system compiler is unsupported by your toolkit, set `CC`, `CXX`, and
-`NVCC_WRAPPER_DEFAULT_COMPILER` before configuring and keep them set during
-the build.
+The CUDA presets use the CMake CUDA language and a compatible host
+compiler. Only the accelerator and the FFT implementation test compile
+device code. The Linux example below selects the local GPU with CMake
+3.24 or newer.
 
 ```sh
-cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release \
-  -DEMSPHINX_ENABLE_KOKKOS=ON -DKokkos_ENABLE_CUDA=ON \
-  -DEMSPHINX_USE_CUFFT=ON
-cmake --build build-cuda --target IndexEBSD --parallel
-scripts/run_indexebsd_gpu.sh --profile input.nml
+cmake --preset cuda-release -DCMAKE_CUDA_ARCHITECTURES=native
+cmake --build --preset cuda-release --parallel
+ctest --preset cuda-release
+scripts/run_indexebsd_gpu.sh --bin build-validation/cuda-release/IndexEBSD --profile input.nml
 ```
 
 The launcher enables GPU correlation and cuFFT and keeps backprojection on
-the CPU. Use `--debug` to verify which kernels ran, `--backproject` to try GPU
-backprojection, or `--bin` to select a different executable.
+the CPU. Use `--debug` to verify which kernels ran. A manual build can enable
+the same backend with `-DEMSPHINX_USE_CUFFT=ON` and CMake 3.20 or newer.
+Set `CMAKE_CUDA_HOST_COMPILER` at first configuration if needed.
+
+The optional GPU backprojection experiment still uses Kokkos. To keep
+the Kokkos CUDA compiler launcher, configure a separate build with
+`-DEMSPHINX_ENABLE_KOKKOS=ON -DKokkos_ENABLE_CUDA=ON -DEMSPHINX_USE_CUFFT=ON`.
+Set `CC`, `CXX` and `NVCC_WRAPPER_DEFAULT_COMPILER` consistently for this
+build. Use `--backproject` only with this configuration.
 
 With cuFFT enabled, CMake builds the [CUDA implementation](src/cuda)
 as the static target `emsphinx_cuda`. Link programs in this build to
