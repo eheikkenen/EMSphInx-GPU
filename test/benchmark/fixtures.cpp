@@ -1,5 +1,8 @@
 // Generate best-match scans with a single controlled difference in the ROI.
 #include "xtal/orientation_map.hpp"
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
 
 void writeScan(const char* path, double degrees = 0, int phase = 0,
                double metric = 0.8, double iq = 0.3) {
@@ -33,7 +36,60 @@ void writeScan(const char* path, double degrees = 0, int phase = 0,
 	}
 }
 
-int main() {
+
+// Integer intensities keep the input independent of math libraries and CPUs.
+// Shift three intersecting bands between successive detector patterns.
+void writePatterns() {
+	std::ofstream file("input data/synthetic β.up2", std::ios::binary);
+	file.exceptions(std::ios::badbit | std::ios::failbit);
+	const int32_t header[] = {1, 64, 64, 16};
+	file.write(reinterpret_cast<const char*>(header), sizeof(header));
+	for(int p = 0; p < 6; ++p) {
+		for(int y = 0; y < 64; ++y) {
+			for(int x = 0; x < 64; ++x) {
+				const int a = std::abs(2*x - 3*y + 20 + 5*p);
+				const int b = std::abs(4*x + y - 140 - 6*p);
+				const int c = std::abs(x + 3*y - 116 + 3*p);
+				const uint16_t pixel = 4000 + 37*x + 71*y + 16000/(1+a) + 21000/(1+b) + 13000/(1+c);
+				file.write(reinterpret_cast<const char*>(&pixel), sizeof(pixel));
+			}
+		}
+	}
+}
+
+// Stored Euler angles (radians), normalized score and IQ from Linux FFTW
+// with double precision. These are regression values for synthetic input.
+void writeIndexReference() {
+	const double expected[][5] = {
+		{1.0805311203,   2.44519114494,  1.11523663998,  0.405366510153, 0.735131263733},
+		{3.25696611404,  2.23938465118,  4.48912620544,  0.373178601265, 0.742178320885},
+		{0.472672492266, 2.43104815483,  3.40556931496,  0.362465649843, 0.748850822449},
+		{5.08637619019,  0.841411232948, 2.54415011406,  0.38266441226,  0.749007642269},
+		{5.12385797501,  0.857813179493, 0.91625893116,  0.431001603603, 0.74293833971},
+		{5.10226392746,  0.857069134712, 0.909335494041, 0.469543606043, 0.7307908535}
+	};
+	xtal::OrientationMap<double> scan(3, 2);
+	scan.phsList.resize(1);
+	scan.phsList[0].name.clear(); // The bundled nickel master has an empty material name.
+	scan.phsList[0].pg = xtal::PointGroup("m3m");
+	for(size_t i = 0; i < 6; ++i) {
+		scan.phase[i] = 0;
+		xtal::eu2qu(expected[i], scan.qu[i].data());
+		scan.metric[i] = expected[i][3];
+		scan.imQual[i] = expected[i][4];
+	}
+	emsphinx::io::writeHdf5("reference.h5", [&](H5::H5File& file) {
+		file.createGroup("NMLparameters").createGroup("IndexEBSD");
+		scan.writeH5(file.createGroup("Scan 1"));
+	});
+}
+
+int main(int argc, char** argv) {
+	if(argc == 2 && std::string(argv[1]) == "--index") {
+		writePatterns();
+		writeIndexReference();
+		return 0;
+	}
 	writeScan("reference.h5");
 	writeScan("equivalent.h5", 60);
 	writeScan("rotated.h5", 30);
