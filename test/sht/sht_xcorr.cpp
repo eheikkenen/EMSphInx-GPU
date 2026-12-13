@@ -366,6 +366,26 @@ namespace emsphinx {
 			return 180.0 * std::acos(std::min(dot, Real(1))) / emsphinx::Constants<Real>::pi;
 		}
 
+		bool testPolarNeighborhood(std::ostream& os) {
+			// Cross both beta boundaries, wrapping alpha and gamma at the same time.
+			for(size_t side : {5, 6}) for(size_t k : {size_t(0), side / 2}) {
+				const size_t center[] = {k, 0, side - 1};
+				for(size_t z = 0; z < 3; ++z) {
+					const bool glide = k == 0 ? z == 0 : z == 2;
+					const size_t plane = glide ? (k == 0 ? 1 : side - k - 1) : k + z - 1;
+					for(size_t y = 0; y < 3; ++y) for(size_t x = 0; x < 3; ++x) {
+						const size_t n = ((glide ? side/2 : side) + y - 1) % side;
+						const size_t m = ((glide ? side/2 : side) + x - 2) % side;
+						if(detail::neighborhoodIndex(center, side, 1, z, y, x) != (plane * side + n) * side + m) {
+							os << "Incorrect polar neighborhood on side " << side << '\n';
+							return false;
+						}
+					}
+				}
+			}
+			return true;
+		}
+
 		// Mixed fourth-degree terms in the interpolation must retain their
 		// squared factor. Reflecting any axis must leave the peak score intact.
 		template <typename Real>
@@ -424,7 +444,7 @@ namespace emsphinx {
 		//@param os: location to write errors
 		//@return  : true / false if the tests pass/fail
 		template <typename Real> bool runTests(std::ostream& os) {
-			if(!testInterpolatedScore<Real>(os) || !testCorrelationDerivatives<Real>(os)) return false;
+			if(!testPolarNeighborhood(os) || !testInterpolatedScore<Real>(os) || !testCorrelationDerivatives<Real>(os)) return false;
 			//build tolerance and sizes
 			Real eps = std::cbrt(std::numeric_limits<float>::epsilon());//this is ~6e-6 degrees for double and 0.005 degrees for float
 			const std::vector<size_t> sizes = {

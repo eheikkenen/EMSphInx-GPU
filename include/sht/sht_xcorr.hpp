@@ -381,6 +381,20 @@ namespace emsphinx {
 			//@param knm: location to write indices (z,y,x)
 			inline void extractInds(size_t idx, const size_t sl, size_t knm[3]);
 
+			// The stored grid contains only 0 <= k <= floor(side/2). When
+			// reflecting a beta slice, shift *every* alpha and gamma in that
+			// slice by half a turn. The adjacent slices remain unchanged.
+			inline size_t neighborhoodIndex(const size_t center[3], size_t side, size_t radius,
+			                                size_t k, size_t n, size_t m) {
+				const size_t offset = side - radius % side;
+				k = (center[0] + offset + k) % side;
+				const bool reflected = k > side / 2;
+				const size_t shift = offset + (reflected ? side / 2 : 0);
+				n = (center[1] + shift + n) % side;
+				m = (center[2] + shift + m) % side;
+				return ((reflected ? side - k : k) * side + n) * side + m;
+			}
+
 			//@brief: interpolate subpixel peak location from a 3d voxel grid
 			//@param p: neighborhood around peak
 			//@param x: location to store subpixel maxima location within neighborhood (z, y, x from -1->1)
@@ -511,50 +525,18 @@ namespace emsphinx {
 			size_t knm[3];
 			detail::extractInds(ind0, slP, knm);
 
-			//compute indicies of neighborhood around peak with periodic boundary conditions
-			const size_t N = 1;//half kernel size
-			const size_t W = N * 2 + 1;//full kernel size
-			size_t inds[3][W];
-			for(size_t i = 0; i < 3; i++) {
-				inds[i][N] = knm[i];
-				for(size_t j = 0; j < N; j++) {
-					inds[i][N-1-j] = inds[i][N-j] == 0 ? slP - 1 : inds[i][N-j] - 1;
-					inds[i][N+1+j] = inds[i][N+j] + 1;
-					if(inds[i][N+1+j] == slP) inds[i][N+1+j] = 0;
-				}
-			}
-
-			for(size_t i = 0; i < W; i++) {
-				if(inds[0][i] >= bwP) {
-					inds[2][i] = inds[2][i] < bwP ? inds[2][i] + bwP - 1 : inds[2][i] - bwP;
-					inds[1][i] = inds[1][i] < bwP ? inds[1][i] + bwP - 1 : inds[1][i] - bwP;
-					inds[0][i] = slP - inds[0][i];
-				}
-			}
-
-			size_t lin[W * W * W];
-			size_t c = 0;
-			for(size_t k = 0; k < W; k++) {
-				for(size_t n = 0; n < W; n++) {
-					for(size_t m = 0; m < W; m++) {
-						lin[c++] = inds[0][k] * slP * slP + inds[1][n] * slP + inds[2][m];
-					}
-				}
-			}
-
-			Real samples[W][W][W];
-			double values[W * W * W];
+			Real samples[3][3][3];
+			double values[27];
 			bool gathered = false;
 			if constexpr(accelerator::supported<Real>) {
 				gathered = accelerator::neighborhood(plan.gpuState.get(), ind0, values);
 			}
 			if(!gathered && !syncXcHost()) throw std::runtime_error("failed to download correlation grid");
-			c = 0;
-			for(auto& slice : samples) for(auto& row : slice) for(Real& sample : row) {
-				const size_t index = lin[c];
-				sample = gathered ? Real(values[c]) : xc[index];
+			for(size_t k = 0; k < 3; ++k) for(size_t n = 0; n < 3; ++n) for(size_t m = 0; m < 3; ++m) {
+				const size_t index = detail::neighborhoodIndex(knm, slP, 1, k, n, m);
+				Real sample = gathered ? Real(values[9*k + 3*n + m]) : xc[index];
 				if(scale) sample *= scale[index];
-				++c;
+				samples[k][n][m] = sample;
 			}
 			return fitPeak(knm, samples, eu);
 		}
@@ -654,38 +636,9 @@ namespace emsphinx {
 			size_t knm[3];
 			detail::extractInds(idx, slP, knm);
 
-			//compute indicies of neighborhood around peak with periodic boundary conditions
-			const size_t W = N * 2 + 1;//full kernel size
-			size_t inds[3][W];
-			for(size_t i = 0; i < 3; i++) {
-				inds[i][N] = knm[i];
-				for(size_t j = 0; j < N; j++) {
-					//fill in -j indicies in direction i with periodic boundary conditions
-					inds[i][N-1-j] = inds[i][N-j] == 0 ? slP - 1 : inds[i][N-j] - 1;
-
-					//fill in +j indicies in direction i with periodic boundary conditions
-					inds[i][N+1+j] = inds[i][N+j] + 1;
-					if(inds[i][N+1+j] == slP) inds[i][N+1+j] = 0;
-				}
-			}
-
-			//now use glide plane to bring top half points to bottom half
-			for(size_t i = 0; i < W; i++) {
-				if(inds[0][i] >= bwP) {//we're in the upper half of the euler cube
-					inds[2][i] = inds[2][i] < bwP ? inds[2][i] + bwP - 1 : inds[2][i] - bwP;//glide alpha
-					inds[1][i] = inds[1][i] < bwP ? inds[1][i] + bwP - 1 : inds[1][i] - bwP;//glide gamma
-					inds[0][i] = slP - inds[0][i];//glide beta
-				}
-			}
-
-			//extract cross correlation from 3x3x3 grid around peak
-			for(size_t k = 0; k < W; k++) {
-				for(size_t n = 0; n < W; n++) {
-					for(size_t m = 0; m < W; m++) {
-						nh[k][n][m] = xc[inds[0][k]*slP*slP + inds[1][n]*slP + inds[2][m]];
-					}
-				}
-			}
+			constexpr size_t W = N * 2 + 1;
+			for(size_t k = 0; k < W; ++k) for(size_t n = 0; n < W; ++n) for(size_t m = 0; m < W; ++m)
+				nh[k][n][m] = xc[detail::neighborhoodIndex(knm, slP, N, k, n, m)];
 		}
 
 		//@brief   : compute the index of the pixel closest to an orientation
