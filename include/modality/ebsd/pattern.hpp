@@ -69,6 +69,13 @@ namespace emsphinx {
 				//@param np: width of pattern in pixels
 				void setNum(const size_t np) {num = np;}
 
+				// Number of physical records needed to reach every selected pixel.
+				virtual size_t readCount(const std::vector<char>& mask) const {
+					size_t end = std::min(numPat(), mask.size());
+					while(end && !mask[end - 1]) --end;
+					return end;
+				}
+
 				//@brief    : extract the next batch of patterns into a buffer
 				//@param out: location to write
 				//@param cnt: maximum number of patterns to extract
@@ -227,6 +234,13 @@ namespace emsphinx {
 				//@brief     : open an oxford pattern file and get order
 				//@param name: name of file to map
 				OxfordPatternFile(std::string name);
+
+				size_t readCount(const std::vector<char>& mask) const override {
+					// Physical order can differ from the logical scan order.
+					size_t end = idx.size();
+					while(end && (idx[end - 1] >= mask.size() || !mask[idx[end - 1]])) --end;
+					return end;
+				}
 
 				//@brief    : extract the next batch of patterns into a buffer
 				//@param out: location to write

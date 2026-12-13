@@ -33,6 +33,8 @@ bool check(bool version4) {
 		}
 	}
 	emsphinx::ebsd::OxfordPatternFile file(path);
+	if(file.readCount({1, 0}) != 2 || file.readCount({0, 1}) != 1 ||
+	   file.readCount({0, 0}) != 0 || file.readCount({1}) != 2) return false;
 	char buffer[18] = {};
 	std::vector<double> x, y;
 	auto indices = file.extract(buffer, 3, &x, &y);

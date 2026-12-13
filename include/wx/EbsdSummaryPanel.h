@@ -136,16 +136,13 @@ class EbsdSummaryPanel : public ValidityPanel {
 			m_propPatH->SetValue(WXVARIANT(h));
 		}
 
-		bool setPctr(double x, double y, double z, wxString ven) {
-			if     ("EMsoft" == ven) m_propVen->SetValue(WXVARIANT(0));
-			else if("Bruker" == ven) m_propVen->SetValue(WXVARIANT(1));
-			else if("Edax"   == ven) m_propVen->SetValue(WXVARIANT(2));
-			else if("Oxford" == ven) m_propVen->SetValue(WXVARIANT(3));
-			else return false;
+		void setPctr(double x, double y, double z, const wxString& ven) {
+			const int choice = m_propVen->GetChoices().Index(ven);
+			if(choice == wxNOT_FOUND) throw std::runtime_error("unknown pattern center vendor " + ven.ToStdString());
+			m_propVen->SetValue(WXVARIANT(choice));
 			m_propPcenX->SetValue(WXVARIANT(x));
 			m_propPcenY->SetValue(WXVARIANT(y));
 			m_propPcenZ->SetValue(WXVARIANT(z));
-			return true;
 		}
 
 		void setTltDlt(double tht, double dlt) {
@@ -176,6 +173,8 @@ class EbsdSummaryPanel : public ValidityPanel {
 
 		void setNamelist(emsphinx::ebsd::Namelist const & nml) {
 			setIdx(nml.bw, nml.normed, nml.refine);
+			m_propThd->SetValue(WXVARIANT(long(nml.nThread)));
+			m_propBatSz->SetValue(WXVARIANT(long(nml.batchSize)));
 			setScnDims(nml.scanDims[0], nml.scanDims[1], nml.scanSteps[0], nml.scanSteps[1]);
 			setRoi(nml.roi);
 			setPatDims(nml.patDims[0], nml.patDims[1]);
@@ -210,12 +209,7 @@ class EbsdSummaryPanel : public ValidityPanel {
 			vDoub = m_propPcenX->DoGetValue().GetDouble(); if(vDoub != nml->pctr     [0]) {chg = true; nml->pctr     [0] = vDoub;}
 			vDoub = m_propPcenY->DoGetValue().GetDouble(); if(vDoub != nml->pctr     [1]) {chg = true; nml->pctr     [1] = vDoub;}
 			vDoub = m_propPcenZ->DoGetValue().GetDouble(); if(vDoub != nml->pctr     [2]) {chg = true; nml->pctr     [2] = vDoub;}
-			switch(m_propVen->DoGetValue().GetLong()) {
-				case 0: vStr = "EMsoft"; break;
-				case 1: vStr = "Bruker"; break;
-				case 2: vStr = "Edax"  ; break;
-				case 3: vStr = "Oxford"; break;
-			}
+			vStr = m_propVen->GetValueAsString().ToStdString();
 			if(vStr != nml->ven) {chg = true; nml->ven = vStr;}
 
 			vLong = m_propCirc ->DoGetValue().GetLong  (); if(vLong != nml->circRad     ) {chg = true; nml->circRad      = vLong;}
@@ -294,7 +288,7 @@ EbsdSummaryPanel::EbsdSummaryPanel( wxWindow* parent, wxWindowID id, const wxPoi
 	wxPGChoices chs;
 	chs.Add("EMsoft", 0);
 	chs.Add("Bruker", 1);
-	chs.Add("Edax"  , 2);
+	chs.Add("EDAX"  , 2);
 	chs.Add("Oxford", 3);
 	wxString cmp("<composed>");
 

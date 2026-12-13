@@ -69,6 +69,23 @@ keeps CUDA types and kernel launches out of FFT and spherical correlation
 code. Each worker has its own FFT plan and reuses the phase's read-only
 tables. CPU-only builds require no extra library.
 
+### Running a scan from C++
+
+The CLI and wxWidgets GUI use the same [EBSD indexing runner](include/modality/ebsd/idx.hpp).
+Create a fresh `emsphinx::ebsd::IndexingData<double>` from a namelist for each
+scan and call `run()` once. It schedules batches, waits for workers, saves a
+complete scan and returns progress and cancellation status. This replaces
+direct use of `workItem`, `idxCtr` and `save()`. The runner copies the settings.
+Read the effective `threadCount` and `batchSize` from the runner and call
+`stageStats()` after the run for profiling totals.
+
+Pass [`RunOptions`](include/modality/ebsd/run.hpp) to receive periodic progress
+on the calling thread. Progress counts selected patterns only. To cancel,
+point `stop` at an atomic flag that stays alive throughout the call. Workers
+finish their current batches before returning. A cancelled scan leaves existing
+results intact. The runner first opens the HDF5 output at save time, so a
+write error can surface after indexing.
+
 ## Runtime environment variables
 
 Set these before launching the program. The CLI reads them once at startup.

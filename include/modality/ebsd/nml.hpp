@@ -284,12 +284,10 @@ namespace emsphinx {
 				if(3 != ctr.size()) throw std::runtime_error("pctr    must be 3 elements");
 				pctr[0] = ctr[0]; pctr[1] = ctr[1]; pctr[2] = ctr[2]; 
 			}
-			if(!("EMsoft" == ven ||
-			     "EDAX"   == ven ||
-			     "tsl"    == ven ||
-			     "Oxford" == ven ||
-			     "Bruker" == ven ||
-			     "tsl"    == ven )) throw std::runtime_error("unknown vendor for pattern center `" + ven + "'");
+			// TSL and older GUI files use aliases for the EDAX convention.
+			if(ven == "tsl" || ven == "TSL" || ven == "Edax") ven = "EDAX";
+			if(ven != "EMsoft" && ven != "EDAX" && ven != "Oxford" && ven != "Bruker")
+				throw std::runtime_error("unknown vendor for pattern center `" + ven + "'");
 
 			//parse indexing parameters
 			bw        = (size_t) nml.getInt ("bw"       );//what bandwidth should be used, if 2*bw-1 is product of small primes it is a good candidate for speed (fft is significant fraction of time): 32,38,41,53,63,68,74,88,95,113,123,158
@@ -585,7 +583,7 @@ namespace emsphinx {
 			dummy.parse_nml(nameList);//read files so hdf5 writes used/unused fields correctly
 
 			//open the file and write top level values
-			//this is important to do now since we don't want a failure at the end if e.g. there aren't write privileges
+			// Opening the result truncates it. Only call this when ready to save.
 			H5::H5File file(opath + dataFile, H5F_ACC_TRUNC);
 			std::string manufact = "EMSphInx", version = emsphinx::Version;
 			file.createDataSet("Manufacturer", H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(manufact, H5::StrType(0, H5T_VARIABLE));

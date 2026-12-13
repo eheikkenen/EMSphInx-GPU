@@ -35,6 +35,10 @@
 #ifndef _IDX_FRAME_H
 #define _IDX_FRAME_H
 
+#include <atomic>
+#include <shared_mutex>
+#include <thread>
+
 #include <wx/artprov.h>
 #include <wx/xrc/xmlres.h>
 #include <wx/string.h>
@@ -77,7 +81,8 @@ END_DECLARE_EVENT_TYPES()
 class IndexingFrame : public wxFrame {
 	private:
 		std::thread                  idxThd ;//thread for indexing
-		std::atomic_flag             flg    ;//flag to tell worker thread to stop
+		std::atomic<bool> stopRequested{false};
+		std::shared_mutex previewMutex;
 		emsphinx::ebsd::Namelist     nml    ;//namelist
 		wxImage                      imOrig ;//original image (e.g. iq)
 		wxImage                      imPaint;//ipf painted image
@@ -125,28 +130,29 @@ class IndexingFrame : public wxFrame {
 
 		//@brief: action for indexing thread updates
 		void OnThread(wxCommandEvent& event) {
-			//update the status bar and get event type
-			m_statBar->SetStatusText(event.GetString());
-			int i = event.GetInt();
-
-			//handle event type
-			if(IdxError == i) {//an error
-				//nothing else to do for now (wait for exit message)
-				wxMessageDialog msgDlg(this, event.GetString(), "Error Indexing");
-				msgDlg.ShowModal();//make sure user sees message (since it will be overwritten with "Indexing Stopped")
-			} else if(IdxCmplt == i || IdxExit == i) {//(un)successful indexing completion
-				idxThd.join();//wait for the thread to wrap up
-				m_sumPan->EnableEditing(true);//enable the parameter panel
-				m_btn->SetLabel("Start");//change stop button to a start button again
-				m_btn->Enable(true);\
-				if(IdxCmplt == i) showRefs(false);
-			} else {//status update
+			const int status = event.GetInt();
+			const bool done = status == IdxCmplt || status == IdxExit || status == IdxError;
+			if(done) {
+				idxThd.join();
+				m_menubar->EnableTop(0, true);
+				m_menubar->EnableTop(1, true);
+				m_sumPan->EnableEditing(true);
+				m_btn->SetLabel("Start");
 				m_btn->Enable(true);
-				m_prog->SetValue(event.GetInt());//update progress bar
-				m_imPan->setImage(imPaint);//update image
-				m_imPan->Refresh();//repaint
-				m_imPan->paintNow();
+			} else if(stopRequested) {
+				return; // An update was already queued when the user pressed Stop.
 			}
+
+			m_statBar->SetStatusText(event.GetString());
+			m_prog->SetValue(done ? (status == IdxCmplt ? 100 : 0) : status);
+			{
+				std::unique_lock<std::shared_mutex> lock(previewMutex);
+				m_imPan->setImage(imPaint);
+			}
+			m_imPan->Refresh();
+			m_imPan->paintNow();
+			if(status == IdxCmplt) showRefs(false);
+			if(status == IdxError) wxMessageBox(event.GetString(), "Error Indexing", wxOK | wxICON_ERROR, this);
 		}
 
 	public:
@@ -646,7 +652,6 @@ void IndexingFrame::startIdx() {
 	}
 
 	//make sure the image is the right size
-	bool ok = imOrig.IsOk();
 	if( !imOrig.IsOk() || imOrig.GetWidth() != nml.scanDims[0] || imOrig.GetHeight() != nml.scanDims[1]) {
 		imOrig = wxImage (nml.scanDims[0], nml.scanDims[1]);
 		imOrig.SetAlpha();
@@ -655,111 +660,57 @@ void IndexingFrame::startIdx() {
 		setImage(imOrig);
 	}
 
-	//update gui
+	// Keep the RGB storage stable until the last worker has stopped.
 	imPaint = imOrig.Copy();
-	m_btn->SetLabel("Stop");//change start button to stop button
-	m_btn->Enable(false);
+	auto* pixels = reinterpret_cast<char*>(imPaint.GetData());
+	m_menubar->EnableTop(0, false); // File commands can replace the scan and its image.
+	m_menubar->EnableTop(1, false); // Tools can change FFTW planning state.
+	m_btn->SetLabel("Stop");
+	m_prog->SetValue(0);
+	m_statBar->SetStatusText("Initializing Indexers");
+	stopRequested = false;
 
-	//start indexing thread
-	flg.test_and_set();
-	idxThd = std::thread([&](){
-		//create event for dispatching
-		wxCommandEvent evt(wxEVT_IndexingThread);
-		evt.SetInt(0);
-		evt.SetString("Initializing Indexers");
-		wxPostEvent(this, evt);//update image + progress bar
+	idxThd = std::thread([this, settings = nml, pixels] {
+		auto post = [this](int status, const wxString& message) {
+			auto* event = new wxCommandEvent(wxEVT_IndexingThread);
+			event->SetInt(status);
+			event->SetString(message);
+			wxQueueEvent(this, event);
+		};
 		try {
-			emsphinx::ebsd::IndexingData<double> idxData(nml, (char*)imPaint.GetData());//read inputs and build indexers
-			ThreadPool pool(idxData.threadCount);//build thread pool
-			try {
-				//queue parallel indexing
-				time_t tmStart = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-				Timer::Timer t;
-				for(size_t start = 0; start < idxData.numPatWork; start += nml.batchSize) {
-					pool.schedule(std::bind(idxData.workItem, std::placeholders::_1));//queue indexing
+			emsphinx::ebsd::IndexingData<double> scan(settings, pixels, &previewMutex);
+			emsphinx::ebsd::RunOptions options;
+			options.interval = std::chrono::milliseconds(250);
+			options.stop = &stopRequested;
+			options.progress = [&](const emsphinx::ebsd::IndexingProgress& progress) {
+				std::ostringstream text;
+				Timer::Timer::PrintSeconds(progress.seconds, text);
+				text << " elapsed, ";
+				if(progress.completed) {
+					Timer::Timer::PrintSeconds(progress.remaining(), text);
+					text << " remaining";
+				} else {
+					text << "estimating time remaining";
 				}
-
-				//wait for completion posting updates periodically
-				const std::chrono::milliseconds uptFreq(250);//milliseconds between updates (too long -> unresponsive, too short -> resource intensive), 0.25 ~human reaction time
-				while(!pool.waitAll(uptFreq)) {
-					if(!flg.test_and_set()) {
-						//post error status update
-						evt.SetString("Stop Requested");
-						wxPostEvent(this, evt);
-						pool.clear();//clear all unstarted items
-						evt.SetString("Indexing Stopped");
-						evt.SetInt(0);
-						wxPostEvent(this, evt);//update image + progress bar
-						evt.SetInt(IdxExit);
-						wxPostEvent(this, evt);//mark exit
-						return;
-					}
-
-					//get the time elapsed since we started (without resetting the reference point)
-					const double elapsed = t.poll(false);
-					const auto indexed = idxData.idxCtr.load();
-					const double percent = double(indexed) / idxData.numIdx;
-
-					//print update
-					std::ostringstream ss;
-					Timer::Timer::PrintSeconds(elapsed, ss);
-					ss << " elapsed, ";
-					if(indexed != 0) {
-						Timer::Timer::PrintSeconds(elapsed * (1.0 - percent) / percent, ss);
-						ss << " remaining";
-					} else {
-						ss << "estimating time remaining";
-					}
-					ss << " (" << std::fixed << std::setprecision(2) << double(indexed) / elapsed << " pat/s)";
-					evt.SetString(ss.str());
-					evt.SetInt(std::min((int)(percent * 100 + 0.5), 100));
-					wxPostEvent(this, evt);
-				}
-				
-				//compute indexing time and save
-				const double total = t.poll();
-				time_t tmEnd = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-				idxData.save(tmStart, tmEnd, total);
-			
-				//post completion status
-				evt.SetString("Indexing Complete");
-				evt.SetInt(100);
-				wxPostEvent(this, evt);//post status update with 100% completion
-				evt.SetInt(IdxCmplt);
-				wxPostEvent(this, evt);//post actual completion message
-				return;
-			 } catch (std::exception& e) {//clear items and post
-				pool.clear();//clear all unstarted items
-				//post error message
-				evt.SetString(e.what());
-				evt.SetInt(IdxError);
-				wxPostEvent(this, evt);
-			}
-			//pool goes out of scope here (waiting for completion)
-		} catch (std::exception& e) {
-			//post error message
-			evt.SetString(e.what());
-			evt.SetInt(IdxError);
-			wxPostEvent(this, evt);
-		} catch (...) {
-			evt.SetString("Unhandled exception type during indexing, please contact developers");
-			evt.SetInt(IdxError);
-			wxPostEvent(this, evt);
+				text << " (" << std::fixed << std::setprecision(2) << progress.rate() << " pat/s)";
+				post(std::min(100, int(progress.fraction() * 100 + 0.5)), text.str());
+			};
+			if(scan.run(options).cancelled) post(IdxExit, "Indexing Stopped");
+			else post(IdxCmplt, "Indexing Complete");
+		} catch(const H5::Exception& error) {
+			post(IdxError, error.getDetailMsg());
+		} catch(const std::exception& error) {
+			post(IdxError, error.what());
+		} catch(...) {
+			post(IdxError, "Unexpected failure during indexing");
 		}
-
-		//post exit message
-		evt.SetString("Indexing Stopped");
-		evt.SetInt(0);
-		wxPostEvent(this, evt);//update image + progress bar
-		evt.SetInt(IdxExit);
-		wxPostEvent(this, evt);//mark exit
 	});
 }
 
 void IndexingFrame::stopIdx() {
-	flg.clear();//tell any running indexers to stop
-	m_sumPan->EnableEditing(true);//enable the parameter panel
-	m_btn->Enable(false);//disable the start/stop button
+	stopRequested = true;
+	m_statBar->SetStatusText("Stop Requested");
+	m_btn->Enable(false);
 }
 
 IndexingFrame::IndexingFrame( wxWindow* parent, wxWindowID id, const wxString& title, const wxPoint& pos, const wxSize& size, long style ) : wxFrame( parent, id, title, pos, size, style ) {
@@ -828,8 +779,8 @@ IndexingFrame::IndexingFrame( wxWindow* parent, wxWindowID id, const wxString& t
 
 	//create splitter window
 	m_split = new wxSplitterWindow( this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSP_3DSASH|wxSP_LIVE_UPDATE );
-	m_split->SetSashGravity( 1 );//put all growth into left side
-	m_split->SetMinimumPaneSize( 50 );
+	m_split->SetSashGravity(0.5); // Give both the preview and settings room as the frame grows.
+	m_split->SetMinimumPaneSize(50);
 
 	//create image + indexing parameters and add to splitter
 	m_imPan  = new wxImagePanel    ( m_split, wxID_ANY,              wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL );
@@ -852,7 +803,6 @@ IndexingFrame::IndexingFrame( wxWindow* parent, wxWindowID id, const wxString& t
 
 	//layout
 	this->SetSizer( vSizer );
-	this->Layout();
 	m_statBar = this->CreateStatusBar( 1, wxSTB_ELLIPSIZE_END|wxSTB_SIZEGRIP, wxID_ANY );
 	this->Centre( wxBOTH );
 
@@ -874,7 +824,7 @@ IndexingFrame::IndexingFrame( wxWindow* parent, wxWindowID id, const wxString& t
 
 IndexingFrame::~IndexingFrame() {
 	if(idxThd.joinable()) {
-		flg.clear();
+		stopRequested = true;
 		idxThd.join();
 	}
 	m_btn->Disconnect( wxEVT_COMMAND_BUTTON_CLICKED, wxCommandEventHandler( IndexingFrame::OnBtn ), NULL, this );

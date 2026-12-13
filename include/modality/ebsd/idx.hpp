@@ -41,6 +41,8 @@
 #include "miniz/miniz.c"
 
 #include <fstream>
+#include <iomanip>
+#include <shared_mutex>
 
 //@brief     : write a gray or rgb image to a png
 //@param im  : image to write
@@ -67,7 +69,7 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 #include <functional>
 #include <utility>
 
-#include "util/threadpool.hpp"
+#include "modality/ebsd/run.hpp"
 #include "util/image.hpp"
 #include "xtal/orientation_map.hpp"
 #include "modality/ebsd/pattern.hpp"
@@ -82,64 +84,35 @@ namespace emsphinx {
 
 		template <typename Real>
 		struct IndexingData {
+			// Input settings are snapshotted once. The client owns the optional
+			// RGB buffer and takes the preview lock exclusively when copying it.
+			explicit IndexingData(const Namelist& settings, char* preview = nullptr,
+			                      std::shared_mutex* previewLock = nullptr);
+			IndexingData(const IndexingData&) = delete;
+			IndexingData& operator=(const IndexingData&) = delete;
+
+			RunResult run(const RunOptions& options = {});
+			typename Indexer<Real>::StageStats stageStats() const;
+
+			std::vector<MasterSpectra<Real>> phases;
+			std::shared_ptr<PatternFile> pat;
+			std::vector<xtal::OrientationMap<Real>> om;
+			Geometry<Real> geom;
+			size_t numIdx, numPatWork, threadCount, batchSize;
+
 		private:
-			//@brief     : initialize indexing
-			//@param nml : namelist to initailze with
-			//@param pIpf: location to write ipf colorsnamelist to initailze with
-			void initialize(Namelist& nml, char * pIpf);
+			const Namelist namelist;
+			std::vector<char> idxMask;
+			std::vector<std::unique_ptr<Indexer<Real>>> indexers;
+			std::vector<std::vector<char>> patBufs;
+			char* ipf;
+			std::shared_mutex* ipfMutex;
+			bool started = false;
 
-		public:
-
-		    IndexingData(IndexingData const&) = delete;
-		    IndexingData& operator=(IndexingData const&) = delete;
-
-		    IndexingData(Namelist& nml, char * pIpf = NULL) {initialize(nml, pIpf);}
-
-			std::vector< MasterSpectra<Real> >                        phases     ;//master patterns to index against
-			std::shared_ptr<PatternFile>                              pat        ;//raw patterns to index
-			std::vector< xtal::OrientationMap<Real> >                 om         ;//orientation maps to index into (1 per phase + 1 combined for multi phase)
-			std::vector<char>                                         idxMask    ;//mask of point to index
-			Geometry<Real>                                            geom       ;//detector geometry
-			std::vector< std::unique_ptr< emsphinx::Indexer<Real> > > indexers   ;//actual indexers
-			std::vector< std::vector< char > >                        patBufs    ;//work space for patterns
-			std::function<void(size_t)>                               workItem   ;//indexing work item
-			Namelist                                                  namelist   ;
-
-				size_t                                                    numIdx     ;//number of point to index
-				size_t                                                    numPatWork ;//number of patterns to pull from file after ROI truncation
-				std::atomic<uint64_t>                                     idxCtr     ;//indexed pattern counter
-				size_t                                                    threadCount;//number of worker threads
-				bool                                                      liveIpf    ;//true for live UI coloring, false for deferred map coloring
-
-				//@brief  : save results 
-				//@param s: start time
-				//@param e: end time
-				//@param t: total time in s
-			void save(time_t& s, time_t& e, double t);
+			template<class Pixel> size_t indexBatch(size_t id, size_t count);
+			size_t writeBatch(const std::vector<size_t>& indices, const Result<Real>* results);
+			void save(std::time_t start, std::time_t end, double seconds);
 		};
-
-		//@brief    : templated work item for an ebsd indexing run
-		//@param om : orientation map(s) to index into [1 map for each result to save]
-		//@param pat: patterns to index
-		//@param idx: indexers
-		//@param buf: location to extract patterns for each thread
-			//@param cnt: batch size in # of patterns
-			//@param msk: indexing bitmask (0x01 to index, 0x02 to refine, 0x03 for both)
-			//@param ctr: completed pattern counter
-			//@param ipf: location to write ipf map
-			//@param liv: true to update IPF in worker loop, false to defer color map generation
-			template <typename TPix, typename Real>
-			std::function<void(size_t)> ebsdWorkItem(
-				std::vector<xtal::OrientationMap<Real> >                 & om ,//map is shared (each pixel is accessed by only 1 thread)
-				std::shared_ptr<PatternFile>                               pat,//patterns are shared (thread safe)
-				std::vector< std::unique_ptr< emsphinx::Indexer<Real> > >& idx,//1 indexer per thread
-				std::vector<                  std::vector< char >  >     & buf,//1 buffer per thread
-				const size_t                                               cnt,//1 buffer per thread
-				char const * const                                         msk,//indexing bitmask
-				std::atomic<uint64_t>&                                     ctr,//counter for indexed pattern count
-				char       * const                                         ipf,//ipf map
-				const bool                                                 liv//live ipf map updates in worker
-				);
 
 		//@brief: helper to compute image quality in parallel
 		template <typename Real>
@@ -171,15 +144,10 @@ namespace emsphinx {
 				int64_t wait(std::chrono::duration<Rep, Period> timeout) const {pool.waitAll(timeout); return cmplt.load();}
 		};
 
-		//@brief     : initialize indexing
-		//@param nml : namelist to initailze with
-		//@param pIpf: location to write ipf colorsnamelist to initailze with
 		template <typename Real>
-			void IndexingData<Real>::initialize(Namelist& nml, char * pIpf) {
-				namelist = nml;
-				nml.writeFileHeader();//save meta data up front
-				liveIpf = NULL != pIpf;
-
+		IndexingData<Real>::IndexingData(const Namelist& nml, char* preview, std::shared_mutex* previewLock)
+			: namelist(nml), ipf(preview), ipfMutex(previewLock) {
+			nml.sanityCheck(); // Also validate edited and programmatically created settings.
 			//read master patterns
 			for(const std::string& file : nml.masterFiles) {
 				phases.push_back(MasterSpectra<Real>(file));//compute SHT of master patterns once
@@ -199,9 +167,6 @@ namespace emsphinx {
 			pat = PatternFile::Read(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1]);
 			const size_t numScanPts = (size_t)nml.scanDims[0] * nml.scanDims[1];
 			if(pat->numPat() < numScanPts) throw std::runtime_error("not enough patterns for scan");
-			else if(pat->numPat() > numScanPts) {
-				// std::cout << "\n * * * * * * warning: " << pat->numPat() - nml.scanDims[0] * nml.scanDims[1] << " more pattern(s) than scan points * * * * * * \n\n";
-			}
 			if(pat->width() != nml.patDims[0] || pat->height() != nml.patDims[1]) throw std::runtime_error("detector/pattern size mismatch");
 
 			//build mask and convert from 0/1 to 0/3 if needed (for old style indexing bitmask)
@@ -216,8 +181,9 @@ namespace emsphinx {
 					if(v == 1) v = 3;
 				}
 			}
-			numPatWork = std::min(pat->numPat(), idxMask.size());
-			while(numPatWork > 0 && 0 == idxMask[numPatWork - 1]) --numPatWork;
+			numPatWork = pat->readCount(idxMask);
+			// A reordered file can include records outside the scan before the last selected pixel.
+			if(pat->numPat() > idxMask.size()) idxMask.resize(pat->numPat(), 0);
 
 			//read tilt from master pattern monte carlo data and build geometry
 			geom.sampleTilt(phases.front().getSig());
@@ -229,7 +195,7 @@ namespace emsphinx {
 				geom.patternCenterTSL   (nml.pctr[0], nml.pctr[1], nml.pctr[2]);
 			} else if("Oxford" == nml.ven) {
 				geom.patternCenterOxford(nml.pctr[0], nml.pctr[1], nml.pctr[2]);
-			} else if("Bruker" == nml.ven || "tsl" == nml.ven) {
+			} else if("Bruker" == nml.ven) {
 				geom.patternCenterBruker(nml.pctr[0], nml.pctr[1], nml.pctr[2]);
 			} else throw std::runtime_error("unknown vendor for pattern center `" + nml.ven + "'");
 			geom.maskPattern(nml.circRad == 0);
@@ -243,7 +209,7 @@ namespace emsphinx {
 					threadCount = accelerator::workerCount(threadCount, numIdx, side, phases.size());
 				}
 			}
-			if(0 == nml.batchSize) nml.batchSize = (int32_t)Indexer<Real>::BatchEstimate(nml.bw, threadCount, numIdx);
+			batchSize = nml.batchSize ? size_t(nml.batchSize) : Indexer<Real>::BatchEstimate(nml.bw, threadCount, numIdx);
 
 			//create orientation map from input scan dimensions and add phases from master patterns
 			xtal::OrientationMap<Real> newOm(nml.scanDims[0], nml.scanDims[1], nml.scanSteps[0], nml.scanSteps[1]);
@@ -301,30 +267,54 @@ namespace emsphinx {
 				}
 			}
 
-			//build a single indexer for each thread
-			std::unique_ptr<emsphinx::Indexer<Real> > idx(new emsphinx::Indexer<Real>((int)nml.bw, prc->clone(), prj->clone(), corrs));//make a single indexer (good for 1 thread)
-			indexers.push_back(std::move(idx));//move original indexer onto 
-			for(size_t i = 1; i < threadCount; i++) indexers.push_back( std::move(indexers.front()->clone()) );//duplicate n-1 times
+			indexers.reserve(threadCount);
+			indexers.push_back(std::make_unique<Indexer<Real>>(nml.bw, std::move(prc), std::move(prj), corrs));
+			for(size_t i = 1; i < threadCount; ++i) indexers.push_back(indexers.front()->clone());
+			patBufs.resize(threadCount);
+			for(auto& buffer : patBufs) buffer.resize(batchSize * pat->imBytes());
+		}
 
-				//build thread work item
-				idxCtr.store(0);
-				patBufs.assign(threadCount, std::vector<char>(nml.batchSize * pat->imBytes()));
+		template <typename Real>
+		RunResult IndexingData<Real>::run(const RunOptions& options) {
+			// PatternFile advances its read cursor. Restarting requires a fresh scan.
+			if(started) throw std::logic_error("indexing run already started");
+			started = true;
+			const detail::BatchSchedule schedule{threadCount, numPatWork, batchSize, numIdx};
+			auto work = [this](size_t id, size_t count) {
 				switch(pat->pixelType()) {
-					case PatternFile::Bits::U8 : workItem = ebsdWorkItem<uint8_t , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf); break;
-					case PatternFile::Bits::U16: workItem = ebsdWorkItem<uint16_t, Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf); break;
-					case PatternFile::Bits::F32: workItem = ebsdWorkItem<float   , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf, liveIpf); break;
-					case PatternFile::Bits::UNK: throw std::runtime_error("unsupported pattern pixel type");
+					case PatternFile::Bits::U8:  return indexBatch<uint8_t>(id, count);
+					case PatternFile::Bits::U16: return indexBatch<uint16_t>(id, count);
+					case PatternFile::Bits::F32: return indexBatch<float>(id, count);
+					default: throw std::runtime_error("unsupported pattern pixel type");
 				}
-			}
+			};
+			return detail::runBatches(schedule, options, work,
+				[this](std::time_t start, std::time_t end, double seconds) { save(start, end, seconds); });
+		}
 
-			//@brief  : save results 
-			//@param s: start time
-			//@param e: end time
-			//@param t: total time in s
-			template <typename Real>
-			void IndexingData<Real>::save(time_t& s, time_t& e, double t) {
-				//reopen HDF output
-				H5::H5File file(namelist.opath + namelist.dataFile, H5F_ACC_RDWR);//we made the file earlier
+		template <typename Real>
+		typename Indexer<Real>::StageStats IndexingData<Real>::stageStats() const {
+			typename Indexer<Real>::StageStats total;
+			for(const auto& worker : indexers) {
+				const auto& stage = worker->getStageStats();
+				total.enabled |= stage.enabled;
+				total.harmCalls += stage.harmCalls;
+				total.corrCalls += stage.corrCalls;
+				total.refineCalls += stage.refineCalls;
+				total.processSec += stage.processSec;
+				total.unprojSec += stage.unprojSec;
+				total.shtSec += stage.shtSec;
+				total.corrSec += stage.corrSec;
+				total.refineSec += stage.refineSec;
+			}
+			return total;
+		}
+
+		template <typename Real>
+		void IndexingData<Real>::save(std::time_t s, std::time_t e, double t) {
+			// Only a completed run may replace an existing scan.
+			namelist.writeFileHeader();
+			H5::H5File file(namelist.opath + namelist.dataFile, H5F_ACC_RDWR);
 			{//write indexing start / stop times
 				std::stringstream ss;
 				ss << std::put_time(std::localtime(&s), "%a %b %d %Y %T");
@@ -333,7 +323,7 @@ namespace emsphinx {
 				ss << std::put_time(std::localtime(&e), "%a %b %d %Y %T");
 				std::string endStr = ss.str();
 				ss.str("");
-				double rate = double(numIdx) / t;
+				double rate = t > 0 ? double(numIdx) / t : 0;
 				file.openGroup("EMheader").createDataSet("StartTime", H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(startStr, H5::StrType(0, H5T_VARIABLE));
 				file.openGroup("EMheader").createDataSet("StopTime" , H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(endStr  , H5::StrType(0, H5T_VARIABLE));
 				file.openGroup("EMheader").createDataSet("PatPerS"  , H5::PredType::NATIVE_DOUBLE , H5::DataSpace(H5S_SCALAR)).write(&rate   , H5::PredType::NATIVE_DOUBLE );
@@ -378,123 +368,103 @@ namespace emsphinx {
 
 		}
 
-		//@brief    : templated work item for an ebsd indexing run
-		//@param om : orientation map(s) to index into [1 map for each result to save]
-		//@param pat: patterns to index
-		//@param idx: indexers
-		//@param buf: location to extract patterns for each thread
-		//@param cnt: batch size in # of patterns
-		//@param msk: indexing bitmask (0x01 to index, 0x02 to refine, 0x03 for both)
-		//@param ctr: completed pattern counter
-		//@param ipf: location to write ipf map
-			template <typename TPix, typename Real>
-			std::function<void(size_t)> ebsdWorkItem(
-				std::vector<xtal::OrientationMap<Real> >                 & om ,//map is shared (each pixel is accessed by only 1 thread)
-				std::shared_ptr<PatternFile>                               pat,//patterns are shared (thread safe)
-				std::vector< std::unique_ptr< emsphinx::Indexer<Real> > >& idx,//1 indexer per thread
-				std::vector<                  std::vector< char >  >     & buf,//1 buffer per thread
-				const size_t                                               cnt,//1 buffer per thread
-				char const * const                                         msk,//indexing bitmask
-				std::atomic<uint64_t>&                                     ctr,//counter for indexed pattern count
-				char       * const                                         ipf,//ipf map
-				const bool                                                 liv//live ipf map updates in worker
-				)  {
-				return [&om,pat,&idx,&buf,cnt,msk,&ctr,ipf,liv](const size_t id){//work function
-					//extract patterns and get pointer to first pattern
-					const std::vector<size_t> indices = pat->extract(buf[id].data(), cnt);
-					const size_t bytes = pat->imBytes();
-					char const * ptr = buf[id].data();
-					const size_t omN = om.size();
-					auto& batchRes = idx[id]->batchResults;
-					batchRes.assign(indices.size() * omN, emsphinx::Result<Real>{0, 0, -1, {}});
+		template <typename Real>
+		template <class Pixel>
+		size_t IndexingData<Real>::indexBatch(size_t id, size_t count) {
+			auto& worker = *indexers[id];
+			auto* buffer = patBufs[id].data();
+			const auto indices = pat->extract(buffer, count);
+			if(indices.size() != count) throw std::runtime_error("incomplete pattern batch");
+			const size_t bytes = pat->imBytes();
+			const size_t ranks = om.size();
+			const Result<Real> empty{0, 0, -1, {}};
+			auto& results = worker.batchResults;
+			results.assign(indices.size() * ranks, empty);
 
-					size_t runEnd = 0;
-					for(size_t k = 0; k < indices.size(); ++k) {
-						const size_t i = indices[k];
-						const char mask = msk[i];
-						emsphinx::Result<Real>* const res = batchRes.data() + k * omN;
-						if(0x00 != mask) {
-							if(0x01 & mask) {
-								const bool ref = 0x02 & mask;//should we refine?
-								// Batch only contiguous patterns with the same indexing mode.
-								// A failed run is retried individually to isolate bad inputs.
-								if constexpr(accelerator::supported<Real>) {
-									if(k >= runEnd) {
-										runEnd = k + 1;
-										while(runEnd < indices.size() && msk[indices[runEnd]] == mask) ++runEnd;
-										try {
-											if(idx[id]->tryIndexBatch(reinterpret_cast<const TPix*>(ptr), runEnd - k, res, omN, ref)) {
-												ptr += bytes * (runEnd - k);
-												k = runEnd - 1;
-												continue;
-											}
-										} catch(const std::exception&) {
-											// Retry through the standard path below.
-										}
-										std::fill(res, res + (runEnd - k) * omN, emsphinx::Result<Real>{0, 0, -1, {}});
-									}
-								}
-								try {
-									idx[id]->indexImage((TPix*)ptr, res, omN, ref);
-								} catch (std::exception&) {
-									for(size_t j = 0; j < omN; ++j) {
-										res[j].qu[0] = 1;
-										res[j].qu[1] = res[j].qu[2] = res[j].qu[3] = 0;
-										res[j].corr = 0;
-										res[j].iq   = 0;
-										res[j].phase = -1;
-									}
-								}
-							} else if(0x02 & mask) {
-								try {
-									res[0].phase = om[0].phase[i];
-									std::copy(om[0].qu[i].data(), om[0].qu[i].data()+4, res[0].qu);//copy original orientation
-									idx[id]->refineImage((TPix*)ptr, res[0]);//refine orientation using pattern
-								} catch (std::exception&) {
-									//don't let one exception stop everything
-								}
+			// A contiguous group must use the same indexing and refinement mode.
+			for(size_t k = 0; k < indices.size();) {
+				const char mask = idxMask[indices[k]];
+				size_t end = k + 1;
+				while(end < indices.size() && idxMask[indices[end]] == mask) ++end;
+				if(!mask) {
+					k = end;
+					continue;
+				}
+				const bool index = mask & 0x01;
+				const bool refine = mask & 0x02;
+				if constexpr(accelerator::supported<Real>) {
+					if(index) {
+						auto* first = results.data() + k * ranks;
+						try {
+							if(worker.tryIndexBatch(reinterpret_cast<const Pixel*>(buffer + k * bytes),
+							                        end - k, first, ranks, refine)) {
+								k = end;
+								continue;
 							}
+						} catch(const std::exception&) {
+							// Retry individually to isolate a bad pattern.
 						}
-						ptr += bytes;
+						std::fill_n(first, (end - k) * ranks, empty);
 					}
+				}
 
-					// Each worker owns its extracted pixels. Results and final maps
-					// are already on the host, including when correlation uses cuFFT.
-					size_t completed = 0;
-					Real n[3] = {0, 0, 1}, nx[3], rgb[3];
-					std::function<void(Real const*const, Real*const)> h2r = xtal::sph2rgb<Real>;
-					for(size_t k = 0; k < indices.size(); ++k) {
-						const size_t i = indices[k];
-						const char mask = msk[i];
-						if(0x00 == mask) continue;
-						emsphinx::Result<Real>* const res = batchRes.data() + k * omN;
-						if(0x01 & mask) {
-							for(size_t j = 0; j < omN; ++j) {
-								std::copy(res[j].qu, res[j].qu+4, om[j].qu[i].data());
-								om[j].metric[i] =               res[j].corr ;
-								om[j].imQual[i] =               res[j].iq   ;
-								om[j].phase [i] = (uint_fast8_t)res[j].phase;
-							}
-							if(liv && nullptr != ipf) {
-								std::fill(ipf + 3 * i, ipf + 3 * i + 3, 0);
-								xtal::quat::rotateVector(res[0].qu, n, nx);
-								if (-1 == res[0].phase) {
-									std::fill(rgb, rgb + 3, Real(0));
-								} else {
-									om[0].phsList[res[0].phase].pg.ipfColor(nx, rgb, h2r);
-								}
-								std::transform(rgb, rgb+3, ipf + 3 * i, [](const Real& v){return (char) std::round(v * 255);});
-							}
-						} else if(0x02 & mask) {
-							std::copy(res[0].qu, res[0].qu+4, om[0].qu[i].data());
-							om[0].metric[i] = res[0].corr;
-							om[0].imQual[i] = res[0].iq  ;
+				for(; k < end; ++k) {
+					auto* input = reinterpret_cast<Pixel*>(buffer + k * bytes);
+					auto* row = results.data() + k * ranks;
+					if(index) {
+						try {
+							worker.indexImage(input, row, ranks, refine);
+						} catch(const std::exception&) {
+							std::fill_n(row, ranks, Result<Real>{0, 0, -1, {1, 0, 0, 0}});
 						}
-						++completed;
+					} else if(refine) {
+						const size_t i = indices[k];
+						row->phase = om[0].phase[i];
+						std::copy_n(om[0].qu[i].data(), 4, row->qu);
+						try {
+							worker.refineImage(input, *row);
+						} catch(const std::exception&) {
+							// Keep the input orientation when refinement fails.
+						}
 					}
-					ctr += completed;
-				};
+				}
 			}
+			return writeBatch(indices, results.data());
+		}
+
+		template <typename Real>
+		size_t IndexingData<Real>::writeBatch(const std::vector<size_t>& indices, const Result<Real>* results) {
+			// Workers own disjoint pixels. A preview reader takes the exclusive
+			// lock for its snapshot, while writers may still run concurrently.
+			std::shared_lock<std::shared_mutex> lock;
+			if(ipf && ipfMutex) lock = std::shared_lock<std::shared_mutex>(*ipfMutex);
+			size_t completed = 0;
+			const Real normal[3] = {0, 0, 1};
+			for(size_t k = 0; k < indices.size(); ++k) {
+				const size_t i = indices[k];
+				const char mask = idxMask[i];
+				if(!mask) continue;
+				const auto* row = results + k * om.size();
+				const bool index = mask & 0x01;
+				const size_t ranks = index ? om.size() : 1;
+				for(size_t j = 0; j < ranks; ++j) {
+					std::copy_n(row[j].qu, 4, om[j].qu[i].data());
+					om[j].metric[i] = row[j].corr;
+					om[j].imQual[i] = row[j].iq;
+					if(index) om[j].phase[i] = static_cast<uint_fast8_t>(row[j].phase);
+				}
+				if(index && ipf) {
+					Real direction[3], rgb[3] = {};
+					if(row->phase >= 0) {
+						xtal::quat::rotateVector(row->qu, normal, direction);
+						om[0].phsList[row->phase].pg.template ipfColor<Real>(direction, rgb, xtal::sph2rgb<Real>);
+					}
+					std::transform(rgb, rgb + 3, ipf + 3 * i, [](Real v) { return char(std::round(v * 255)); });
+				}
+				++completed;
+			}
+			return completed;
+		}
 
 		//@brief    : set the pattern file and start computing (non-blocking)
 		//@param pat: pattern file to set

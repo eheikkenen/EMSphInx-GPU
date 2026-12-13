@@ -38,6 +38,7 @@
 
 # high level tests
 add_executable(TestEBSP   ${CMAKE_CURRENT_LIST_DIR}/ebsp.cpp      )
+add_executable(TestIndexingRun ${CMAKE_CURRENT_LIST_DIR}/ebsd_run.cpp)
 add_executable(TestDict   ${CMAKE_CURRENT_LIST_DIR}/dict.cpp      )
 add_executable(TestDiag   ${CMAKE_CURRENT_LIST_DIR}/diagram.cpp   )
 
@@ -113,7 +114,7 @@ target_link_libraries(TestNML                      ${HDF5_LIBRARIES})
 
 # TestDict and TestDiag are standalone tools, not self-checking tests.
 set(unit_tests TestEBSP TestWigner TestSquare TestXCorr TestBase64 TestLinAlg TestThread
-               TestTimer TestColor TestNML TestFFT TestOptions TestRot TestQuat TestSym TestPos TestHM)
+               TestTimer TestColor TestNML TestFFT TestOptions TestRot TestQuat TestSym TestPos TestHM TestIndexingRun)
 foreach(target IN LISTS unit_tests)
     # Each test can generate its own FFTW wisdom and temporary data.
     set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${target}")
