@@ -55,7 +55,11 @@ if(EMSPHINX_BUILD_wxWidgets)
 		set(wxBUILD_SHARED OFF CACHE BOOL "Build wx libraries as shared libs")
 	endif()
 
-	# set(wxBUILD_PRECOMP OFF) # this prevents errors on recompile after the git hash changes
+	# wxWidgets 3.1.2 runs cotire in a separate cmake -P process, which
+	# does not inherit the project's CMAKE_POLICY_VERSION_MINIMUM.
+	if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
+		set(wxBUILD_PRECOMP OFF CACHE BOOL "Use precompiled headers for bundled wxWidgets")
+	endif()
 	if(UNIX AND NOT APPLE) # linux
 		# use gtk3 on linux
 		set(wxBUILD_TOOLKIT gtk3 CACHE STRING "Toolkit used by wxWidgets")

@@ -18,7 +18,8 @@ template<class F> void expectError(F action) {
 }
 
 std::string read(const fs::path& file) {
-	std::ifstream input(file);
+	// The PNG signature includes CRLF and Ctrl-Z, both special in Windows text mode.
+	std::ifstream input(file, std::ios::binary);
 	return {std::istreambuf_iterator<char>(input), {}};
 }
 
