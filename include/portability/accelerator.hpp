@@ -1,0 +1,67 @@
+#pragma once
+
+#include <complex>
+#include <cstddef>
+#include <memory>
+#include <type_traits>
+
+// Optional double-precision operations. This interface needs only C++17.
+// The FFTW path remains available when a plan or an operation is unavailable.
+namespace emsphinx::accelerator {
+
+template<class Real>
+inline constexpr bool supported =
+#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+	std::is_same_v<Real, double>;
+#else
+	false;
+#endif
+
+// Each worker owns a plan. The read-only tables live with their respective
+// correlator constants and may be used concurrently by several plans.
+struct Plan;
+struct Wigner;
+struct Master;
+struct Normalization;
+
+struct Destroy {
+	void operator()(Plan*) const noexcept;
+	void operator()(Wigner*) const noexcept;
+	void operator()(Master*) const noexcept;
+	void operator()(Normalization*) const noexcept;
+};
+template<class T> using Handle = std::unique_ptr<T, Destroy>;
+template<class Real, class T>
+using Storage = std::conditional_t<supported<Real>, Handle<T>, std::nullptr_t>;
+
+struct Peak {
+	struct { int key; double value; } maximum;
+	double neighbors[27];
+};
+
+Handle<Plan> makePlan(int side, int half);
+size_t workerCount(size_t concurrency, size_t patterns, size_t side, size_t phases);
+Handle<Wigner> uploadWigner(const double* table, size_t count);
+Handle<Master> uploadMaster(Plan*, const Wigner*, const std::complex<double>* coefficients,
+                            size_t count, bool precomputed);
+Handle<Normalization> uploadNormalization(Plan*, const double* factors, size_t count,
+                                          size_t bandwidth, size_t fold);
+
+// A null output leaves the grid resident until download or the next transform.
+bool inverse(Plan*, std::complex<double>* spectrum, double* output, size_t stride);
+bool correlate(Plan*, const Wigner*, const Master*, const std::complex<double>* pattern,
+               size_t bandwidth, size_t fold, bool mirror, double* output);
+bool download(Plan*, double* output);
+bool maximum(Plan*, size_t& index);
+bool neighborhood(Plan*, size_t index, double* samples);
+bool normalizedPeak(Plan*, const Normalization*, size_t& index, double* samples);
+
+// At most one batch may be outstanding per plan. Keep the input alive until
+// wait returns. The returned peaks remain valid until the next submission.
+int batchWidth(const Plan*, const Master*, const Normalization*);
+bool submit(Plan*, const Wigner*, const Master*, const Normalization*,
+            const std::complex<double>* patterns, bool mirror, int count);
+const Peak* wait(Plan*);
+void reportBatchFallback();
+
+} // namespace emsphinx::accelerator

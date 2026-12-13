@@ -62,6 +62,13 @@ The launcher enables GPU correlation and cuFFT and keeps backprojection on
 the CPU. Use `--debug` to verify which kernels ran, `--backproject` to try GPU
 backprojection, or `--bin` to select a different executable.
 
+With cuFFT enabled, CMake builds the [CUDA implementation](src/cuda)
+as the static target `emsphinx_cuda`. Programs using the accelerated
+headers must link that target. The [C++ interface](include/portability/accelerator.hpp)
+keeps CUDA types and kernel launches out of FFT and spherical correlation
+code. Each worker has its own FFT plan and reuses the phase's read-only
+tables. CPU-only builds require no extra library.
+
 ## Runtime environment variables
 
 Set these before launching the program. The CLI reads them once at startup.

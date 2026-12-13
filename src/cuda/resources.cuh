@@ -1,5 +1,4 @@
-#ifndef EMSPHINX_CUDA_RESOURCES_HPP
-#define EMSPHINX_CUDA_RESOURCES_HPP
+#pragma once
 
 #include <cuda_runtime_api.h>
 #include <cstddef>
@@ -70,5 +69,3 @@ private:
 
 } // namespace cuda
 } // namespace emsphinx
-
-#endif

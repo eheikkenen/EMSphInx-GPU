@@ -133,7 +133,6 @@ namespace emsphinx {
 		template <typename Pix>
 		void indexImage(Pix* pat, Result<Real>*const res, const size_t n, const bool ref);
 
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 		// Two host groups share each phase stream. The GPU only needs the
 		// current group's scratch while the CPU refines the preceding one.
 		std::array<std::vector<std::complex<Real>>, 2> spectra;
@@ -141,7 +140,6 @@ namespace emsphinx {
 		bool pipelineFailed = false;
 		template <typename Pix>
 		bool tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, size_t ranks, bool ref);
-#endif
 
 		//@brief       : refine the orientation of a single image
 		//@param    pat: pointer to image to refine in row major order
@@ -324,7 +322,6 @@ namespace emsphinx {
 		toSampleFrame(res, n);
 	}
 
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 	template <typename Real>
 	template <typename Pix>
 	bool Indexer<Real>::tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, size_t ranks, bool ref) {
@@ -383,7 +380,7 @@ namespace emsphinx {
 			}
 			if(pending != batchPhases.size()) {
 				for(size_t p = 0; p < pending; ++p) batchPhases[p]->waitBatch();
-				sphere::detail::logGpuDebug("GPU pattern pipeline unavailable, retrying individually");
+				if constexpr(accelerator::supported<Real>) accelerator::reportBatchFallback();
 				pipelineFailed = true;
 				return false;
 			}
@@ -410,7 +407,7 @@ namespace emsphinx {
 				}
 			}
 			if(pipelineFailed) {
-				sphere::detail::logGpuDebug("GPU pattern pipeline unavailable, retrying individually");
+				if constexpr(accelerator::supported<Real>) accelerator::reportBatchFallback();
 				return false;
 			}
 			if(stageStats.enabled) {
@@ -423,7 +420,6 @@ namespace emsphinx {
 		finish(last, 1 - slot);
 		return true;
 	}
-#endif
 
 	//@brief       : refine the orientation of a single image
 	//@param    pat: pointer to image to refine in row major order

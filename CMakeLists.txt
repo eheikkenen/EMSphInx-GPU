@@ -186,13 +186,13 @@ set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 link_libraries(Threads::Threads)
 
-# Kokkos supplies the compiler launcher for cuFFT-related CUDA kernels.
-set(EMSPHINX_CUFFT_LIBRARIES "")
+# Compile the kernels once using the Kokkos CUDA compiler launcher.
 if(EMSPHINX_USE_CUFFT)
 	find_package(CUDAToolkit QUIET)
 	if(TARGET CUDA::cufft AND TARGET CUDA::cudart)
-		add_compile_definitions(EMSPHINX_USE_CUFFT)
-		set(EMSPHINX_CUFFT_LIBRARIES CUDA::cufft CUDA::cudart)
+		add_library(emsphinx_cuda STATIC src/cuda/accelerator.cpp)
+		target_compile_definitions(emsphinx_cuda PUBLIC EMSPHINX_USE_CUFFT)
+		target_link_libraries(emsphinx_cuda PRIVATE Kokkos::kokkos CUDA::cufft CUDA::cudart)
 		message(STATUS "cuFFT acceleration enabled")
 	else()
 		message(FATAL_ERROR "EMSPHINX_USE_CUFFT=ON requires cuFFT and cudart. Set CUDAToolkit_ROOT to a CUDA Toolkit installation.")

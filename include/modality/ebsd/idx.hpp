@@ -237,24 +237,12 @@ namespace emsphinx {
 
 			//determine threading / batch values
 			threadCount = nml.nThread == 0 ? ThreadPool::Concurrency() : nml.nThread;
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
-			// Workers overlap host refinement with device work. Avoid allocating
-			// a full set of FFT buffers for every logical CPU on large machines.
-			const auto& opts = runtimeOptions();
-			if(!nml.nThread && opts.computeBackend == ComputeBackend::GPU &&
-			   opts.fftBackend == FFTBackend::CuFFTPreferred && std::is_same<Real, double>::value) {
-				size_t freeBytes, totalBytes;
-				if(cudaMemGetInfo(&freeBytes, &totalBytes) == cudaSuccess) {
+			if constexpr(accelerator::supported<Real>) {
+				if(!nml.nThread) {
 					const size_t side = fft::fastSize(uint32_t(2 * nml.bw - 1));
-					// Budget a complex spectrum, real output and plan workspace
-					// per phase. Leave room for the shared constants and maps.
-					const size_t cells = side * side * (side / 2 + 1);
-					const size_t perWorker = cells * sizeof(double) * 4 * phases.size();
-					const size_t memoryLimit = (freeBytes - freeBytes / 4) / perWorker;
-					threadCount = std::max<size_t>(1, std::min({numIdx, (threadCount + 1) / 2, memoryLimit}));
+					threadCount = accelerator::workerCount(threadCount, numIdx, side, phases.size());
 				}
 			}
-#endif
 			if(0 == nml.batchSize) nml.batchSize = (int32_t)Indexer<Real>::BatchEstimate(nml.bw, threadCount, numIdx);
 
 			//create orientation map from input scan dimensions and add phases from master patterns
@@ -420,9 +408,7 @@ namespace emsphinx {
 					auto& batchRes = idx[id]->batchResults;
 					batchRes.assign(indices.size() * omN, emsphinx::Result<Real>{0, 0, -1, {}});
 
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 					size_t runEnd = 0;
-#endif
 					for(size_t k = 0; k < indices.size(); ++k) {
 						const size_t i = indices[k];
 						const char mask = msk[i];
@@ -430,10 +416,9 @@ namespace emsphinx {
 						if(0x00 != mask) {
 							if(0x01 & mask) {
 								const bool ref = 0x02 & mask;//should we refine?
-#if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 								// Batch only contiguous patterns with the same indexing mode.
 								// A failed run is retried individually to isolate bad inputs.
-								if constexpr(std::is_same<Real, double>::value) {
+								if constexpr(accelerator::supported<Real>) {
 									if(k >= runEnd) {
 										runEnd = k + 1;
 										while(runEnd < indices.size() && msk[indices[runEnd]] == mask) ++runEnd;
@@ -449,7 +434,6 @@ namespace emsphinx {
 										std::fill(res, res + (runEnd - k) * omN, emsphinx::Result<Real>{0, 0, -1, {}});
 									}
 								}
-#endif
 								try {
 									idx[id]->indexImage((TPix*)ptr, res, omN, ref);
 								} catch (std::exception&) {

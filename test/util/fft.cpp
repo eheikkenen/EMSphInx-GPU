@@ -5,6 +5,8 @@
 #include <limits>
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+#include "cuda/fft.cuh"
+
 // Compare all output samples against the strided inverse, including the
 // columns reconstructed by periodicity. Reconfigure one plan repeatedly.
 static bool testBatchedInverse(int n) {

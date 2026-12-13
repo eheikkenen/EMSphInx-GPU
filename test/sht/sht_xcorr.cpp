@@ -36,10 +36,6 @@
 //       test program for classes in include/sht/sht_xcorr.hpp        //
 ////////////////////////////////////////////////////////////////////////
 
-//!!!!!!!!
-// Tests are still missing for normalized cross correlation
-//!!!!!!!!
-
 #include <iostream>
 #include "portability/runtime.hpp"
 
@@ -331,6 +327,9 @@ namespace emsphinx {
 			//compute the rotation of the peak normalized cross correlation
 			Real r[4];
 			Real xc = s2.correlate(gln.data(), eu, true);
+			if(runtimeOptions().fftBackend == FFTBackend::FFTW &&
+			   (s2.batchWidth() != 0 || s2.submitBatch(gln.data(), 1)))
+				throw std::runtime_error("FFTW fallback accepted an accelerated batch");
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			// Scaling each spectrum by a power of two preserves its rotation
 			// and distinguishes the scores of neighboring patterns in memory.
