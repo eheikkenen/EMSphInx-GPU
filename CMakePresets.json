@@ -8,8 +8,7 @@
       "binaryDir": "${sourceDir}/build-validation/${presetName}",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "EMSPHINX_BUILD_TESTS": "ON",
-        "EMSPHINX_FFTW_D": "ON"
+        "EMSPHINX_BUILD_TESTS": "ON"
       }
     },
     {

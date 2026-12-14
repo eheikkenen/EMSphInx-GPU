@@ -43,8 +43,8 @@ Clear Wisdom                 delete any accumulated wisdom, see `FFTW Words of W
 Build Wisdom...              plan DFTs sizes needed for specified bandwidths
 Import Wisdom...             load DFT plan wisdom from a file (adds to existing wisdom)
 Export Wisdom...             export DFT plan wisdom to a file
-Convert Master Pattern...    convert from EMsoft *.h5 master pattern format to EMSphInx *.sht format
-Extract Master Projection... extract a stereographic master pattern projection from a *.sht file
+Convert Master Pattern...    convert an EMsoft HDF5 master pattern to SHT format
+Extract Master Projection... extract a stereographic projection from an SHT file
 ============================ ==============================================================
 
 Please note that wisdom is hardware specific and for best performance shouldn't be shared between platforms. 
@@ -101,21 +101,18 @@ nregions      integer      number of tiles for `adaptive histogram equalization`
 Camera Calibration
 ************************************
 
-+----------+-----------+-----------------------------------------------------------------------------------------------+
-| **Name** |  **Type** | **Value**                                                                                     |
-+----------+-----------+-----------------------------------------------------------------------------------------------+
-| delta    | real      | detector pixel size in microns (i.e. patdims.w * delta is the width of the detector)          |
-+----------+-----------+-----------------------------------------------------------------------------------------------+
-| vendor   | enum      | pattern center convention (EMsoft, Bruker, EDAX, or Oxford)                                   |
-+----------+-----------+-----------------------------------------------------------------------------------------------+
-| pctr.x   | real      |                                                                                               |
-+----------+-----------+ pattern center calibration, see table below or refer                                          |
-| pctr.y   | real      | to the `EMsoft tutorial paper`_ for details                                                   |
-+----------+-----------+                                                                                               |
-| pctr.z   | real      |                                                                                               |
-+----------+-----------+-----------------------------------------------------------------------------------------------+
-| theatc   | real      |camera elevation angle in degrees, refer to the `EMsoft EBSD forward model paper`_ for details |
-+----------+-----------+-----------------------------------------------------------------------------------------------+
+========= ========= ========================================================
+**Name**  **Type**  **Value**
+========= ========= ========================================================
+delta     real      Detector pixel size in microns
+vendor    enum      Pattern center convention (EMsoft, Bruker, EDAX or Oxford)
+pctr      real(3)   Pattern center coordinates in the vendor's units below
+thetac    real      Camera elevation angle in degrees
+========= ========= ========================================================
+
+Detector width is the number of columns in a pattern times ``delta``.
+See the `EMsoft tutorial paper`_ for pattern center calibration and the
+`EMsoft EBSD forward model paper`_ for the camera geometry.
 
 .. _EMsoft tutorial paper: https://doi.org/10.1184/R1/7792505
 .. _EMsoft EBSD forward model paper: https://doi.org/10.1017/S1431927613001840
@@ -284,10 +281,10 @@ Indexing Master Patterns
 Spherical master patterns to index against. Multiple patterns can be
 selected for multi-phase indexing. The first pattern in the list is
 phase 0, the second phase 1, etc. Use the up/down arrow buttons (bottom
-left) to reorder patterns. Click the file brows button (bottom right) to
+left) to reorder patterns. Click the file browse button (bottom right) to
 browse for a single master pattern file (.sht) to add to the indexing
 list. Master patterns can be removed from the list by unticking the
-checkbox (OS X or Linux only) or double clicking.
+checkbox (macOS or Linux only) or double clicking.
 
 Master Pattern Library
 ************************************
@@ -311,8 +308,8 @@ master patterns can be filtered by file, formula, name, or s.syb with
 the search bar (top). Use the search button (bottom left) to filter by
 kV, Tilt, SG#, and/or composition. All master pattern files in a folder
 (recursive) can be added with the directory browse button (bottom
-right). Master patterns can be move to the indexing list by ticking the
-checkbox (OS X or Linux only) or double clicking.
+right). Move master patterns to the indexing list by ticking the
+checkbox (macOS or Linux only) or double clicking.
 
 .. image:: images/emsphinxebsd/mp_filt.png
   :width: 600
@@ -373,10 +370,9 @@ The EMsoft pattern center is computed from the normalized pattern center
 using the binned pattern dimensions and pixel size. If the vendor
 dropdown is changed the normalized pattern center will be computed from
 the EMsoft pattern center using the current pixel size. The "Fit..."
-button is currently disabled but will be used for pattern center
-refinement in the future. Please refer to the `EMsoft tutorial paper`_
+button is disabled. Please refer to the `EMsoft tutorial paper`_
 for details on pattern center and the `EMsoft EBSD forward model paper`_
-details on the geometric model.
+for details on the geometric model.
 
 .. _EMsoft tutorial paper: https://doi.org/10.1184/R1/7792505
 .. _EMsoft EBSD forward model paper: https://doi.org/10.1017/S1431927613001840

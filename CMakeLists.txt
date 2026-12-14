@@ -45,19 +45,25 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 #       package options        #
 ################################
 
-option(EMSPHINX_BUILD_SHARED "should shared or static libraries be preferred"                                           OFF)
-option(EMSPHINX_FFTW_F       "enable float templates by linking against fftw_f"                                         OFF)
-option(EMSPHINX_FFTW_D       "enable double templates by linking against fftw"                                          ON )
-option(EMSPHINX_FFTW_L       "enable long double templates by linking against fftw_l"                                   OFF)
-option(EMSPHINX_BUILD_FFTW   "fetch and build FFTW instead of using an existing system installation"                    ON )
-option(EMSPHINX_USE_CUFFT    "Enable optional cuFFT acceleration with FFTW fallback at runtime"                     OFF)
-option(EMSPHINX_FFTW_SIMD    "Enable SSE/SSE2 in bundled FFTW on x86 targets"                                       OFF)
-option(EMSPHINX_FFTW_AVX2    "Also enable AVX and AVX2 in bundled FFTW when FFTW SIMD is enabled"                  OFF)
-option(EMSPHINX_BUILD_HDF5   "fetch and build HDF5 instead of using an existing system installation"               ON )
-option(EMSPHINX_BUILD_TESTS  "should test programs (/test/*) be built"                                             ON )
-option(EMSPHINX_BUILD_GUIS   "should the GUI programs be built (experimental)"                                     OFF)
-option(EMSPHINX_ENABLE_KOKKOS "Enable Kokkos for performance portability"                                           OFF)
-set(EMSPHINX_KOKKOS_GIT_TAG "4.1.00" CACHE STRING "Pinned Kokkos git tag")
+include(CMakeDependentOption)
+option(EMSPHINX_BUILD_TESTS "Build the test suite" ON)
+option(EMSPHINX_BUILD_GUIS "Build the wxWidgets desktop application" OFF)
+option(EMSPHINX_BUILD_SHARED "Build bundled dependencies as shared libraries" OFF)
+option(EMSPHINX_BUILD_HDF5 "Build HDF5 from source" ON)
+option(EMSPHINX_BUILD_FFTW "Build FFTW from source" ON)
+cmake_dependent_option(EMSPHINX_BUILD_wxWidgets "Build wxWidgets from source" ON "EMSPHINX_BUILD_GUIS" OFF)
+cmake_dependent_option(EMSPHINX_FFTW_SIMD "Enable x86 SSE/SSE2 in bundled FFTW" OFF "EMSPHINX_BUILD_FFTW" OFF)
+cmake_dependent_option(EMSPHINX_FFTW_AVX2 "Also enable AVX and AVX2" OFF "EMSPHINX_FFTW_SIMD" OFF)
+option(EMSPHINX_FFTW_F "Add single-precision FFTW for mixed transforms" OFF)
+option(EMSPHINX_FFTW_L "Add long double FFTW for library users" OFF)
+option(EMSPHINX_ENABLE_KOKKOS "Enable Kokkos for performance portability" OFF)
+option(EMSPHINX_USE_CUFFT "Enable CUDA acceleration with FFTW fallback" OFF)
+
+# Older caches and build scripts may explicitly select double precision.
+if(DEFINED EMSPHINX_FFTW_D AND NOT EMSPHINX_FFTW_D)
+	message(FATAL_ERROR "IndexEBSD requires double-precision FFTW. Remove EMSPHINX_FFTW_D=OFF. Use EMSPHINX_FFTW_F=ON to add mixed transforms.")
+endif()
+
 set(EMSPHINX_NATIVE_CUDA OFF)
 if(EMSPHINX_USE_CUFFT AND NOT (EMSPHINX_ENABLE_KOKKOS AND Kokkos_ENABLE_CUDA))
 	# Compile just the accelerator and its white-box test with nvcc. The
@@ -72,40 +78,17 @@ if(EMSPHINX_USE_CUFFT AND NOT (EMSPHINX_ENABLE_KOKKOS AND Kokkos_ENABLE_CUDA))
 	set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
 	enable_language(CUDA)
 endif()
-if(EMSPHINX_BUILD_GUIS)
-	option(EMSPHINX_BUILD_wxWidgets "should wxWidgets be built from source" ON)
-endif()
 
 ################################
 #     external build setup     #
 ################################
 
-set(EMSPHINX_EXTERNAL_CMAKE_ARGS
-	"-DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}"
-	"-DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}"
-	"-DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}"
-)
-if(CMAKE_TOOLCHAIN_FILE)
-	list(APPEND EMSPHINX_EXTERNAL_CMAKE_ARGS "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=${CMAKE_TOOLCHAIN_FILE}")
-endif()
-if(APPLE)
-	foreach(setting CMAKE_OSX_ARCHITECTURES CMAKE_OSX_DEPLOYMENT_TARGET CMAKE_OSX_SYSROOT)
-		if(${setting})
-			list(APPEND EMSPHINX_EXTERNAL_CMAKE_ARGS "-D${setting}:STRING=${${setting}}")
-		endif()
-	endforeach()
-endif()
 # Older bundled dependencies still declare policy versions below 3.5.
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0 AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
 	set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 endif()
-if(DEFINED CMAKE_POLICY_VERSION_MINIMUM)
-	list(APPEND EMSPHINX_EXTERNAL_CMAKE_ARGS "-DCMAKE_POLICY_VERSION_MINIMUM=${CMAKE_POLICY_VERSION_MINIMUM}")
-endif()
-if(CMAKE_VERSION VERSION_LESS 3.26)
-	set(EMSPHINX_INSTALL_BYPRODUCTS BUILD_BYPRODUCTS)
-else()
-	set(EMSPHINX_INSTALL_BYPRODUCTS INSTALL_BYPRODUCTS)
+if(EMSPHINX_BUILD_FFTW OR EMSPHINX_BUILD_HDF5)
+	include(depends/BundledLibraries.cmake)
 endif()
 
 ################################
@@ -133,24 +116,6 @@ if(WIN32)
 endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
 	target_link_libraries(emsphinx_headers INTERFACE stdc++fs)
-endif()
-
-# get prefix/extension for built libraries
-if(EMSPHINX_BUILD_SHARED)
-	set(LIB_PRE ${CMAKE_SHARED_LIBRARY_PREFIX})
-	set(LIB_EXT ${CMAKE_SHARED_LIBRARY_SUFFIX})
-else()
-	set(LIB_PRE ${CMAKE_STATIC_LIBRARY_PREFIX})
-	set(LIB_EXT ${CMAKE_STATIC_LIBRARY_SUFFIX})
-endif()
-
-# determine name of files to link against (windows makes .dll for runtime but also keeps .lib for linking) and copy into build directory
-if(MSVC)
-	set(LNK_EXT ${CMAKE_STATIC_LIBRARY_SUFFIX}) # link against the .lib
-	set(CPY_DIR bin) # location to copy shared libraries from
-else()
-	set(LNK_EXT ${LIB_EXT}) # link against static or dynamic as appropriate
-	set(CPY_DIR lib) # location to copy shared libraries from
 endif()
 
 ################################
@@ -194,7 +159,9 @@ configure_file("${shtfile_SOURCE_DIR}/sht_file.in.hpp" "${shtfile_BINARY_DIR}/sh
 
 add_library(emsphinx_runtime INTERFACE)
 target_link_libraries(emsphinx_runtime INTERFACE emsphinx_headers)
-include(depends/Kokkos.cmake)
+if(EMSPHINX_ENABLE_KOKKOS)
+	include(depends/Kokkos.cmake)
+endif()
 include(depends/FFTW.cmake)
 include(depends/HDF5.cmake)
 
@@ -246,32 +213,23 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "spherical harmonic based indexing of diff
 set(CPACK_PACKAGE_NAME "emsphinx")
 set(CPACK_PACKAGE_VERSION "${EMSPHINX_GIT_HASH}")
 set(CPACK_PACKAGE_VENDOR "emsoft-org")
-#CPACK_PACKAGE_DESCRIPTION_FILE
 
-if(WIN32 OR MSVC)
-	# windows
-	set(CPACK_GENERATOR "ZIP") # we could also use NSIS if things get more complicated
+if(WIN32)
+	set(CPACK_GENERATOR "ZIP")
 elseif(APPLE)
-	# osx
-	set(CPACK_GENERATOR "DragNDrop") # we could also use PackageMaker, OSXX11, or Bundle
+	set(CPACK_GENERATOR "DragNDrop")
 elseif(UNIX)
-	# linux, try to determine best package type
-	# start by searching for common package builders
 	find_program(rpmbuild NAMES rpmbuild)
 	find_program(dpkg NAMES dpkg)
 	if(rpmbuild)
-		# red hat based systems are more likely to have a deb builder than vice versa
 		set(CPACK_GENERATOR "RPM")
-		# RPM discovers dependencies from linked libraries.
 	elseif(dpkg)
-		# debian type system
 		set(CPACK_GENERATOR "DEB")
 		set(CPACK_DEBIAN_PACKAGE_MAINTAINER "wlenthe") # required
 		set(CPACK_DEBIAN_PACKAGE_VERSION "0+git${EMSPHINX_GIT_HASH}")
 		# Resolve package names from the libraries on the build distribution.
 		set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 	else()
-		# some other linux flavor
 		set(CPACK_GENERATOR "TGZ")
 	endif()
 

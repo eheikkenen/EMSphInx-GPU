@@ -1,25 +1,26 @@
 ![EMSphInx Logo](icons/sphinx.png)
 
 # EMSphInx
-*EMSphInx* is a collection of modules and programs that can be used to index a variety of diffraction patterns, ranging from EBSD to TKD, ECP, and x-ray Laue patterns. EMSphInx is currently a public beta; please report bugs to the issue tracker. If you use these programs for research, consider citing the corresponding papers:
+EMSphInx uses spherical harmonics to index diffraction patterns, including
+EBSD, TKD, ECP and X-ray Laue patterns. If you use these programs for
+research, please consider citing the corresponding papers.
 
 * [EBSD Indexing](https://doi.org/10.1016/j.ultramic.2019.112841)
 * [Pseudo-symmetry Prediction](https://doi.org/10.1107/S1600576719011233)
 
-## Financial Support 
+## Financial Support
 The *EMSphInx* code was developed with support from an ONR Vannevar Bush Faculty Fellowship grant, N00014-­16-­1-­2821. The central indexing algorithm is covered by a provisional patent application.
 
 ## Master Pattern Database
-A [database of master patterns](https://github.com/EMsoft-org/SHTdatabase) in the new SHT file format is now available. New EMSphInx releases (0.2+) use the same file version as the database (1.1) but EMSphInx 0.1 uses an older format and is incompatable.
+The [master pattern database](https://github.com/EMsoft-org/SHTdatabase)
+provides SHT files for indexing. File format 1.1 requires EMSphInx 0.2 or later.
 
 ## Build and test
 
-Start with the [platform validation guide](documentation/platform-validation.md)
-for Windows, Apple Silicon macOS and Linux. It covers the CPU, desktop and
-CUDA presets, the self-contained indexing test and native handoff checks.
-All five presets passed on Windows x64. See the [Windows results](documentation/platform-validation.md#windows-x64-results)
-for the tested toolchain, GPU and scan coverage. The [Apple Silicon results](test/benchmark/phase-9-macos.md)
-cover native arm64 CPU indexing, both full titanium scans and the macOS application bundle.
+The command-line tools and desktop application run on Linux, Windows x64
+and Apple Silicon macOS. NVIDIA CUDA acceleration is optional on Linux
+and Windows. See the [platform guide](documentation/platform-validation.md)
+for native build commands, dependencies and validation results.
 
 With CMake 3.21 or newer, run these commands in the repository root.
 
@@ -29,12 +30,19 @@ cmake --build --preset cpu-release --parallel
 ctest --preset cpu-release
 ```
 
-### Manual Linux build
+### Build options
 
-Use CMake 3.17 or newer and a C++17 compiler. Source archives without Git
-metadata report the branch as `archive` and revision as `unknown`. By default
-CMake downloads SHTfile and builds FFTW and HDF5. The CPU build needs no GPU
-toolkit. Keep separate build directories for different compilers and backends.
+The tools require double-precision FFTW. To experiment with mixed pattern
+transforms, add `-DEMSPHINX_FFTW_F=ON` at configure time. Indexing remains
+double precision until you explicitly enable `EMSPHINX_MIXED_SHT=1`.
+If an old build directory has `EMSPHINX_FFTW_D=OFF`, pass
+`-UEMSPHINX_FFTW_D` once when reconfiguring.
+
+For a manual CPU build, use CMake 3.17 or newer and a C++17 compiler.
+Source archives without Git metadata report the branch as `archive` and
+revision as `unknown`. CMake downloads SHTfile and builds FFTW and HDF5
+by default. The CPU build needs no GPU toolkit. Keep separate build
+directories for different compilers and backends.
 
 ```sh
 cmake -S . -B build-validation/cpu -DCMAKE_BUILD_TYPE=Release
@@ -78,7 +86,9 @@ scripts/run_indexebsd_gpu.sh --bin build-validation/cuda-release/IndexEBSD --pro
 ```
 
 The launcher enables GPU correlation and cuFFT and keeps backprojection on
-the CPU. Use `--debug` to verify which kernels ran. A manual build can enable
+the CPU. Without `--bin`, it checks the `cuda-release` and `cuda-gui-release`
+preset directories in order, then the older `build-cuda` directory. Use
+`--debug` to verify which kernels ran. A manual build can enable
 the same backend with `-DEMSPHINX_USE_CUFFT=ON` and CMake 3.20 or newer.
 Set `CMAKE_CUDA_HOST_COMPILER` at first configuration if needed.
 
@@ -124,8 +134,7 @@ An incomplete read raises an error before the cursor advances.
 
 For custom C++ readers, derive from `SequentialPatternFile` and implement
 `readBatch` for ordered data, or implement `PatternFile::extract` for
-reordered data. This replaces the old contiguous, streamed and chunked
-helper classes. The unused `ThreadedIqCalc` helper has been removed.
+reordered data.
 
 ### Saving results
 
@@ -184,24 +193,24 @@ batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
 
 ### Runtime configuration
 
-- `EMSPHINX_OMP_AFFINITY_DEFAULTS` (default: `1`): set `0` to disable EMSphInx defaults for `OMP_PROC_BIND` and `OMP_PLACES`.
-- `XDG_DATA_HOME` (optional): overrides FFTW wisdom location (helpful if `~/.local/share/fftw*.wisdom` is corrupted).
-- `OMP_PROC_BIND` / `OMP_PLACES` (optional): OpenMP affinity controls. If unset, EMSphInx tools default to `OMP_PROC_BIND=spread` and `OMP_PLACES=threads` (unless `EMSPHINX_OMP_AFFINITY_DEFAULTS=0`).
+- Set `EMSPHINX_FFTW_CACHE_DIR` to isolate FFTW plans on any platform.
+  Otherwise the tools use the user's local application data directory.
+  On Linux and macOS, `XDG_DATA_HOME` overrides the default data directory.
+- Kokkos builds set `OMP_PROC_BIND=spread` and `OMP_PLACES=threads` when
+  those variables are unset. Set `EMSPHINX_OMP_AFFINITY_DEFAULTS=0` to
+  disable these defaults.
 
 ## Documentation
 
-Detailed documentation is available for the EMSphInxEBSD GUI program on [readthedocs](https://emsphinx.readthedocs.io/en/latest/). Run a command-line tool with no arguments to print its usage.
+See the [desktop guide](documentation/emsphinxebsd.rst) for the wizard,
+namelist fields and indexing workflow. Run a command-line tool without
+arguments to print its usage. `MasterXcorr` predicts pseudo-symmetry.
+The [packaging plan](documentation/packaging.md) describes local staging
+and the remaining work for distributable builds.
 
-## New features in 0.2
-- Bug fixes
-- GUI improvements
-
-## What's coming in future versions
-- Additional diffraction modalities
-- Python bindings
-- A GUI for pseudo-symmetry prediction (currently available through the command line program 'MasterXCorr')
-
-Feel free to request additional features using the repo's [issue tracker](https://github.com/EMsoft-org/EMSphInx/issues) (please be sure to tag your issue with the 'enhancement flag')
+To build the local guide with Sphinx, run
+`python -m sphinx -M html documentation documentation/_build -W` from
+the repository root. Open `documentation/_build/html/index.html`.
 
 ## License ##
 

@@ -34,7 +34,7 @@ rectangle inside the scan. Omit `--roi` to use the original scan selection.
 python3 scripts/benchmark.py /path/to/scan.nml build-validation/trial-1 \
   --reference build-validation/reference/IndexEBSD \
   --cpu build-validation/cpu/IndexEBSD \
-  --cuda build-cuda/IndexEBSD --roi 0 0 20 20
+  --cuda build-validation/cuda-release/IndexEBSD --roi 0 0 20 20
 ```
 
 Omit `--cuda` for CPU-only validation. To use a previously saved reference
@@ -44,7 +44,7 @@ run against a saved full scan, use the following command.
 
 ```sh
 python3 scripts/benchmark.py /path/to/scan.nml build-validation/trial-2 \
-  --baseline /path/to/reference.h5 --cuda build-cuda/IndexEBSD \
+  --baseline /path/to/reference.h5 --cuda build-validation/cuda-release/IndexEBSD \
   --compare build-validation/cpu/test/compare_ebsd
 ```
 
@@ -54,8 +54,8 @@ profiling. A CUDA run must log active GPU correlation and cannot fall back
 to FFTW. The runner exits unsuccessfully on an indexing or comparison error.
 A mismatch preserves the outputs for diagnosis.
 
-To test mixed precision, build with both `EMSPHINX_FFTW_D=ON` and
-`EMSPHINX_FFTW_F=ON`. Save a double-precision baseline for the same input
+To test mixed precision, add `-DEMSPHINX_FFTW_F=ON` to the double-precision
+build. Save a double-precision baseline for the same input
 and run the second command with `--mixed-sht`. This flag affects only
 candidates. The runner verifies the CLI's reported pattern transform
 precision and fails if float was unavailable. The same per-pixel limits

@@ -63,10 +63,10 @@ if(EMSPHINX_BUILD_HDF5)
 		else()
 			set(HDF5_PRE "lib")
 		endif()
-		set(HDF5_POST ""   ) # windows doesn't use a library suffix for hdf5
-		set(HDF5_DEB  "_D" ) # windows appends debug library names with _D 
+		set(HDF5_POST "")
+		set(HDF5_DEB "_D")
 	else()
-		set(HDF5_PRE ${LIB_PRE})
+		set(HDF5_PRE "${EMSPHINX_LINK_PREFIX}")
 		# Upstream uses target names for unnamed configs and output names for standard configs.
 		if(EMSPHINX_BUILD_SHARED)
 			set(HDF5_TARGET_SUFFIX "-shared")
@@ -81,13 +81,11 @@ if(EMSPHINX_BUILD_HDF5)
 	# The pinned version exports a C++ wrapper and a C library.
 	target_include_directories(emsphinx_hdf5 INTERFACE "${HDF5_BUILD_DIR}/install/include")
 	foreach(HDF5_LIB hdf5_cpp hdf5)
-		list(APPEND HDF5_LIBRARIES "${HDF5_BUILD_DIR}/install/lib/${HDF5_PRE}${HDF5_LIB}${HDF5_POST}$<$<CONFIG:Debug>:${HDF5_DEB}>${LNK_EXT}")
+		list(APPEND HDF5_LIBRARIES "${HDF5_BUILD_DIR}/install/lib/${HDF5_PRE}${HDF5_LIB}${HDF5_POST}$<$<CONFIG:Debug>:${HDF5_DEB}>${EMSPHINX_LINK_SUFFIX}")
 	endforeach()
-	include(ExternalProject)
 	ExternalProject_Add(hdf5 PREFIX hdf5 ${HDF5_SOURCE}
 		CMAKE_ARGS ${EMSPHINX_EXTERNAL_CMAKE_ARGS}
 			"-DCMAKE_INSTALL_PREFIX=${HDF5_BUILD_DIR}/install"
-			-DBUILD_SHARED_LIBS=${EMSPHINX_BUILD_SHARED}
 			-DBUILD_TESTING=OFF -DHDF5_BUILD_EXAMPLES=OFF -DHDF5_BUILD_TOOLS=OFF
 			-DHDF5_DISABLE_COMPILER_WARNINGS=ON -DHDF5_BUILD_HL_LIB=OFF -DHDF5_BUILD_CPP_LIB=ON
 		${EMSPHINX_INSTALL_BYPRODUCTS} ${HDF5_LIBRARIES}

@@ -46,12 +46,6 @@
 #include <stdexcept>
 #include "portability/accelerator.hpp"
 
-//preprocessor macros to use fftw float, double, and/or long
-//these can be hard coded here if needed but should be define by cmake
-// #define EM_USE_F
-// #define EM_USE_D
-// #define EM_USE_L
-
 namespace fft {
 	namespace flag {
 		enum class Plan {
@@ -59,19 +53,17 @@ namespace fft {
 			Measure    = FFTW_MEASURE    ,//measure a few paths to determine fastest algorithm [~seconds to create]
 			Patient    = FFTW_PATIENT    ,//measure many paths to determine fastest algorithm [several times slower than measure]
 			Exhaustive = FFTW_EXHAUSTIVE ,//measure all paths to determine fastest algorithm (slowest plan creation but fastest execution) [significantly longer]
-			// WisdomOnly = FFTW_WISDOM_ONLY,//only create a plan if wisdom is available
 		};
 		
 		enum class Input {
 			Destroy   = FFTW_DESTROY_INPUT ,//out of place transforms can destroy input
 			Preserve  = FFTW_PRESERVE_INPUT,//out of place transform must preserve input
-			// Unaligned = FFTW_UNALIGNED     ,//prevent special alignment restrictions (disables SIMD acceleration)
 		};
 	}
 
 	namespace detail {
 		//templated helper to hold an fftw plan
-		template <typename Real> struct Plan {static_assert(std::is_same<Real, float>::value || std::is_same<Real, double>::value || std::is_same<Real, long double>::value, "Real must be float, double");};
+		template <typename Real> struct Plan {static_assert(std::is_same<Real, float>::value || std::is_same<Real, double>::value || std::is_same<Real, long double>::value, "Real must be float, double or long double");};
 
 		//helper to manage fftw wisdom
 		template <typename Real>

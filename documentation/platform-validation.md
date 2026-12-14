@@ -57,7 +57,6 @@ writable location for benchmark outputs and GUI test files as well.
 The following commands use the default preset directories.
 
 ```powershell
-git switch -c platform/windows
 cmake --preset cpu-release -G "Visual Studio 17 2022" -A x64
 cmake --build --preset cpu-release --parallel 4
 ctest --preset cpu-release --output-junit "$PWD/build-validation/cpu-release/tests.xml"
@@ -101,7 +100,6 @@ the command line developer tools. Use arm64 dependencies throughout.
 These examples use the default command line generator.
 
 ```sh
-git switch -c platform/macos
 cmake --preset cpu-release -DCMAKE_OSX_ARCHITECTURES=arm64
 cmake --build --preset cpu-release --parallel 4
 ctest --preset cpu-release --output-junit "$PWD/build-validation/cpu-release/tests.xml"

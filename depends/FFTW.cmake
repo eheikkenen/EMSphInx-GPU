@@ -38,15 +38,9 @@
 #                                              #
 ################################################
 
-if(NOT (EMSPHINX_FFTW_F OR EMSPHINX_FFTW_D OR EMSPHINX_FFTW_L))
-	message(FATAL_ERROR "Enable at least one FFTW precision using EMSPHINX_FFTW_F, EMSPHINX_FFTW_D or EMSPHINX_FFTW_L")
-endif()
-
 add_library(emsphinx_fftw INTERFACE)
-set(FFTW_ROOT "" CACHE PATH "Prefix of an existing FFTW installation")
 
 if(EMSPHINX_BUILD_FFTW)
-	include(ExternalProject)
 	set(EMSPHINX_FFTW_SOURCE_DIR "" CACHE PATH "Local FFTW source tree to build")
 	if(EMSPHINX_FFTW_SOURCE_DIR)
 		set(FFTW_SOURCE SOURCE_DIR "${EMSPHINX_FFTW_SOURCE_DIR}")
@@ -66,6 +60,7 @@ if(EMSPHINX_BUILD_FFTW)
 		set(FFTW_AVX2 "${EMSPHINX_FFTW_AVX2}")
 	endif()
 else()
+	set(FFTW_ROOT "" CACHE PATH "Prefix of an existing FFTW installation")
 	set(FFTW_SEARCH_OPTIONS)
 	if(FFTW_ROOT)
 		set(FFTW_SEARCH_OPTIONS PATHS "${FFTW_ROOT}" NO_DEFAULT_PATH)
@@ -87,7 +82,7 @@ set(FFTW_NAME_F fftw3f)
 set(FFTW_NAME_D fftw3)
 set(FFTW_NAME_L fftw3l)
 foreach(precision F D L)
-	if(NOT EMSPHINX_FFTW_${precision})
+	if(NOT precision STREQUAL "D" AND NOT EMSPHINX_FFTW_${precision})
 		continue()
 	endif()
 	target_compile_definitions(emsphinx_fftw INTERFACE EM_USE_${precision})
@@ -95,7 +90,7 @@ foreach(precision F D L)
 	if(EMSPHINX_BUILD_FFTW)
 		set(target "${FFTW_TARGET_${precision}}")
 		set(install_dir "${CMAKE_CURRENT_BINARY_DIR}/${target}/install")
-		set(library "${install_dir}/lib/${LIB_PRE}${name}${LNK_EXT}")
+		set(library "${install_dir}/lib/${EMSPHINX_LINK_PREFIX}${name}${EMSPHINX_LINK_SUFFIX}")
 		set(float OFF)
 		set(long_double OFF)
 		set(sse OFF)
@@ -114,15 +109,20 @@ foreach(precision F D L)
 		ExternalProject_Add(${target} PREFIX ${target} ${FFTW_SOURCE}
 			CMAKE_ARGS ${EMSPHINX_EXTERNAL_CMAKE_ARGS}
 				"-DCMAKE_INSTALL_PREFIX=${install_dir}" -DCMAKE_INSTALL_LIBDIR=lib
-				-DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=${EMSPHINX_BUILD_SHARED}
+				-DBUILD_TESTS=OFF
 				-DENABLE_FLOAT=${float} -DENABLE_LONG_DOUBLE=${long_double}
 				-DENABLE_SSE=${sse} -DENABLE_SSE2=${sse2}
 				-DENABLE_AVX=${avx2} -DENABLE_AVX2=${avx2}
 			${EMSPHINX_INSTALL_BYPRODUCTS} "${library}"
 		)
 		if(EMSPHINX_BUILD_SHARED)
+			if(WIN32)
+				set(runtime_dir bin)
+			else()
+				set(runtime_dir lib)
+			endif()
 			ExternalProject_Add_Step(${target} CopyLibs
-				COMMAND ${CMAKE_COMMAND} -E copy_directory "${install_dir}/${CPY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "${install_dir}/${runtime_dir}" "${CMAKE_CURRENT_BINARY_DIR}"
 				DEPENDEES install
 			)
 		endif()

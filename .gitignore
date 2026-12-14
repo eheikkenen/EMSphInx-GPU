@@ -3,3 +3,4 @@ EMSphInxBuild/
 build-cuda/
 IndexEBSD.nml
 build-validation/
+documentation/_build/

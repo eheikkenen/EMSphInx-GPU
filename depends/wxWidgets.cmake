@@ -42,7 +42,6 @@
 add_library(emsphinx_wx INTERFACE)
 if(EMSPHINX_BUILD_wxWidgets)
 
-	include(FetchContent)
 	if(APPLE)
 		# The libpng in 3.1.2 requires fp.h, absent from current macOS SDKs.
 		FetchContent_Declare(wxWidgets
@@ -55,7 +54,6 @@ if(EMSPHINX_BUILD_wxWidgets)
 			GIT_PROGRESS   TRUE
 			GIT_SHALLOW    TRUE)
 	endif()
-	set(FETCHCONTENT_QUIET NO)
 	if(NOT EMSPHINX_BUILD_SHARED)
 		set(wxBUILD_SHARED OFF CACHE BOOL "Build wx libraries as shared libs")
 	endif()
@@ -91,7 +89,7 @@ if(EMSPHINX_BUILD_wxWidgets)
 	endif()
 
 	FetchContent_MakeAvailable(wxWidgets)
-	if(APPLE AND NOT wxBUILD_SHARED)
+	if(NOT wxBUILD_SHARED)
 		# Build only the linked libraries and keep wx-config, headers and
 		# static archives out of the application install.
 		set_property(DIRECTORY "${wxwidgets_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)

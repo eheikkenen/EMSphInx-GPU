@@ -32,65 +32,43 @@
 #                                                                     #
 # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
 
-################################
-#        add executables       #
-################################
-
-# high level tests
-add_executable(TestEBSP   ${CMAKE_CURRENT_LIST_DIR}/ebsp.cpp      )
-add_executable(TestPattern ${CMAKE_CURRENT_LIST_DIR}/pattern.cpp)
-add_executable(TestIndexingRun ${CMAKE_CURRENT_LIST_DIR}/ebsd_run.cpp)
-add_executable(TestOutputFiles ${CMAKE_CURRENT_LIST_DIR}/output_files.cpp)
-target_link_libraries(TestOutputFiles PRIVATE emsphinx_png)
-add_executable(TestDict   ${CMAKE_CURRENT_LIST_DIR}/dict.cpp      )
-add_executable(TestDiag   ${CMAKE_CURRENT_LIST_DIR}/diagram.cpp   )
-
-# tests for include/sht/*
-add_executable(TestWigner ${CMAKE_CURRENT_LIST_DIR}/sht/wigner.cpp     )
-add_executable(TestSquare ${CMAKE_CURRENT_LIST_DIR}/sht/square_sht.cpp )
-add_executable(TestXCorr  ${CMAKE_CURRENT_LIST_DIR}/sht/sht_xcorr.cpp  )
-
-# tests for include/util/*
-add_executable(TestBase64 ${CMAKE_CURRENT_LIST_DIR}/util/base64.cpp    )
-add_executable(TestLinAlg ${CMAKE_CURRENT_LIST_DIR}/util/linalg.cpp    )
-add_executable(TestThread ${CMAKE_CURRENT_LIST_DIR}/util/threadpool.cpp)
-add_executable(TestTimer  ${CMAKE_CURRENT_LIST_DIR}/util/timer.cpp     )
-add_executable(TestColor  ${CMAKE_CURRENT_LIST_DIR}/util/colorspace.cpp)
-add_executable(TestFFT     ${CMAKE_CURRENT_LIST_DIR}/util/fft.cpp)
-add_executable(TestOptions ${CMAKE_CURRENT_LIST_DIR}/util/options.cpp)
-add_executable(TestNML    ${CMAKE_CURRENT_LIST_DIR}/util/nml.cpp       )
-
-# tests for include/xtal/*
-add_executable(TestRot    ${CMAKE_CURRENT_LIST_DIR}/xtal/rotations.cpp )
-add_executable(TestQuat   ${CMAKE_CURRENT_LIST_DIR}/xtal/quaternion.cpp)
-add_executable(TestSym    ${CMAKE_CURRENT_LIST_DIR}/xtal/symmetry.cpp  )
-add_executable(TestPos    ${CMAKE_CURRENT_LIST_DIR}/xtal/position.cpp  )
-add_executable(TestHM     ${CMAKE_CURRENT_LIST_DIR}/xtal/hm.cpp        )
-
-foreach(target IN ITEMS TestXCorr TestDict TestDiag)
-    target_link_libraries(${target} PRIVATE EMSphInx::indexing)
-endforeach()
-foreach(target IN ITEMS TestEBSP TestPattern TestNML)
-    target_link_libraries(${target} PRIVATE emsphinx_runtime emsphinx_hdf5)
-endforeach()
-foreach(target IN ITEMS TestSquare TestFFT)
-    target_link_libraries(${target} PRIVATE emsphinx_fft)
-endforeach()
-foreach(target IN ITEMS TestWigner TestBase64 TestLinAlg TestThread TestTimer TestColor
-                        TestRot TestQuat TestSym TestPos TestHM TestOptions TestIndexingRun TestOutputFiles)
-    target_link_libraries(${target} PRIVATE emsphinx_runtime)
-endforeach()
-
-# TestDict and TestDiag are standalone tools, not self-checking tests.
-set(unit_tests TestEBSP TestPattern TestWigner TestSquare TestXCorr TestBase64 TestLinAlg TestThread
-               TestTimer TestColor TestNML TestFFT TestOptions TestRot TestQuat TestSym TestPos TestHM TestIndexingRun TestOutputFiles)
-foreach(target IN LISTS unit_tests)
-    # Each test can generate its own FFTW wisdom and temporary data.
-    set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${target}")
+# Keep each test's sources and extra dependencies together. All cases
+# get an isolated directory for temporary files and FFTW plans.
+function(emsphinx_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE emsphinx_runtime ${ARGN})
+    set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${name}")
     file(MAKE_DIRECTORY "${work}")
-    add_test(NAME ${target} COMMAND ${target} WORKING_DIRECTORY "${work}")
-    set_tests_properties(${target} PROPERTIES ENVIRONMENT "EMSPHINX_FFTW_CACHE_DIR=${work}")
-endforeach()
+    add_test(NAME ${name} COMMAND ${name} WORKING_DIRECTORY "${work}")
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "EMSPHINX_FFTW_CACHE_DIR=${work}")
+endfunction()
+
+emsphinx_test(TestEBSP ebsp.cpp emsphinx_hdf5)
+emsphinx_test(TestPattern pattern.cpp emsphinx_hdf5)
+emsphinx_test(TestWigner sht/wigner.cpp)
+emsphinx_test(TestSquare sht/square_sht.cpp emsphinx_fft)
+emsphinx_test(TestXCorr sht/sht_xcorr.cpp EMSphInx::indexing)
+emsphinx_test(TestBase64 util/base64.cpp)
+emsphinx_test(TestLinAlg util/linalg.cpp)
+emsphinx_test(TestThread util/threadpool.cpp)
+emsphinx_test(TestTimer util/timer.cpp)
+emsphinx_test(TestColor util/colorspace.cpp)
+emsphinx_test(TestNML util/nml.cpp emsphinx_hdf5)
+emsphinx_test(TestFFT util/fft.cpp emsphinx_fft)
+emsphinx_test(TestOptions util/options.cpp)
+emsphinx_test(TestRot xtal/rotations.cpp)
+emsphinx_test(TestQuat xtal/quaternion.cpp)
+emsphinx_test(TestSym xtal/symmetry.cpp)
+emsphinx_test(TestPos xtal/position.cpp)
+emsphinx_test(TestHM xtal/hm.cpp)
+emsphinx_test(TestIndexingRun ebsd_run.cpp)
+emsphinx_test(TestOutputFiles output_files.cpp emsphinx_png)
+
+# Standalone tools require user-supplied inputs.
+add_executable(TestDict dict.cpp)
+add_executable(TestDiag diagram.cpp)
+target_link_libraries(TestDict PRIVATE EMSphInx::indexing)
+target_link_libraries(TestDiag PRIVATE EMSphInx::indexing)
 
 if(TARGET emsphinx_cuda)
     # Only the FFT implementation tests inspect private device buffers.
