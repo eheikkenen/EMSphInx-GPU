@@ -88,6 +88,8 @@ The [phase 6 measurements](phase-6.md) cover symmetry, rotation grids,
 CUDA memory use and an experimental single-precision GPU search.
 The [phase 7 measurements](phase-7.md) compare 18 bandwidths, map changes
 in orientation and test the updated double-precision GPU transforms.
+The [phase 9 measurements](phase-9.md) compare native Windows and WSL2
+on the same machine and investigate the effect of concurrent builds.
 
 Run from the repository root using Python 3.8 or newer. Each `--case`
 sets bandwidth, worker count and batch size. A batch size of zero enables
