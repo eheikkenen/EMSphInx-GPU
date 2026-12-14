@@ -63,6 +63,9 @@ emsphinx_test(TestPos xtal/position.cpp)
 emsphinx_test(TestHM xtal/hm.cpp)
 emsphinx_test(TestIndexingRun ebsd_run.cpp)
 emsphinx_test(TestOutputFiles output_files.cpp emsphinx_png)
+if(APPLE)
+    emsphinx_test(TestMacFileAccess mac_file_access.cpp)
+endif()
 
 # Standalone tools require user-supplied inputs.
 add_executable(TestDict dict.cpp)

@@ -74,6 +74,10 @@ bool MyApp::OnInit() {
 #ifdef __WXMAC__
 	// Keep the bundle's capitalization in the native Hide and Quit commands.
 	SetAppDisplayName(programName);
+	// wxWidgets starts Finder launches in the bundle's parent. When the app
+	// lives in Documents, even getcwd() in a native Open panel can then wait
+	// for permission. Set a stable directory once, before starting workers.
+	if(!wxSetWorkingDirectory(wxString::FromUTF8(getUserAppDataDir()))) return false;
 #endif
 	char* runtimeArgs[] = {programName, nullptr};
 	char** runtimeArgv = runtimeArgs;

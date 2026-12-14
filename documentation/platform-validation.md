@@ -131,9 +131,19 @@ separate release tasks.
 
 The [Apple Silicon results](../test/benchmark/phase-9-macos.md) include
 the build fixes, interactive checks and both full titanium comparisons.
-Use a folder the app can read and write for GUI tests. If indexing waits
-at `Initializing Indexers`, check for a macOS file-access prompt. Opening
-a namelist alone does not confirm access to its master and pattern files.
+For a Finder-style launch, copy the synthetic test namelist and its
+`input data` directory together into a fresh writable folder. Relative
+paths in the macOS GUI use the namelist's directory. The CLI still uses
+its working directory. Check the file paths after Save As.
+
+Run `ctest --preset gui-release -R 'TestMacFileAccess|TestIndexingRun'`
+to test a stalled file check and cancellation without changing system
+permissions. For an interactive check, use a copy in Documents. If the
+status bar shows `Checking access`, try Stop, open a different scan, and
+retry. A denied or timed-out request offers **Select Files**. Choose the
+referenced files and retry the operation. Check Quit during a large batch
+and verify that existing outputs remain intact with no new
+`.emsphinx-*` directories.
 
 ## What to verify
 

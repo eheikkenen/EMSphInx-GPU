@@ -59,6 +59,21 @@ void checkNamelistRoundTrip() {
 	check(parsed.pctr[0] == original.pctr[0] && parsed.scanSteps[1] == original.scanSteps[1],
 	      "saving a namelist lost calibration precision");
 
+	// File access errors must reach the caller, not be misreported as bad numeric dimensions.
+	auto text = original.to_string();
+	const auto dims = text.find(" scandims ");
+	check(dims != std::string::npos, "missing scan dimensions");
+	text.replace(dims, text.find('\n', dims) - dims, " scandims = 'source.ang',");
+	try {
+		parsed.from_string(text, [](auto& scan) -> bool {
+			check(scan.scanFile == "my data/source.ang", "scan path not resolved");
+			throw std::runtime_error("scan access denied");
+		});
+		throw std::runtime_error("ignored scan access failure");
+	} catch(const std::runtime_error& error) {
+		check(std::string(error.what()) == "scan access denied", "lost scan access error");
+	}
+
 	// Opening a namelist must work before the pattern volume is accessible.
 	for(const char* path : {"my data/scan.H5", "my data/scan.hdf", "my data/scan.HdF5"}) {
 		original.patFile = path;

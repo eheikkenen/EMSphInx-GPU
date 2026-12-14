@@ -84,15 +84,52 @@ byte. Stopping a larger beta run restored Start and the menus. Both
 Stop and Quit during indexing preserved the existing HDF5 file and
 left no staging directories.
 
-The fixed app opened the namelist in Documents immediately. On Start,
-the GUI stayed responsive while the worker waited inside macOS `open`
-for the master file. Stop did not interrupt that system call. This
-additional run in Documents was terminated before indexing began.
-The successful GUI runs used absolute paths in a private temporary
-directory and isolated application settings. No system permissions
-were changed. CMake temporarily stalled looking up Documents, then built,
-tested and installed successfully there. Signing for distribution and
+At `5826cb5`, the app opened the namelist in Documents immediately.
+On Start, the worker waited inside macOS `open` for the master file.
+Stop did not interrupt that system call. The first successful GUI runs
+used absolute paths in a private temporary directory. The follow-up
+below covers the same Documents case. Signing for distribution and
 notarization are outside these checks.
+
+## File access and cancellation follow-up
+
+Starting from `8847cfe`, the staged arm64 app ran with isolated settings.
+A process sample showed a second wait in `getcwd` inside the native Open
+panel when the bundle's parent was in Documents. The app now starts in
+its user data directory and resolves relative paths from the namelist.
+No system privacy settings were changed during testing.
+
+* Stop returned control during the Documents master file check. Quit
+  exited normally during another check. In the final bundle, the same
+  session stopped the Documents check, indexed a different scan and then
+  completed the original Documents scan. All three nickel cases passed
+  the reference comparison, including relative paths and dimensions
+  supplied by a separate ANG file.
+* A missing pattern, missing scan metadata and missing output directory
+  identified the failing path. A failed load preserved the previous
+  settings. Denied inputs and a timed-out master check displayed the
+  recovery dialog. Cancelling the file picker restored control.
+* With one CPU worker and a 256-pattern beta batch, Stop restored Start
+  in under a second. Stop and Quit preserved the checksum of a prior
+  output and left no staging directories.
+* All 23 CTest cases passed in each of CPU Release, CPU Debug and GUI
+  Release, along with all 11 Python tests. The new macOS file-access
+  test passed 15 consecutive runs per preset, including a late return
+  after destruction of the caller. The scheduler test also stops during
+  staged output.
+* Both 12-pattern titanium comparisons passed again in the double CPU
+  CLI and GUI. The GUI also saved, reopened and indexed the beta namelist.
+  Stored phase, Euler angles, score and IQ matched the references exactly.
+  ANG and both PNG files matched the previous CLI results byte for byte.
+  Rechecking the previous full scans reproduced both comparison reports.
+  The full scans were not reindexed for this follow-up.
+
+The macOS file check stops waiting after 15 seconds per path or on
+cancellation. An outstanding OS check may finish later. It owns no GUI
+or indexing state and cannot create or truncate outputs. Once indexing
+starts, cancellation is cooperative. An individual FFT plan, transform
+or I/O call can delay it. The final output replacement runs to completion
+once started.
 
 ## Titanium scan 852
 

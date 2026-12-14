@@ -65,6 +65,11 @@ void testStop() {
 	stop = false;
 	result = detail::runBatches(schedule, options, batch, save);
 	require(result.cancelled && work == 1 && result.progress.completed == 4, "ignored stop between batches");
+
+	stop = false;
+	result = detail::runBatches(schedule, options, [](size_t, size_t count) { return count; },
+	                            [&](auto...) { stop = true; });
+	require(result.cancelled && result.progress.completed == 20, "published after stop during staged writes");
 }
 
 void testProgress() {
