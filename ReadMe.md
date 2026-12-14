@@ -212,10 +212,10 @@ To build the local guide with Sphinx, run
 `python -m sphinx -M html documentation documentation/_build -W` from
 the repository root. Open `documentation/_build/html/index.html`.
 
-## License ##
+## License
 
-*EMSphInx* source files are distributed under GNU General Public License v2.0 (GPL2), see the license.txt file for details.
-
-*EMSphInx* also includes several files from BSD licensed (3-clause) projects (please refer to the individual files for details):
-
-- include/miniz/miniz.c
+See the [GPL version 2 text](license.txt) and the license notice in each
+source file. Many EMSphInx files permit version 2 or later. The bundled
+[miniz code](include/miniz/LICENSE) uses the MIT license. See the
+[redistribution notes](documentation/redistribution.md) for the linked
+libraries and the outstanding CUDA licensing question.

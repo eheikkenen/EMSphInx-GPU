@@ -225,12 +225,15 @@ elseif(UNIX)
 		set(CPACK_GENERATOR "RPM")
 	elseif(dpkg)
 		set(CPACK_GENERATOR "DEB")
-		set(CPACK_DEBIAN_PACKAGE_MAINTAINER "wlenthe") # required
-		set(CPACK_DEBIAN_PACKAGE_VERSION "0+git${EMSPHINX_GIT_HASH}")
-		# Resolve package names from the libraries on the build distribution.
-		set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 	else()
 		set(CPACK_GENERATOR "TGZ")
+	endif()
+	# Also configure dependency discovery when an RPM-capable host runs
+	# cpack -G DEB explicitly.
+	if(dpkg)
+		set(CPACK_DEBIAN_PACKAGE_MAINTAINER "wlenthe") # required
+		set(CPACK_DEBIAN_PACKAGE_VERSION "0+git${EMSPHINX_GIT_HASH}")
+		set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 	endif()
 
 else()

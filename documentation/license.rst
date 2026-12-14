@@ -2,11 +2,11 @@
 License
 ==================================================
 
-*EMSphInx* source files are distributed under GNU General Public License
-v2.0 (GPL2), see the license pages for details. EMSphInx includes source
-from several other projects:
+The repository includes the GNU General Public License version 2.
+Many EMSphInx files permit GPL version 2 or later. Check each file's
+notice and the licenses of the dependencies used by your build.
 
--  `FFTW3`_ - GPL2 license
+-  `FFTW3`_ - GPL version 2 or later for the library
 
    -  |copy| 2003, 2007-11 Matteo Frigo, Massachusetts Institute of
       Technology
@@ -19,13 +19,19 @@ from several other projects:
 
    -  |copy| 1998-2005 Julian Smart, Robert Roebling et al
 
--  `miniz`_ - BSD3 licence
+-  `SHTfile`_ - BSD 3-Clause license
+
+-  `HDF5`_ - see the COPYING file in the selected HDF5 release
+
+-  `miniz`_ - MIT license
 
    -  |copy| 2013-2014 RAD Game Tools and Valve Software
    -  |copy| 2010-2014 Rich Geldreich and Tenacious Software LLC
 
-.. _FFTW3: http://fftw.org/
-.. _wxWidgets: https://www.wxwidgets.org/
+.. _FFTW3: https://www.fftw.org/fftw3_doc/License-and-Copyright.html
+.. _wxWidgets: https://wxwidgets.org/about/licence/
+.. _SHTfile: https://github.com/EMsoft-org/SHTfile/blob/e49ad6b9229e420f334654918f9c7b0213ffe186/LICENSE
+.. _HDF5: https://www.hdfgroup.org/licenses/
 .. _miniz: https://github.com/richgel999/miniz
 .. |copy|   unicode:: U+000A9 .. COPYRIGHT SIGN
 
