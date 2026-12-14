@@ -160,6 +160,8 @@ namespace emsphinx {
 
 }//emsphinx
 
+#include <iomanip>
+#include <limits>
 #include <sstream>
 
 #include "modality/ebsd/pattern.hpp"
@@ -314,6 +316,8 @@ namespace emsphinx {
 		//@return   : namelist file string
 		std::string Namelist::to_string(std::string nml) const {
 			std::ostringstream ss;
+			// Save As and reconstructed HDF5 namelists must preserve the calibration.
+			ss << std::setprecision(std::numeric_limits<double>::max_digits10);
 			ss << " &" << nml << "\n";//this if for the fortran version
 			ss << "!#################################################################\n";
 			ss << "! Input Files\n";

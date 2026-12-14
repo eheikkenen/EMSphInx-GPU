@@ -1,6 +1,7 @@
 #include "modality/ebsd/pattern.hpp"
 #include "modality/ebsd/nml.hpp"
 #include <array>
+#include <cmath>
 #include <iostream>
 
 namespace {
@@ -43,16 +44,20 @@ void checkHdf5(const H5::PredType& type, Bits bits, T value, bool chunked) {
 	check(file->extract(nullptr, 1).empty() && out == pixels, "HDF5 changed pixel values");
 }
 
-void checkInputPaths() {
+void checkNamelistRoundTrip() {
 	emsphinx::ebsd::Namelist original, parsed;
 	original.defaults();
 	original.ipath = "my data/";
 	original.patFile = "my data/scan.up2";
 	original.masterFiles = {"my data/alpha.sht", "my data/beta.sht"};
 	original.pSymFile = "my data/operators.txt";
+	original.pctr[0] = std::nextafter(0.5, 1.0);
+	original.scanSteps[1] = 1.0 / 3.0;
 	parsed.from_string(original.to_string());
 	check(parsed.patFile == original.patFile && parsed.masterFiles == original.masterFiles &&
 	      parsed.pSymFile == original.pSymFile, "input folder was lost or repeated");
+	check(parsed.pctr[0] == original.pctr[0] && parsed.scanSteps[1] == original.scanSteps[1],
+	      "saving a namelist lost calibration precision");
 }
 
 void checkStreams() {
@@ -103,7 +108,7 @@ int main() {
 			checkHdf5<float>(H5::PredType::NATIVE_FLOAT, Bits::F32, -0.125f, chunked);
 		}
 		checkStreams();
-		checkInputPaths();
+		checkNamelistRoundTrip();
 	} catch(const H5::Exception& e) {
 		std::cerr << e.getDetailMsg() << '\n';
 		return 1;
