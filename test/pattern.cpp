@@ -58,6 +58,15 @@ void checkNamelistRoundTrip() {
 	      parsed.pSymFile == original.pSymFile, "input folder was lost or repeated");
 	check(parsed.pctr[0] == original.pctr[0] && parsed.scanSteps[1] == original.scanSteps[1],
 	      "saving a namelist lost calibration precision");
+
+	// Opening a namelist must work before the pattern volume is accessible.
+	for(const char* path : {"my data/scan.H5", "my data/scan.hdf", "my data/scan.HdF5"}) {
+		original.patFile = path;
+		original.patName = "Scan 1/EBSD/Data/Pattern";
+		parsed.from_string(original.to_string());
+		check(parsed.patFile == path && parsed.patName == original.patName,
+		      "opening a namelist lost the dataset of an unavailable pattern file");
+	}
 }
 
 void checkStreams() {

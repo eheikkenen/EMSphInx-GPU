@@ -238,19 +238,16 @@ namespace emsphinx {
 			try {     pSymFile    =         nml.getString ("psymfile"  );} catch (...) {pSymFile.clear();}//if pSymFile isn't found no operators will be checked
 			          masterFiles =         nml.getStrings("masterfile");
 			          patFile     = ipath + nml.getString("patfile"   );
-			try {
-				if(H5::H5File::isHdf5(patFile)) patName = nml.getString("patdset");
-			} catch (H5::Exception&) {//HDF5 library throws if patFile is ""
-					//do nothing (we don't need patdset)
-			}
+			// Match PatternFile::Read by extension. Probing the pattern file here
+			// can block the GUI on macOS while the system waits for file access.
+			if(xtal::detail::isH5(patFile)) patName = nml.getString("patdset");
 			if(!pSymFile.empty()) pSymFile = ipath + pSymFile;
 			for(std::string& str : masterFiles) str = ipath + str;
 
 			//parse scan dimensions (before pattern center since this will overwrite values)
 			try{
 				scanFile = ipath + nml.getString("scandims");//try to get scan dims as a file name
-				const bool h5Scn = H5::H5File::isHdf5(patFile);
-				if(h5Scn) scanName = nml.getString("scanname");
+				if(xtal::detail::isH5(scanFile)) scanName = nml.getString("scanname");
 				if(!readScanFile()) throw std::runtime_error("failed to read scan dimensions from " + scanFile);
 				pctr[0] = pctr[1] = pctr[2] = thetac = NAN;
 			} catch (const std::exception&) {
