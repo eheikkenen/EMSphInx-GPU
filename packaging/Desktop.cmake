@@ -1,4 +1,7 @@
 # Opt-in release staging. Keep normal developer installs unchanged.
+if(POLICY CMP0177)
+	cmake_policy(SET CMP0177 NEW) # Normalize the relative install paths below.
+endif()
 set(backend CPU)
 if(TARGET emsphinx_cuda)
 	set(backend CUDA)
@@ -76,9 +79,18 @@ file(MAKE_DIRECTORY "${example}/input data")
 add_custom_command(OUTPUT "${example}/input data/synthetic β.up2" "${example}/reference.h5"
 	COMMAND ebsd_fixtures --index WORKING_DIRECTORY "${example}" DEPENDS ebsd_fixtures VERBATIM)
 add_custom_target(desktop_example ALL DEPENDS "${example}/input data/synthetic β.up2" "${example}/reference.h5")
-install(FILES "${PROJECT_SOURCE_DIR}/test/benchmark/index.nml" "${example}/reference.h5"
+# ZIP tools can decode the regression fixture's Greek beta as a different
+# character. Keep the Unicode regression and use an ASCII name in downloads.
+set(sample_namelist "${PROJECT_SOURCE_DIR}/test/benchmark/index.nml")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sample_namelist}")
+file(READ "${sample_namelist}" sample_text)
+string(REPLACE "synthetic β.up2" "synthetic.up2" sample_text "${sample_text}")
+file(GENERATE OUTPUT "${example}/index.nml" CONTENT "${sample_text}")
+install(FILES "${example}/index.nml" "${example}/reference.h5"
 	DESTINATION "${resources}/example")
-install(FILES "${example}/input data/synthetic β.up2" "${PROJECT_SOURCE_DIR}/data/Ni {20kV 75.7deg}.sht"
+install(FILES "${example}/input data/synthetic β.up2"
+	DESTINATION "${resources}/example/input data" RENAME synthetic.up2)
+install(FILES "${PROJECT_SOURCE_DIR}/data/Ni {20kV 75.7deg}.sht"
 	DESTINATION "${resources}/example/input data")
 
 configure_file("${CMAKE_CURRENT_LIST_DIR}/README.txt.in" "${PROJECT_BINARY_DIR}/README.txt" @ONLY)

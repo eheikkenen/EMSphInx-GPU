@@ -57,7 +57,7 @@ def check(args, work):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("EMSPHINX_", "CUDA_", "LD_", "DYLD_"))}
     if os.name == "nt":
-        system = Path(env["SystemRoot"])
+        system = Path(os.environ["SystemRoot"])
         env["PATH"] = os.pathsep.join(map(str, (system / "System32", system)))
         for lib in ("cufft", "cudart"):
             expected = 1 if args.backend == "CUDA" else 0
