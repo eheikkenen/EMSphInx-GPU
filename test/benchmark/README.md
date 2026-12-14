@@ -90,6 +90,8 @@ The [phase 7 measurements](phase-7.md) compare 18 bandwidths, map changes
 in orientation and test the updated double-precision GPU transforms.
 The [phase 9 measurements](phase-9.md) compare native Windows and WSL2
 on the same machine and investigate the effect of concurrent builds.
+The [Apple Silicon results](phase-9-macos.md) cover both full titanium
+scans on the arm64 CPU and the macOS application bundle.
 
 Run from the repository root using Python 3.8 or newer. Each `--case`
 sets bandwidth, worker count and batch size. A batch size of zero enables

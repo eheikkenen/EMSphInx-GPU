@@ -5,9 +5,9 @@ toolchain. Run commands in the repository root. Use a separate build tree
 on each machine. Keep scans, output files, FFTW plans and build directories
 local. The small indexing test needs only the files already in Git.
 
-The checks below have run on Windows x64 and Linux x86-64 under WSL2.
-Apple Silicon macOS remains to be validated. The macOS build uses CPU
-indexing. GPU correlation currently uses NVIDIA CUDA.
+The checks below have run on Windows x64, Linux x86-64 under WSL2 and
+[Apple Silicon macOS](../test/benchmark/phase-9-macos.md). The macOS
+build uses native arm64 CPU indexing. GPU correlation uses NVIDIA CUDA.
 
 ## Build configurations
 
@@ -109,12 +109,13 @@ python3 -B test/benchmark/test_profile.py
 file build-validation/cpu-release/IndexEBSD
 ```
 
-Repeat with `cpu-debug`. For the GUI, prefer an installed native
-wxWidgets development package with the core, base, HTML and property
-grid libraries. Omit the wxWidgets option to test the bundled version.
+Repeat with `cpu-debug`. For the GUI, the default macOS build fetches
+wxWidgets 3.2.12 and links it statically. To use installed native
+core, base, HTML and property grid libraries, add
+`-DEMSPHINX_BUILD_wxWidgets=OFF` to the configure command.
 
 ```sh
-cmake --preset gui-release -DCMAKE_OSX_ARCHITECTURES=arm64 -DEMSPHINX_BUILD_wxWidgets=OFF
+cmake --preset gui-release -DCMAKE_OSX_ARCHITECTURES=arm64
 cmake --build --preset gui-release --parallel 4
 ctest --preset gui-release --output-junit "$PWD/build-validation/gui-release/tests.xml"
 app=build-validation/gui-release/EMSphInxEBSD.app
@@ -124,9 +125,17 @@ test -f "$app/Contents/Resources/sphinx.icns"
 open "$app"
 ```
 
-Check that both executables report arm64. The application bundle is for
-local validation. Signing, notarization and redistribution of third-party
-libraries are separate release tasks.
+Check that both executables report arm64. When supplying local sources,
+use HDF5 1.8.23 on macOS. Use a fresh build tree when switching from the
+older bundled dependencies. The application bundle is for local validation.
+Signing, notarization and redistribution of third-party libraries are
+separate release tasks.
+
+The [Apple Silicon results](../test/benchmark/phase-9-macos.md) include
+the build fixes, interactive checks and both full titanium comparisons.
+Use a folder the app can read and write for GUI tests. If indexing waits
+at `Initializing Indexers`, check for a macOS file-access prompt. Opening
+a namelist alone does not confirm access to its master and pattern files.
 
 ## What to verify
 

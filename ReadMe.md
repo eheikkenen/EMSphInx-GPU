@@ -18,7 +18,8 @@ Start with the [platform validation guide](documentation/platform-validation.md)
 for Windows, Apple Silicon macOS and Linux. It covers the CPU, desktop and
 CUDA presets, the self-contained indexing test and native handoff checks.
 All five presets passed on Windows x64. See the [Windows results](documentation/platform-validation.md#windows-x64-results)
-for the tested toolchain, GPU and scan coverage. Apple Silicon still needs native validation.
+for the tested toolchain, GPU and scan coverage. The [Apple Silicon results](test/benchmark/phase-9-macos.md)
+cover native arm64 CPU indexing, both full titanium scans and the macOS application bundle.
 
 With CMake 3.21 or newer, run these commands in the repository root.
 
