@@ -204,6 +204,36 @@ first failing command and diagnostic, make the smallest relevant fix
 on the platform branch and rerun the original test and suite.
 Keep raw scans, results, build logs and personal paths out of commits.
 
+### Phase 10 integrated branch checks
+
+We tested the Windows and Apple Silicon changes together with the build
+cleanup in `31a1727`. Linux ran under WSL2 with installed wxWidgets.
+Native Windows x64 used Visual Studio 2022 and bundled static wxWidgets.
+The Linux executables report the pre-commit revision `8847cfe` and the
+Windows executables report `archive:unknown`. The C++ sources, tests and
+CMake files in the Windows snapshot matched the tested Linux tree.
+
+| Checks | Linux x86-64 | Windows x64 |
+|---|---:|---:|
+| CPU Release, CPU Debug, GUI Release | 22/22 each | 22/22 each |
+| CUDA Release, CUDA GUI Release | 27/27 each | 27/27 each |
+| Python benchmark suite | 11/11 | 11/11 |
+
+Both platforms passed the calibration round-trip and offline pattern
+tests. For each titanium master, the CPU and CUDA 12-pattern samples and
+the entire 236,188-pattern CUDA scan matched the saved references at
+bandwidth 113. Maximum differences in disorientation, score and image
+quality were zero. The same one alpha pixel and two beta pixels remained
+unindexed. The full PNG maps matched byte for byte and the ANG files
+matched after normalizing line endings. Builds overlapped indexing, so
+these checks establish accuracy only.
+
+Both staged Linux GUIs and both unpacked Windows GUIs opened and closed
+on their build hosts. Each Windows ZIP contained the desktop app and
+seven CLI tools. The [packaging plan](packaging.md) covers runtime checks
+on clean machines. This pass did not repeat the interactive wizard tests
+or the [Apple Silicon validation](../test/benchmark/phase-9-macos.md).
+
 ### Linux preparation results
 
 All five presets built on Linux under WSL2. GCC Release and Clang Debug
