@@ -88,7 +88,7 @@ namespace emsphinx {
 			// Input settings are snapshotted once. The client owns the optional
 			// RGB buffer and takes the preview lock exclusively when copying it.
 			explicit IndexingData(const Namelist& settings, char* preview = nullptr,
-			                      std::shared_mutex* previewLock = nullptr);
+			                      std::shared_mutex* previewLock = nullptr, const RunOptions& options = {});
 			IndexingData(const IndexingData&) = delete;
 			IndexingData& operator=(const IndexingData&) = delete;
 
@@ -111,19 +111,21 @@ namespace emsphinx {
 			std::shared_mutex* ipfMutex;
 			std::unique_ptr<detail::ScanOutputs> pending;
 
-			template<class Pixel> size_t indexBatch(size_t id, size_t count);
+			template<class Pixel> size_t indexBatch(size_t id, size_t count, const RunOptions& options);
 			size_t writeBatch(const std::vector<size_t>& indices, const Result<Real>* results);
 			void save(H5::H5File& file, const detail::ScanOutputs& output, std::time_t start, std::time_t end, double seconds);
 		};
 
 		template <typename Real>
-		IndexingData<Real>::IndexingData(const Namelist& nml, char* preview, std::shared_mutex* previewLock)
+		IndexingData<Real>::IndexingData(const Namelist& nml, char* preview, std::shared_mutex* previewLock, const RunOptions& options)
 			: namelist(nml), ipf(preview), ipfMutex(previewLock) {
+			auto checkStop = [&] { if(options.cancelled()) throw SetupCancelled{}; };
+			checkStop();
 			nml.sanityCheck(); // Also validate edited and programmatically created settings.
 			gridSide = sphere::correlationSide(nml.bw, runtimeOptions().gridSide);
-			pending = std::make_unique<detail::ScanOutputs>(nml);
 			//read master patterns
 			for(const std::string& file : nml.masterFiles) {
+				checkStop();
 				phases.push_back(MasterSpectra<Real>(file));//compute SHT of master patterns once
 				phases.back().resize(nml.bw);
 			}
@@ -133,16 +135,22 @@ namespace emsphinx {
 
 			//add psuedo-symmetry
 			if(!nml.pSymFile.empty()) {
+				checkStop();
 				if(1 != phases.size()) throw std::runtime_error("psuedo-symmetry files currently only supported for single phase indexing");
 				phases[0].addPseudoSym(nml.pSymFile);
 			}
 
 			//read patterns and sanity check number / size
+			checkStop();
 			pat = PatternFile::Read(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1]);
 			const size_t numScanPts = (size_t)nml.scanDims[0] * nml.scanDims[1];
 			if(pat->numPat() < numScanPts) throw std::runtime_error("not enough patterns for scan");
 			if(pat->width() != nml.patDims[0] || pat->height() != nml.patDims[1]) throw std::runtime_error("detector/pattern size mismatch");
 
+			// Reserve outputs only after all input files opened successfully.
+			checkStop();
+			pending = std::make_unique<detail::ScanOutputs>(nml);
+			checkStop();
 			//build mask and convert from 0/1 to 0/3 if needed (for old style indexing bitmask)
 			idxMask = nml.roi.buildMask(nml.scanDims[0], nml.scanDims[1]);
 			numIdx = std::count_if(idxMask.cbegin(), idxMask.cend(), [](const uint8_t& v){return v != 0;});
@@ -199,19 +207,23 @@ namespace emsphinx {
 			om.assign(phases.size() + extraScans, newOm);
 
 			//build image processor
+			checkStop();
 			auto prc = std::make_unique<PatternProcessor<Real>>();
 			prc->setSize(geom.w, geom.h, nml.circRad, nml.gausBckg, nml.nRegions);
 
 			//build back projector
+			checkStop();
 			const size_t gridDim = nml.bw + (nml.bw % 2 == 0 ? 3 : 2);
 			std::array<Real, 4> quNp = geom.northPoleQuat();
 			auto prj = std::make_unique<BackProjector<Real>>(geom, gridDim, std::sqrt(Real(2)), quNp.data());
 
 			//build cross correlators
+			checkStop();
 			std::vector< std::unique_ptr< sphere::PhaseCorrelator<Real> > > corrs;
 			if(nml.normed) {
 				//build a spherical harmonic transformer once
 				square::DiscreteSHT<Real> sht(gridDim, nml.bw, square::Layout::Legendre);
+				checkStop();
 				std::vector<Real> sph(gridDim * gridDim * 2, 0);//spherical grid
 
 				//compute the SHT of the window function once
@@ -223,6 +235,7 @@ namespace emsphinx {
 				//now loop over the phases computing SHT(function^2) and building normalized correlators
 				std::vector< std::complex<Real> > flm2(nml.bw * nml.bw);
 				for(const MasterSpectra<Real>& p : phases) {
+					checkStop();
 					sht.synthesize(p.data(), sph.data());//reconstruct function on legendre grid
 					std::transform(sph.cbegin(), sph.cend(), sph.cbegin(), sph.begin(), std::multiplies<Real>());//square function
 
@@ -237,6 +250,7 @@ namespace emsphinx {
 			} else {
 				//build unnormalized spherical cross correlators
 				for(const MasterSpectra<Real>& p : phases) {
+					checkStop();
 					auto flm = std::make_shared<std::vector<std::complex<Real>>>(p.data(), p.data() + nml.bw * nml.bw);//copy harmonics into shared pointer
 					corrs.push_back(std::make_unique<sphere::UnNormalizedCorrelator<Real>>(
 						static_cast<int>(nml.bw), flm, p.mirror(), p.nFold(), gridSide));
@@ -247,10 +261,17 @@ namespace emsphinx {
 			// receive even one batch, including when a large batch was specified.
 			if(!nml.nThread && numPatWork) threadCount = std::min(threadCount, 1 + (numPatWork - 1) / batchSize);
 			indexers.reserve(threadCount);
+			checkStop();
 			indexers.push_back(std::make_unique<Indexer<Real>>(nml.bw, std::move(prc), std::move(prj), corrs));
-			for(size_t i = 1; i < threadCount; ++i) indexers.push_back(indexers.front()->clone());
+			for(size_t i = 1; i < threadCount; ++i) {
+				checkStop();
+				indexers.push_back(indexers.front()->clone());
+			}
 			patBufs.resize(threadCount);
-			for(auto& buffer : patBufs) buffer.resize(batchSize * pat->imBytes());
+			for(auto& buffer : patBufs) {
+				checkStop();
+				buffer.resize(batchSize * pat->imBytes());
+			}
 		}
 
 		template <typename Real>
@@ -259,20 +280,21 @@ namespace emsphinx {
 			if(!pending) throw std::logic_error("indexing run already started");
 			auto output = std::move(pending); // Clean up on all exits, including cancellation.
 			const detail::BatchSchedule schedule{threadCount, numPatWork, batchSize, numIdx};
-			auto work = [this](size_t id, size_t count) {
+			auto work = [this, &options](size_t id, size_t count) {
 				switch(pat->pixelType()) {
-					case PatternFile::Bits::U8:  return indexBatch<uint8_t>(id, count);
-					case PatternFile::Bits::U16: return indexBatch<uint16_t>(id, count);
-					case PatternFile::Bits::F32: return indexBatch<float>(id, count);
+					case PatternFile::Bits::U8:  return indexBatch<uint8_t>(id, count, options);
+					case PatternFile::Bits::U16: return indexBatch<uint16_t>(id, count, options);
+					case PatternFile::Bits::F32: return indexBatch<float>(id, count, options);
 					default: throw std::runtime_error("unsupported pattern pixel type");
 				}
 			};
-			return detail::runBatches(schedule, options, work, [&](std::time_t start, std::time_t end, double seconds) {
+			auto result = detail::runBatches(schedule, options, work, [&](std::time_t start, std::time_t end, double seconds) {
 				io::writeHdf5(output->data, [&](H5::H5File& file) {
 					save(file, *output, start, end, seconds);
 				});
-				output->files.publish();
 			});
+			if(!result.cancelled) output->files.publish();
+			return result;
 		}
 
 		template <typename Real>
@@ -350,7 +372,7 @@ namespace emsphinx {
 
 		template <typename Real>
 		template <class Pixel>
-		size_t IndexingData<Real>::indexBatch(size_t id, size_t count) {
+		size_t IndexingData<Real>::indexBatch(size_t id, size_t count, const RunOptions& options) {
 			auto& worker = *indexers[id];
 			auto* buffer = patBufs[id].data();
 			const auto indices = pat->extract(buffer, count);
@@ -363,6 +385,7 @@ namespace emsphinx {
 
 			// A contiguous group must use the same indexing and refinement mode.
 			for(size_t k = 0; k < indices.size();) {
+				if(options.cancelled()) return 0;
 				const char mask = idxMask[indices[k]];
 				size_t end = k + 1;
 				while(end < indices.size() && idxMask[indices[end]] == mask) ++end;
@@ -389,6 +412,7 @@ namespace emsphinx {
 				}
 
 				for(; k < end; ++k) {
+					if(options.cancelled()) return 0; // Discard the incomplete batch, including its preview.
 					auto* input = reinterpret_cast<Pixel*>(buffer + k * bytes);
 					auto* row = results.data() + k * ranks;
 					if(index) {

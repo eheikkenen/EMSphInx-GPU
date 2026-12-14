@@ -26,6 +26,14 @@ struct RunOptions {
 	// Called on the thread running the scan, never from a pool worker.
 	std::function<void(const IndexingProgress&)> progress;
 	const std::atomic<bool>* stop = nullptr;
+
+	bool cancelled() const { return stop && stop->load(); }
+};
+
+// Construction cannot return a partial scan. Unwind owned resources when
+// the caller stops during setup, before there is a RunResult to return.
+struct SetupCancelled : std::exception {
+	const char* what() const noexcept override { return "Indexing stopped during setup"; }
 };
 
 struct RunResult {
@@ -55,8 +63,7 @@ RunResult runBatches(BatchSchedule schedule, const RunOptions& options, Work wor
 	if(options.progress && options.interval.count() <= 0)
 		throw std::invalid_argument("progress interval must be positive");
 
-	auto cancelled = [&] { return options.stop && options.stop->load(); };
-	if(cancelled()) return {{0, schedule.selected, 0}, true};
+	if(options.cancelled()) return {{0, schedule.selected, 0}, true};
 
 	const size_t batches = schedule.patterns / schedule.batchSize + (schedule.patterns % schedule.batchSize != 0);
 	std::atomic<size_t> next{0};
@@ -65,7 +72,7 @@ RunResult runBatches(BatchSchedule schedule, const RunOptions& options, Work wor
 	std::exception_ptr failure;
 	auto worker = [&](size_t id) {
 		try {
-			while(!failed.load() && !cancelled()) {
+			while(!failed.load() && !options.cancelled()) {
 				const size_t batch = next.fetch_add(1);
 				if(batch >= batches) break;
 				const size_t remaining = schedule.patterns - batch * schedule.batchSize;
@@ -89,7 +96,7 @@ RunResult runBatches(BatchSchedule schedule, const RunOptions& options, Work wor
 		for(size_t i = 0; i < std::min(schedule.workers, batches); ++i) pool.schedule(worker);
 		if(options.progress) {
 			while(!pool.waitAll(options.interval)) {
-				if(!failed.load() && !cancelled()) options.progress(snapshot());
+				if(!failed.load() && !options.cancelled()) options.progress(snapshot());
 			}
 		} else {
 			pool.waitAll();
@@ -101,10 +108,11 @@ RunResult runBatches(BatchSchedule schedule, const RunOptions& options, Work wor
 
 	if(failure) std::rethrow_exception(failure);
 	const auto result = snapshot();
-	if(cancelled()) return {result, true};
+	if(options.cancelled()) return {result, true};
 	if(result.completed != result.total) throw std::runtime_error("incomplete indexing run");
 	save(startTime, std::time(nullptr), result.seconds);
-	return {result, false};
+	// The writer only stages files. A stop during I/O must still prevent publication.
+	return {result, options.cancelled()};
 }
 
 } // namespace detail

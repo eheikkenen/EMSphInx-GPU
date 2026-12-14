@@ -35,6 +35,8 @@
 #ifndef _EBSD_NML_
 #define _EBSD_NML_
 
+#include <algorithm>
+#include <functional>
 #include <vector>
 #include <string>
 
@@ -114,12 +116,14 @@ namespace emsphinx {
 			//@brief    : parse indexing values from a namelist file
 			//@param nml: file to parse (actual contents)
 			//@return   : warning string (list of unused namelist values)
-			std::string from_string(std::string nml);
+			// A GUI can check access before reading file-based scan dimensions.
+			using ScanReader = std::function<bool(Namelist&)>;
+			std::string from_string(std::string nml, const ScanReader& readScan = {});
 
 			//@brief    : parse indexing values from a namelist file
 			//@param nml: file to parse (namelist object)
 			//@return   : warning string (list of unused namelist values)
-			std::string parse_nml(nml::NameList& nml);
+			std::string parse_nml(nml::NameList& nml, const ScanReader& readScan = {});
 
 			//@brief    : convert a namelist to a string
 			//@param nml: namelist name (for fortran)
@@ -219,20 +223,20 @@ namespace emsphinx {
 		//@brief    : parse indexing values from a namelist file
 		//@param nml: file to parse (actual contents)
 		//@return   : warning string (list of unused namelist values)
-		std::string Namelist::from_string(std::string nml) {
+		std::string Namelist::from_string(std::string nml, const ScanReader& readScan) {
 			//start by wrapping input as stream and parsing with namelist reader
 			clear();
 			namelistFile = nml;//save a copy of the file
 			std::istringstream iss(nml);
 			nml::NameList nameList;
 			nameList.read(iss); 
-			return parse_nml(nameList);
+			return parse_nml(nameList, readScan);
 		}
 
 		//@brief    : parse indexing values from a namelist file
 		//@param nml: file to parse (namelist object)
 		//@return   : warning string (list of unused namelist values)
-		std::string Namelist::parse_nml(nml::NameList& nml) {
+		std::string Namelist::parse_nml(nml::NameList& nml, const ScanReader& readScan) {
 			//parse inputs first
 			try {     ipath       =         nml.getString ("ipath"     );} catch (...) {ipath   .clear();}//if ipath isn't found we'll just use cwd
 			try {     pSymFile    =         nml.getString ("psymfile"  );} catch (...) {pSymFile.clear();}//if pSymFile isn't found no operators will be checked
@@ -245,12 +249,17 @@ namespace emsphinx {
 			for(std::string& str : masterFiles) str = ipath + str;
 
 			//parse scan dimensions (before pattern center since this will overwrite values)
-			try{
-				scanFile = ipath + nml.getString("scandims");//try to get scan dims as a file name
+			try {
+				scanFile = ipath + nml.getString("scandims");
+			} catch (const std::runtime_error&) {
+				scanFile.clear(); // Numeric dimensions are parsed below.
+			}
+			if(!scanFile.empty()) {
 				if(xtal::detail::isH5(scanFile)) scanName = nml.getString("scanname");
-				if(!readScanFile()) throw std::runtime_error("failed to read scan dimensions from " + scanFile);
+				if(!(readScan ? readScan(*this) : readScanFile()))
+					throw std::runtime_error("failed to read scan dimensions from " + scanFile);
 				pctr[0] = pctr[1] = pctr[2] = thetac = NAN;
-			} catch (const std::exception&) {
+			} else {
 				//if we didn't get a file name check for scan dimensions
 				std::vector<double> dims = nml.getDoubles("scandims");
 				if(3 != dims.size() && 4 != dims.size()) throw std::runtime_error("expected a filename or dimensions + resolution for 'scandims' in namelist");
@@ -584,7 +593,12 @@ namespace emsphinx {
 			nml::NameList nameList;
 			nameList.read(iss);
 			ebsd::Namelist dummy;
-			dummy.parse_nml(nameList);//read files so hdf5 writes used/unused fields correctly
+			// Mark used parameters without reopening a scan file during output.
+			dummy.parse_nml(nameList, [this](Namelist& copy) {
+				std::copy_n(scanDims, 2, copy.scanDims);
+				std::copy_n(scanSteps, 2, copy.scanSteps);
+				return true;
+			});
 
 			std::string manufact = "EMSphInx", version = emsphinx::Version;
 			file.createDataSet("Manufacturer", H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(manufact, H5::StrType(0, H5T_VARIABLE));
