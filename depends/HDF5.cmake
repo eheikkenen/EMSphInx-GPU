@@ -47,8 +47,13 @@ if(EMSPHINX_BUILD_HDF5)
 	if(EMSPHINX_HDF5_SOURCE_DIR)
 		set(HDF5_SOURCE SOURCE_DIR "${EMSPHINX_HDF5_SOURCE_DIR}")
 	else()
+		set(HDF5_TAG hdf5-1_8_20)
+		if(APPLE)
+			# 1.8.23 fixes the invalid pointer return in H5Aint.c rejected by Apple Clang.
+			set(HDF5_TAG hdf5-1_8_23)
+		endif()
 		set(HDF5_SOURCE GIT_REPOSITORY "https://github.com/HDFGroup/hdf5.git"
-			GIT_TAG "hdf5-1_8_20" GIT_SHALLOW TRUE UPDATE_DISCONNECTED TRUE)
+			GIT_TAG "${HDF5_TAG}" GIT_SHALLOW TRUE UPDATE_DISCONNECTED TRUE)
 	endif()
 
 	# The pinned HDF5 library names differ between Windows and Unix.

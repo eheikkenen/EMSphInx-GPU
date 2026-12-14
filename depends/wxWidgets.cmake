@@ -43,13 +43,18 @@ add_library(emsphinx_wx INTERFACE)
 if(EMSPHINX_BUILD_wxWidgets)
 
 	include(FetchContent)
-	FetchContent_Declare(
-		wxWidgets
-		GIT_REPOSITORY "https://github.com/wxWidgets/wxWidgets"
-		GIT_TAG        "v3.1.2"
-		GIT_PROGRESS   TRUE
-		GIT_SHALLOW    TRUE
-	)
+	if(APPLE)
+		# The libpng in 3.1.2 requires fp.h, absent from current macOS SDKs.
+		FetchContent_Declare(wxWidgets
+			URL https://github.com/wxWidgets/wxWidgets/releases/download/v3.2.12/wxWidgets-3.2.12.tar.bz2
+			URL_HASH SHA256=a62719bb5e1dcc41c1a6fc1eecd499c7ee8521f70402c7b1bb3342a1e16344e0)
+	else()
+		FetchContent_Declare(wxWidgets
+			GIT_REPOSITORY "https://github.com/wxWidgets/wxWidgets"
+			GIT_TAG        "v3.1.2"
+			GIT_PROGRESS   TRUE
+			GIT_SHALLOW    TRUE)
+	endif()
 	set(FETCHCONTENT_QUIET NO)
 	if(NOT EMSPHINX_BUILD_SHARED)
 		set(wxBUILD_SHARED OFF CACHE BOOL "Build wx libraries as shared libs")
@@ -57,7 +62,7 @@ if(EMSPHINX_BUILD_wxWidgets)
 
 	# wxWidgets 3.1.2 runs cotire in a separate cmake -P process, which
 	# does not inherit the project's CMAKE_POLICY_VERSION_MINIMUM.
-	if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
+	if(NOT APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
 		set(wxBUILD_PRECOMP OFF CACHE BOOL "Use precompiled headers for bundled wxWidgets")
 	endif()
 	if(UNIX AND NOT APPLE) # linux
@@ -86,7 +91,16 @@ if(EMSPHINX_BUILD_wxWidgets)
 	endif()
 
 	FetchContent_MakeAvailable(wxWidgets)
-	target_link_libraries(emsphinx_wx INTERFACE propgrid html core base)
+	if(APPLE AND NOT wxBUILD_SHARED)
+		# Build only the linked libraries and keep wx-config, headers and
+		# static archives out of the application install.
+		set_property(DIRECTORY "${wxwidgets_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+	endif()
+	if(TARGET wx::propgrid)
+		target_link_libraries(emsphinx_wx INTERFACE wx::propgrid wx::html wx::core wx::base)
+	else()
+		target_link_libraries(emsphinx_wx INTERFACE propgrid html core base)
+	endif()
 else()
 	find_package(wxWidgets REQUIRED COMPONENTS propgrid html core base)
 	if(TARGET wxWidgets::wxWidgets)

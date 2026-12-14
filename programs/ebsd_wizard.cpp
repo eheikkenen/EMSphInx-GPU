@@ -71,6 +71,10 @@ END_EVENT_TABLE()
 bool MyApp::OnInit() {
 	// wxWidgets has already parsed the GUI command line.
 	char programName[] = "EMSphInxEBSD";
+#ifdef __WXMAC__
+	// Keep the bundle's capitalization in the native Hide and Quit commands.
+	SetAppDisplayName(programName);
+#endif
 	char* runtimeArgs[] = {programName, nullptr};
 	char** runtimeArgv = runtimeArgs;
 	int runtimeArgc = 1;
