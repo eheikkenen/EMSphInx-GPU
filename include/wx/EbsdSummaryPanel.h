@@ -158,7 +158,7 @@ class EbsdSummaryPanel : public ValidityPanel {
 
 		void setInputs(std::vector<std::string> mp, wxString pf, wxString aux) {
 			wxArrayString arr;
-			for(const std::string& str : mp) arr.Add(str);
+			for(const std::string& str : mp) arr.Add(wxString::FromUTF8(str));
 			m_propMP     ->SetValue(WXVARIANT(arr));
 			m_propPatFile->SetValue(WXVARIANT(pf ));
 			m_propPatDset->SetValue(WXVARIANT(aux));
@@ -181,8 +181,8 @@ class EbsdSummaryPanel : public ValidityPanel {
 			setPctr(nml.pctr[0], nml.pctr[1], nml.pctr[2], nml.ven);
 			setImPrc(nml.circRad, nml.gausBckg, nml.nRegions);
 			setTltDlt(nml.thetac, nml.delta);
-			setInputs(nml.masterFiles, nml.patFile, nml.patName);
-			setOutputs(nml.dataFile, nml.vendorFile, nml.ipfName, nml.qualName);
+			setInputs(nml.masterFiles, wxString::FromUTF8(nml.patFile), wxString::FromUTF8(nml.patName));
+			setOutputs(wxString::FromUTF8(nml.dataFile), wxString::FromUTF8(nml.vendorFile), wxString::FromUTF8(nml.ipfName), wxString::FromUTF8(nml.qualName));
 		}
 
 		bool updateNamelist(emsphinx::ebsd::Namelist* nml) const {
@@ -223,7 +223,7 @@ class EbsdSummaryPanel : public ValidityPanel {
 			bool sameMp = arr.GetCount() == nml->masterFiles.size();
 			if(sameMp) {
 				for(size_t i = 0; i < arr.GetCount(); i++) {
-					if(nml->masterFiles[i] != arr[i].ToStdString()) {
+					if(nml->masterFiles[i] != arr[i].ToStdString(wxConvUTF8)) {
 						sameMp = false;
 						break;
 					}
@@ -232,16 +232,16 @@ class EbsdSummaryPanel : public ValidityPanel {
 			if(!sameMp) {
 				chg = true;
 				nml->masterFiles.clear();
-				for(size_t i = 0; i < arr.GetCount(); i++) nml->masterFiles.push_back(arr[i].ToStdString());
+				for(size_t i = 0; i < arr.GetCount(); i++) nml->masterFiles.push_back(arr[i].ToStdString(wxConvUTF8));
 			}
 			
-			vStr  = m_propPatFile->DoGetValue().GetString().ToStdString(); if(vStr != nml->patFile) {chg = true; nml->patFile = vStr;}
-			vStr  = m_propPatDset->DoGetValue().GetString().ToStdString(); if(vStr != nml->patName) {chg = true; nml->patName = vStr;}
+			vStr  = m_propPatFile->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->patFile) {chg = true; nml->patFile = vStr;}
+			vStr  = m_propPatDset->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->patName) {chg = true; nml->patName = vStr;}
 
-			vStr = m_propDatafile->DoGetValue().GetString().ToStdString(); if(vStr != nml->dataFile  ) {chg = true; nml->dataFile   = vStr;}
-			vStr = m_propVenFile ->DoGetValue().GetString().ToStdString(); if(vStr != nml->vendorFile) {chg = true; nml->vendorFile = vStr;}
-			vStr = m_propIpf     ->DoGetValue().GetString().ToStdString(); if(vStr != nml->ipfName   ) {chg = true; nml->ipfName    = vStr;}
-			vStr = m_propQual    ->DoGetValue().GetString().ToStdString(); if(vStr != nml->qualName  ) {chg = true; nml->qualName   = vStr;}
+			vStr = m_propDatafile->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->dataFile  ) {chg = true; nml->dataFile   = vStr;}
+			vStr = m_propVenFile ->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->vendorFile) {chg = true; nml->vendorFile = vStr;}
+			vStr = m_propIpf     ->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->ipfName   ) {chg = true; nml->ipfName    = vStr;}
+			vStr = m_propQual    ->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->qualName  ) {chg = true; nml->qualName   = vStr;}
 
 			vLong = m_propThd  ->DoGetValue().GetLong(); if(vLong !=  nml->nThread  ) {chg = true;  nml->nThread   = vLong;}
 			vLong = m_propBatSz->DoGetValue().GetLong(); if(vLong !=  nml->batchSize) {chg = true;  nml->batchSize = vLong;}

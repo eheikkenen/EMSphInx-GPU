@@ -1,0 +1,42 @@
+EMSphInx @EMSPHINX_RELEASE_VERSION@   @backend@   @platform@ @arch@
+Build @EMSPHINX_GIT_HASH@
+
+First scan
+----------
+Copy the entire example folder to a writable location. Keep the input
+data subfolder with index.nml. The example uses six synthetic patterns
+and the nickel master included in the EMSphInx source.
+
+Windows     Extract the ZIP and open bin\EMSphInxEBSD.exe.
+Ubuntu      Install the DEB with APT and launch EMSphInx from the app
+            menu. The example is in /usr/share/emsphinx/example.
+macOS       Drag EMSphInxEBSD.app to Applications. Copy the example
+            from the disk image before ejecting it.
+
+Choose File > Open, select the copied index.nml and click Start.
+The first scan can spend time planning transforms. The output is a
+3 by 2 map. Check for indexed scan.h5, indexed scan.ang, ipf.png and
+quality.png beside the namelist. The small reference.h5 file contains
+expected results for automated comparison. Use a fresh copy to repeat
+the test without replacing previous results.
+
+Master patterns
+---------------
+@master_instructions@
+
+Command line
+------------
+From the copied example folder, run IndexEBSD index.nml using the
+installed executable or its full path. Run IndexEBSD --version to
+identify the build. The desktop resolves relative paths from the
+namelist folder. The CLI uses its current working directory.
+
+The CUDA edition requests GPU correlation by default. Use a supported
+NVIDIA GPU and a current driver. Set EMSPHINX_GPU_DEBUG=1 for CLI
+diagnostics and look for "GPU cross-correlation assembly path active".
+Use the separate CPU build on systems without NVIDIA hardware.
+
+This preview is for testing. See licenses for the included notices.
+EMSphInx is distributed under the GNU GPL without warranty. FFTW uses
+the GNU GPL. Other components retain their own licenses. Source and
+dependency archives accompany the local test packages.

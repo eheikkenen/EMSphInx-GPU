@@ -54,6 +54,7 @@
 #include <wx/panel.h>
 #include <wx/rearrangectrl.h>
 #include <wx/progdlg.h>
+#include <wx/stdpaths.h>
 
 #include "wx/ValidityPanel.h"
 #include "wx/MasterFileList.hpp"
@@ -74,6 +75,7 @@ class MasterPatternSelectPanel : public ValidityPanel {
 	wxBitmapButton * m_btnDir  ;
 	wxSearchCtrl   * m_mpSearch;
 	MasterFileList * m_libLst  ;
+	wxString bundledFolder;
 
 	wxArrayString m_hidNames;//hidden patterns from known master pattern list (not matching current sort)
 
@@ -86,6 +88,7 @@ class MasterPatternSelectPanel : public ValidityPanel {
 	void KnownChecked   ( wxListEvent   & event );//move bottom box items to top box on tick
 	void BrowseClicked  ( wxCommandEvent& event );//search for new master pattern files
 	void DirClicked     ( wxCommandEvent& event );//add a folder of files to the bottom box
+	size_t addFolder(const wxString& path);
 
 	protected:
 
@@ -196,19 +199,16 @@ void MasterPatternSelectPanel::DirClicked     ( wxCommandEvent& event ) {
 	wxDirDialog openDirDlg(this, _("Add Master Pattern Folder"), wxEmptyString, wxDD_DIR_MUST_EXIST);
 	if(openDirDlg.ShowModal() == wxID_CANCEL) return;
 
-	//get list of sht files and convert to vector<wxString>
-	wxArrayString files;
-	std::vector<wxString> vFiles;
-	wxDir::GetAllFiles(openDirDlg.GetPath(), &files, "*.sht", wxDIR_DIRS | wxDIR_FILES);
-	vFiles.reserve(files.GetCount());
-	for(const wxString& str : files) vFiles.push_back(str);
-
-	//add files and show dialog with result
-	const size_t num = AddPatternFiles(vFiles);
-	if(0 == num) {
+	if(0 == addFolder(openDirDlg.GetPath())) {
 		wxMessageDialog msgDlg(this, "no new *.sht files found", "Error Adding Files");
 		msgDlg.ShowModal();
 	}
+}
+
+size_t MasterPatternSelectPanel::addFolder(const wxString& path) {
+	wxArrayString files;
+	wxDir::GetAllFiles(path, &files, "*.sht", wxDIR_DIRS | wxDIR_FILES);
+	return AddPatternFiles(std::vector<wxString>(files.begin(), files.end()));
 }
 
 //@brief : check if the panel is currently valid
@@ -232,13 +232,19 @@ std::vector<wxString> MasterPatternSelectPanel::getLibrary() const {
 	std::vector<wxString> sel = m_selLst->getAllFiles();
 	std::vector<wxString> knw = m_libLst->getAllFiles();
 	knw.insert(knw.end(), sel.begin(), sel.end());
+	// Avoid persisting hundreds of installation paths when the app moves.
+	if(!bundledFolder.empty()) {
+		knw.erase(std::remove_if(knw.begin(), knw.end(), [&](const wxString& path) {
+			return path.StartsWith(bundledFolder);
+		}), knw.end());
+	}
 	return knw;
 }
 
 std::vector<std::string> MasterPatternSelectPanel::getSelected() const {
 	std::vector<wxString> sel = m_selLst->getAllFiles();
 	std::vector<std::string> ret;
-	for(const wxString& str : sel) ret.push_back(str.ToStdString());
+	for(const wxString& str : sel) ret.push_back(str.ToStdString(wxConvUTF8));
 	return ret;
 }
 
@@ -289,6 +295,29 @@ MasterPatternSelectPanel::MasterPatternSelectPanel( wxWindow* parent, wxWindowID
 	hSizerKwn->Add( m_btnDel, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 5 );
 	hSizerKwn->Add( m_btnFlt, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 5 );
 	hSizerKwn->Add( 0       , 0, 1, wxEXPAND                    , 5 );
+#ifdef EMSPHINX_BUNDLE_MASTERS
+	wxFileName folder(wxStandardPaths::Get().GetExecutablePath());
+	folder.RemoveLastDir(); // bin or Contents/MacOS
+#ifdef __WXMAC__
+	folder.AppendDir("Resources");
+#elif !defined(_WIN32)
+	folder.AppendDir("share");
+	folder.AppendDir("emsphinx");
+#endif
+	folder.AppendDir("SHTdatabase");
+	folder.AppendDir("EBSD");
+	bundledFolder = folder.GetPathWithSep();
+	if(wxDirExists(bundledFolder)) {
+		auto* load = new wxButton(sbLibMP->GetStaticBox(), wxID_ANY, _("Load bundled"));
+		load->SetToolTip(_("Add the bundled EBSD master patterns to the searchable library"));
+		load->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+			if(!addFolder(bundledFolder)) {
+				wxMessageBox(_("No new master patterns found."), _("Bundled patterns"), wxOK, this);
+			}
+		});
+		hSizerKwn->Add(load, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 5);
+	}
+#endif
 	hSizerKwn->Add( m_btnDir, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 5 );
 
 	this->SetSizer( bMP );
@@ -354,7 +383,7 @@ size_t MasterPatternSelectPanel::AddPatternFiles(const std::vector<wxString>& li
 	dlg.Show();
 	for(size_t i = 0; i < lib.size(); ++i ) {
 		if (!dlg.Update(i)) break;//cancelled
-		if(m_libLst->HasItem(lib[i])) continue;//don't create duplicate entries
+		if(m_libLst->HasItem(lib[i]) || m_selLst->HasItem(lib[i])) continue;
 		if(m_libLst->AddItem(MasterFile(lib[i]), false)) ++count;
 	}
 	return count;

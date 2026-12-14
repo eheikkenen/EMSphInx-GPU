@@ -39,8 +39,8 @@ If an old build directory has `EMSPHINX_FFTW_D=OFF`, pass
 `-UEMSPHINX_FFTW_D` once when reconfiguring.
 
 For a manual CPU build, use CMake 3.17 or newer and a C++17 compiler.
-Source archives without Git metadata report the branch as `archive` and
-revision as `unknown`. CMake downloads SHTfile and builds FFTW and HDF5
+Source snapshots made with `git archive` retain the revision. Other copies
+without Git metadata report `archive:unknown`. CMake downloads SHTfile and builds FFTW and HDF5
 by default. The CPU build needs no GPU toolkit. Keep separate build
 directories for different compilers and backends.
 
@@ -205,8 +205,10 @@ batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
 See the [desktop guide](documentation/emsphinxebsd.rst) for the wizard,
 namelist fields and indexing workflow. Run a command-line tool without
 arguments to print its usage. `MasterXcorr` predicts pseudo-symmetry.
-The [packaging plan](documentation/packaging.md) describes local staging
-and the remaining work for distributable builds.
+The [packaging guide](documentation/packaging.md) covers versioned desktop
+builds, the six-pattern example and the bundled [EBSD master patterns](https://github.com/EMsoft-org/SHTdatabase).
+In the wizard, choose **Load bundled** on the Master Pattern Selection page
+to search the database offline.
 
 To build the local guide with Sphinx, run
 `python -m sphinx -M html documentation documentation/_build -W` from

@@ -89,7 +89,7 @@ class EbsdNamelistWizard : public ValidityWizard
 			switch(event.GetOldSelection()) {//what page are we leaving
 				case 0://pattern load
 					if(!m_patLoadPan->LoadImages()) event.Veto();//make sure patterns are valid before allowing page turn
-					nml.patFile = m_patLoadPan->getFile().ToStdString();
+					nml.patFile = m_patLoadPan->getFile().ToStdString(wxConvUTF8);
 					nml.patName = m_patLoadPan->getAux();
 					nml.patDims[0] = m_patLoadPan->getW();
 					nml.patDims[1] = m_patLoadPan->getH();
@@ -125,10 +125,10 @@ class EbsdNamelistWizard : public ValidityWizard
 					nml.bw     = m_idxPrmPan->getBw  ();
 					nml.normed = m_idxPrmPan->getNorm();
 					nml.refine = m_idxPrmPan->getRef ();
-					nml.dataFile   = m_idxPrmPan->getDataFile  ();
-					nml.vendorFile = m_idxPrmPan->getVendorFile();
-					nml.ipfName    = m_idxPrmPan->getIpfFile   ();
-					nml.qualName   = m_idxPrmPan->getCiFile    ();
+					nml.dataFile   = m_idxPrmPan->getDataFile  ().ToStdString(wxConvUTF8);
+					nml.vendorFile = m_idxPrmPan->getVendorFile().ToStdString(wxConvUTF8);
+					nml.ipfName    = m_idxPrmPan->getIpfFile   ().ToStdString(wxConvUTF8);
+					nml.qualName   = m_idxPrmPan->getCiFile    ().ToStdString(wxConvUTF8);
 				break;
 
 				case 5://ebsd summary
@@ -143,7 +143,7 @@ class EbsdNamelistWizard : public ValidityWizard
 
 		void PatternFileChanged(wxFileDirPickerEvent& event) {
 			//search for associated scan file and use to populate subsequent pages
-			nml.patFile = m_patLoadPan->getFile().ToStdString();
+			nml.patFile = m_patLoadPan->getFile().ToStdString(wxConvUTF8);
 			nml.patName = m_patLoadPan->getAux();
 			std::shared_ptr< std::vector<float> > ciMap = std::make_shared< std::vector<float> >();
 			std::shared_ptr< std::vector<float> > iqMap = std::make_shared< std::vector<float> >();
@@ -233,7 +233,7 @@ EbsdNamelistWizard::~EbsdNamelistWizard() {
 
 void EbsdNamelistWizard::setNamelist(emsphinx::ebsd::Namelist& n) {
 	//set pattern file
-	wxFileName fn(n.patFile);
+	wxFileName fn(wxString::FromUTF8(n.patFile));
 	m_patLoadPan->setAux(n.patName);
 	m_patLoadPan->SetFile(fn);
 	if(!m_patLoadPan->hasW()) m_patLoadPan->setW(n.patDims[0]);
@@ -261,10 +261,10 @@ void EbsdNamelistWizard::setNamelist(emsphinx::ebsd::Namelist& n) {
 	m_idxPrmPan->setBw        (n.bw                  );
 	m_idxPrmPan->setNorm      (n.normed              );
 	m_idxPrmPan->setRef       (n.refine              );
-	m_idxPrmPan->setDataFile  (n.opath + n.dataFile  );
-	m_idxPrmPan->setVendorFile(n.opath + n.vendorFile);
-	m_idxPrmPan->setIpfFile   (n.opath + n.ipfName   );
-	m_idxPrmPan->setCiFile    (n.opath + n.qualName  );
+	m_idxPrmPan->setDataFile  (wxString::FromUTF8(n.opath + n.dataFile));
+	m_idxPrmPan->setVendorFile(wxString::FromUTF8(n.opath + n.vendorFile));
+	m_idxPrmPan->setIpfFile   (wxString::FromUTF8(n.opath + n.ipfName));
+	m_idxPrmPan->setCiFile    (wxString::FromUTF8(n.opath + n.qualName));
 
 	nml = n;
 }

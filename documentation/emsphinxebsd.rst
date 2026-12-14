@@ -13,8 +13,8 @@ The main window consists of a menu bar (top), live indexing result (left), index
 
 Indexer initialization may take several minutes on the first run as Fourier transforms are being planned. To preplan DFTs use Menu |tri| Tools |tri| Build Wisdom.
 
-On macOS, the app resolves relative input and output paths from the folder
-containing the namelist. Save As writes the resolved paths. The status bar
+The app resolves relative input and output paths from the folder
+containing the namelist. Save As writes the resolved paths. On macOS the status bar
 shows which file the app is checking. If access times out or macOS denies
 access, check for a system prompt or use **Select Files** to choose the
 referenced files, then retry. Selecting files in this dialog leaves the
@@ -300,6 +300,14 @@ checkbox (macOS or Linux only) or double clicking.
 
 Master Pattern Library
 ************************************
+
+In desktop packages that include the `EMsoft SHTdatabase <https://github.com/EMsoft-org/SHTdatabase>`_,
+click **Load bundled** to add the 600 EBSD masters to the searchable list.
+Search for **alpha-titanium** or **beta-Titanium**, for example, and select
+the entry matching the accelerating voltage of the scan. The library
+includes 10, 15, 20, 25 and 30 kV. Bundled entries are loaded on demand
+each time you use the wizard. Your own files remain in the saved library.
+Please cite the references identified by the masters you use.
 
 All previously used master patterns that aren't currently in the
 'Indexing Master Patterns' box are listed here. Master patterns can be

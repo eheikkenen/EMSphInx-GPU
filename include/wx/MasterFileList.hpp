@@ -35,6 +35,7 @@
 #ifndef _MASTERFILELIST_H_
 #define _MASTERFILELIST_H_
 
+#include <filesystem>
 #include <wx/listctrl.h>
 
 #include "PeriodicTablePanel.h"
@@ -563,7 +564,7 @@ bool MasterFile::read() {
 			try {
 				//read file and make sure it is an EBSD master pattern spectra
 				sht::File file;
-				std::ifstream is(pth.ToStdString(), std::ios::in | std::ios::binary);
+				std::ifstream is(std::filesystem::u8path(pth.ToStdString(wxConvUTF8)), std::ios::in | std::ios::binary);
 				file.read(is);
 				if(sht::Modality::EBSD != file.header.modality()) return false;//some other type of master pattern
 
@@ -579,15 +580,15 @@ bool MasterFile::read() {
 					std::string xSyb = xtal.symb.substr(0, xtal.structSymLen());
 					if(!xFrm.empty()) {
 						if(!frm.IsEmpty()) frm += '+';
-						frm += xFrm;
+						frm += wxString::FromUTF8(xFrm);
 					}
 					if(!xNam.empty()) {
 						if(!nam.IsEmpty()) nam += '+';
-						nam += xNam;
+						nam += wxString::FromUTF8(xNam);
 					}
 					if(!xSyb.empty()) {
 						if(!syb.IsEmpty()) syb += '+';
-						syb += xSyb;
+						syb += wxString::FromUTF8(xSyb);
 					}
 
 					for(const sht::AtomData& at : xtal.atoms) {

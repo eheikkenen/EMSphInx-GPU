@@ -40,6 +40,7 @@ project(EMSphInx)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(EMSPHINX_RELEASE_VERSION "" CACHE STRING "Desktop package version, for example 0.3.0-preview.1")
 
 ################################
 #       package options        #
@@ -131,10 +132,28 @@ if(Git_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
 	execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
 		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE EMSPHINX_GIT_HASH
 		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+	execute_process(COMMAND "${GIT_EXECUTABLE}" log -1 --format=%ct
+		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE EMSPHINX_GIT_TIME
+		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 endif()
 if(NOT EMSPHINX_GIT_BRANCH OR NOT EMSPHINX_GIT_HASH)
 	set(EMSPHINX_GIT_BRANCH archive)
 	set(EMSPHINX_GIT_HASH unknown)
+	file(STRINGS "${PROJECT_SOURCE_DIR}/packaging/revision.txt" revision LIMIT_COUNT 1)
+	if(revision MATCHES "^([0-9a-f]+) ([0-9]+)$")
+		set(EMSPHINX_GIT_HASH "${CMAKE_MATCH_1}")
+		set(EMSPHINX_GIT_TIME "${CMAKE_MATCH_2}")
+	endif()
+endif()
+if(EMSPHINX_RELEASE_VERSION)
+	if(NOT EMSPHINX_RELEASE_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+(-[a-z0-9.]+)?$")
+		message(FATAL_ERROR "Use a numeric release version with an optional suffix such as 0.3.0-preview.1")
+	endif()
+	if(NOT EMSPHINX_BUILD_GUIS OR NOT EMSPHINX_GIT_TIME)
+		message(FATAL_ERROR "Desktop packages require a GUI preset and a Git checkout or git archive with revision.txt")
+	endif()
+	string(REGEX REPLACE "-.*" "" EMSPHINX_VERSION_NUMBER "${EMSPHINX_RELEASE_VERSION}")
+	set(EMSPHINX_GIT_BRANCH "${EMSPHINX_RELEASE_VERSION}")
 endif()
 target_compile_definitions(emsphinx_headers INTERFACE
 	EMSPHINX_GIT_HASH=${EMSPHINX_GIT_HASH} EMSPHINX_GIT_BRANCH=${EMSPHINX_GIT_BRANCH})
@@ -240,4 +259,7 @@ else()
 	message(FATAL_ERROR "couldn't determine OS for package building")
 endif()
 
+if(EMSPHINX_RELEASE_VERSION)
+	include(packaging/Desktop.cmake)
+endif()
 include(CPack)

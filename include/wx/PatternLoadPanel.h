@@ -414,8 +414,8 @@ void PatternLoadPanel::FileChanged( wxFileDirPickerEvent& event ) {
 	ClearInfo();
 	if(wxFileExists(getFile())) {
 		//get aux path for hdf files
-		if(H5::H5File::isHdf5(getFile().ToStdString().c_str())) {
-			std::vector<std::string> auxPaths = emsphinx::ebsd::PatternFile::SearchH5(getFile().ToStdString());
+		if(H5::H5File::isHdf5(getFile().ToStdString(wxConvUTF8).c_str())) {
+			std::vector<std::string> auxPaths = emsphinx::ebsd::PatternFile::SearchH5(getFile().ToStdString(wxConvUTF8));
 			std::sort(auxPaths.begin(), auxPaths.end());
 
 			//now we have all viable datasets, make sure we have at least 1 choice
@@ -444,7 +444,7 @@ void PatternLoadPanel::FileChanged( wxFileDirPickerEvent& event ) {
 		int w, h;
 		uint64_t num;
 		emsphinx::ImageSource::Bits bits;
-		emsphinx::ebsd::PatternFile::GetFileDims(getFile().ToStdString(), w, h, bits, num, aux);
+		emsphinx::ebsd::PatternFile::GetFileDims(getFile().ToStdString(wxConvUTF8), w, h, bits, num, aux);
 
 		//most pattern files have everything we need
 		if(w > 0 && h > 0 && num > 0) {
@@ -488,7 +488,7 @@ bool PatternLoadPanel::LoadImages() {
 	if(!dlg.Pulse()) return false;//we don't know how long setting up the input file will take (but it should be pretty fast for most types)
 	try {
 		//if this takes too long we should put it in a thread and call Pulse periodically to keep program responsive
-		pat = emsphinx::ebsd::PatternFile::Read(getFile().ToStdString(), aux, getW(), getH());
+		pat = emsphinx::ebsd::PatternFile::Read(getFile().ToStdString(wxConvUTF8), aux, getW(), getH());
 		if(NULL == pat.get()) throw std::runtime_error("failed to read patterns (nullptr)\n");
 	} catch (std::exception& e) {
 		wxMessageDialog msgDlg(this, e.what(), "Error Reading Patterns");

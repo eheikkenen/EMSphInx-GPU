@@ -236,26 +236,22 @@ void IndexingFrame::loadNamelist() {
 	if(opDlg.ShowModal() == wxID_CANCEL) return;//cancel
 
 	// Keep the displayed settings intact on a failed or cancelled load.
-	startWorker(Activity::Load, [this, path = opDlg.GetPath().ToStdString()] {
+	startWorker(Activity::Load, [this, path = opDlg.GetPath().ToStdString(wxConvUTF8)] {
 		checkAccess(path);
-		std::ifstream input(path);
+		const auto namelist = std::filesystem::u8path(path);
+		std::ifstream input(namelist);
 		if(!input) throw std::runtime_error("Cannot open namelist: " + path);
 		std::string text((std::istreambuf_iterator<char>(input)), {});
-#ifdef __WXMAC__
 		// Resolve relative entries without changing the process directory.
-		const auto folder = std::filesystem::path(path).parent_path();
+		const auto folder = namelist.parent_path();
 		auto resolve = [&](std::string& file) {
-			if(!file.empty()) file = (folder / file).string();
+			if(!file.empty()) file = (folder / std::filesystem::u8path(file)).u8string();
 		};
-#endif
 		warnings = loaded.from_string(text, [&](auto& scan) {
-#ifdef __WXMAC__
 			resolve(scan.scanFile);
-#endif
 			checkAccess(scan.scanFile);
 			return scan.readScanFile();
 		});
-#ifdef __WXMAC__
 		// Keep resolved inputs independent if the user picks a replacement file.
 		loaded.ipath.clear();
 		resolve(loaded.patFile);
@@ -263,10 +259,12 @@ void IndexingFrame::loadNamelist() {
 		for(auto& file : loaded.masterFiles) resolve(file);
 		// Display the actual destinations, including any relative opath.
 		for(auto* file : {&loaded.dataFile, &loaded.vendorFile, &loaded.ipfName, &loaded.qualName}) {
-			if(!file->empty()) *file = (folder / (loaded.opath + *file)).string();
+			if(!file->empty()) {
+				*file = loaded.opath + *file;
+				resolve(*file);
+			}
 		}
 		loaded.opath.clear();
-#endif
 		return !stopRequested;
 	});
 }
@@ -275,7 +273,7 @@ void IndexingFrame::loadNamelist() {
 void IndexingFrame::saveNamelist() {
 	wxFileDialog svDlg(this, _("Save Namelist file"), "", "", "Namelist files (*.nml)|*.nml", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
 	if(svDlg.ShowModal() == wxID_CANCEL) return;//cancel
-	std::ofstream os(svDlg.GetPath().ToStdString());
+	std::ofstream os(std::filesystem::u8path(svDlg.GetPath().ToStdString(wxConvUTF8)));
 	os << nml.to_string();
 }
 
@@ -373,7 +371,7 @@ void IndexingFrame::loadWisdom() {
 	wxFileDialog opDlg(this, _("Import Wisdom file"), "", "", "", wxFD_OPEN|wxFD_FILE_MUST_EXIST);
 	if(opDlg.ShowModal() == wxID_CANCEL) return;//cancel
 	try {
-		fft::loadWisdom<double>(opDlg.GetPath().ToStdString().c_str());
+		fft::loadWisdom<double>(opDlg.GetPath().ToStdString(wxConvUTF8).c_str());
 	} catch (std::exception& e) {
 		wxMessageDialog msgDlg(this, e.what(), "Error Importing Wisdom");
 		msgDlg.ShowModal();
@@ -385,7 +383,7 @@ void IndexingFrame::saveWisdom() {
 	wxFileDialog svDlg(this, _("Export Wisdom file"), "", "", "", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
 	if(svDlg.ShowModal() == wxID_CANCEL) return;//cancel
 	try {
-		fft::saveWisdom<double>(svDlg.GetPath().ToStdString().c_str());
+		fft::saveWisdom<double>(svDlg.GetPath().ToStdString(wxConvUTF8).c_str());
 	} catch (std::exception& e) {
 		wxMessageDialog msgDlg(this, e.what(), "Error Exporting Wisdom");
 		msgDlg.ShowModal();
@@ -510,7 +508,7 @@ void IndexingFrame::sht2im() {
 
 	try {
 		//read in the master spectrum and reconstruct square legendre projection
-		emsphinx::MasterSpectra<double> spec(opDlg.GetPath().ToStdString());
+		emsphinx::MasterSpectra<double> spec(opDlg.GetPath().ToStdString(wxConvUTF8));
 		const size_t dim = spec.getBw() + (spec.getBw() % 2 == 0 ? 3 : 2);
 		emsphinx::MasterPattern<double> mp(dim);
 		mp.lyt = emsphinx::square::Layout::Legendre;
@@ -538,17 +536,17 @@ void IndexingFrame::sht2im() {
 			//select location to save north/south hemisphere
 			wxFileDialog svDlgNh(this, _("Output File"), "", "", "scalable vector graphics (*.svg)|*.svg", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
 			if(svDlgNh.ShowModal() == wxID_CANCEL) return;//cancel
-			nh.getHemi(true).write(svDlgNh.GetPath().ToStdString());
+			nh.getHemi(true).write(svDlgNh.GetPath().ToStdString(wxConvUTF8));
 		} else {//hemispheres are different
 			//select location to save north hemisphere
 			wxFileDialog svDlgNh(this, _("Northern Hemisphere"), "", "", "scalable vector graphics (*.svg)|*.svg", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
 			if(svDlgNh.ShowModal() == wxID_CANCEL) return;//cancel
-			nh.getHemi(true).write(svDlgNh.GetPath().ToStdString());
+			nh.getHemi(true).write(svDlgNh.GetPath().ToStdString(wxConvUTF8));
 
 			//select location to save north hemisphere
 			wxFileDialog svDlgSh(this, _("Southern Hemisphere"), "", "", "scalable vector graphics (*.svg)|*.svg", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
 			if(svDlgSh.ShowModal() == wxID_CANCEL) return;//cancel
-			nh.getHemi(false).write(svDlgSh.GetPath().ToStdString());
+			nh.getHemi(false).write(svDlgSh.GetPath().ToStdString(wxConvUTF8));
 		}
 	} catch (std::exception& e) {
 		wxMessageDialog msgDlg(this, e.what(), "Error Creating Diagram");
@@ -608,7 +606,7 @@ void IndexingFrame::showRefs(const bool force) {
 	// The menu can be used before indexing, when none of the master files
 	// have been authorized yet. Keep these reads off the event thread too.
 	std::vector<std::string> masters;
-	for(const auto& file : m_sumPan->getMP()) masters.push_back(file.ToStdString());
+	for(const auto& file : m_sumPan->getMP()) masters.push_back(file.ToStdString(wxConvUTF8));
 	startWorker(Activity::Citations, [this, masters = std::move(masters)] {
 		std::string doi, crystals;
 		for(const auto& path : masters) {
@@ -790,7 +788,7 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 			if(files.ShowModal() == wxID_OK) {
 				wxArrayString paths;
 				files.GetPaths(paths);
-				for(const auto& path : paths) access.selected(path.ToStdString());
+				for(const auto& path : paths) access.selected(path.ToStdString(wxConvUTF8));
 			}
 		}
 #endif

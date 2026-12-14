@@ -50,8 +50,12 @@ using emsphinx::ebsd::Namelist;
 void printSettings(const char* program, const Namelist& nml, const IndexingData<double>& idxData) {
 	std::cout << '\n' << std::boolalpha;
 	std::cout << "Running program \"" << program << "\"\n";
+#ifndef EMSPHINX_DESKTOP_PACKAGE
 	std::cout << "\tCompiled From        : " << __FILE__ << '\n';
 	std::cout << "\tGit Branch           : " << emsphinx::GitBranch << '\n';
+#else
+	std::cout << "\tDesktop edition      : " << EMSPHINX_DESKTOP_PACKAGE << '\n';
+#endif
 	std::cout << "\tCommit Hash          : " << emsphinx::GitHash << '\n';
 	std::cout << "\tVersion String       : " << emsphinx::Version << '\n';
 #if defined(EMSPHINX_USE_KOKKOS)
@@ -142,10 +146,23 @@ void printProfile(const emsphinx::Indexer<double>::StageStats& st) {
 
 int main(int argc, char* argv[]) {
 	try {
+		if(argc == 2 && std::string(argv[1]) == "--version") {
+			std::cout << "IndexEBSD " << emsphinx::Version
+#ifdef EMSPHINX_USE_CUFFT
+			          << " CUDA\n";
+#else
+			          << " CPU\n";
+#endif
+			return EXIT_SUCCESS;
+		}
+#if defined(EMSPHINX_DESKTOP_PACKAGE) && defined(EMSPHINX_USE_CUFFT)
+		ex_set_default_env("EMSPHINX_GPU_COMPUTE", "1");
+#endif
 		emsphinx::Runtime runtime(argc, argv);
 		if(argc != 2) {
 			std::cout << "usage: " << argv[0] << " input.nml\n"
-			          << "       " << argv[0] << " -t  (generate IndexEBSD.nml)\n";
+			          << "       " << argv[0] << " -t  (generate IndexEBSD.nml)\n"
+			          << "       " << argv[0] << " --version\n";
 			return EXIT_FAILURE;
 		}
 

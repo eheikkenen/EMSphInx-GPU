@@ -82,9 +82,15 @@ bool MyApp::OnInit() {
 	char* runtimeArgs[] = {programName, nullptr};
 	char** runtimeArgv = runtimeArgs;
 	int runtimeArgc = 1;
+#if defined(EMSPHINX_DESKTOP_PACKAGE) && defined(EMSPHINX_USE_CUFFT)
+	ex_set_default_env("EMSPHINX_GPU_COMPUTE", "1");
+#endif
 	runtime.emplace(runtimeArgc, runtimeArgv);
 
 	frame = new IndexingFrame(nullptr);
+#ifdef EMSPHINX_DESKTOP_PACKAGE
+	frame->SetTitle("EMSphInx (" EMSPHINX_DESKTOP_PACKAGE ")");
+#endif
 #ifndef __APPLE__
 	frame->SetIcon(wxICON(sphinx));
 #endif

@@ -70,6 +70,11 @@ if(EMSPHINX_BUILD_GUIS)
 		if(NOT bundle_revision MATCHES "^[0-9]+$")
 			set(bundle_revision 1)
 		endif()
+		set(bundle_version "0.0.${bundle_revision}")
+		if(EMSPHINX_RELEASE_VERSION)
+			set(bundle_version "${EMSPHINX_VERSION_NUMBER}")
+			set(bundle_revision "${EMSPHINX_GIT_TIME}")
+		endif()
 		target_sources(EMSphInxEBSD PRIVATE "${icon_dir}/sphinx.icns")
 		set_source_files_properties("${icon_dir}/sphinx.icns" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 		set_target_properties(EMSphInxEBSD PROPERTIES
@@ -77,7 +82,7 @@ if(EMSPHINX_BUILD_GUIS)
 			MACOSX_BUNDLE_GUI_IDENTIFIER "org.emsoft.EMSphInxEBSD"
 			MACOSX_BUNDLE_ICON_FILE "sphinx.icns"
 			MACOSX_BUNDLE_BUNDLE_VERSION "${bundle_revision}"
-			MACOSX_BUNDLE_SHORT_VERSION_STRING "0.0.${bundle_revision}"
+			MACOSX_BUNDLE_SHORT_VERSION_STRING "${bundle_version}"
 			MACOSX_BUNDLE_LONG_VERSION_STRING "${EMSPHINX_GIT_HASH}"
 			MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_LIST_DIR}/MacOSXBundleInfo.plist.in")
 	elseif(WIN32)

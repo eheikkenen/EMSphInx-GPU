@@ -60,6 +60,15 @@ Confirm the applicable terms for those exact files before redistribution.
   An alternative is to direct users to the official Microsoft runtime
   installer when the runtime is missing.
 
-The current test archives do not contain a complete release source and
-notice set. Avoid including private scans or master patterns without
-separate permission to distribute them.
+## Master patterns and example data
+
+The preview includes the EBSD portion of [SHTdatabase at 7d41f76](https://github.com/EMsoft-org/SHTdatabase/tree/7d41f7617fe0d1a3947b8fa3ef73072b90b011e4/EBSD).
+Keep its [BSD 3-Clause license](https://github.com/EMsoft-org/SHTdatabase/blob/7d41f7617fe0d1a3947b8fa3ef73072b90b011e4/LICENSE),
+README and citation guidance alongside the files. This permission covers
+the upstream database. Check the provenance of any additional masters
+separately. The example uses the nickel master from the EMSphInx repository
+and six synthetic patterns. Keep private scans out of the packages.
+
+The desktop packaging rules stage notices for the bundled dependencies.
+Before publishing, check the notices and matching source archives against
+the actual binaries and the toolchain used for each platform.

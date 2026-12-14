@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=EMSphInx
+Comment=Index electron backscatter diffraction patterns
+Exec=EMSphInxEBSD
+Icon=emsphinx
+Terminal=false
+Type=Application
+Categories=Science;Education;
