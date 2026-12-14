@@ -36,6 +36,8 @@
 #define _IDX_FRAME_H
 
 #include <atomic>
+#include <filesystem>
+#include <functional>
 #include <shared_mutex>
 #include <thread>
 
@@ -59,6 +61,9 @@
 #include <wx/progdlg.h>
 #include <wx/msgdlg.h>
 
+#ifdef __WXMAC__
+#include "MacFileAccess.h"
+#endif
 #include "ImagePanel.h"
 #include "EbsdSummaryPanel.h"
 #include "EbsdNamelistWizard.h"
@@ -82,6 +87,20 @@ class IndexingFrame : public wxFrame {
 	private:
 		std::thread                  idxThd ;//thread for indexing
 		std::atomic<bool> stopRequested{false};
+		bool closing = false;
+		enum class Activity { Load, Index, Citations };
+		Activity activity = Activity::Index;
+		emsphinx::ebsd::Namelist loaded;
+		std::string warnings, references;
+		wxString previousStatus;
+		void displayRefs();
+#ifdef __WXMAC__
+		emsphinx::mac::FileAccess access;
+#endif
+		void checkAccess(const std::string& path, bool output = false);
+		void setBusy(bool busy);
+		void startWorker(Activity next, std::function<bool()> work);
+		void post(int status, const wxString& message);
 		std::shared_mutex previewMutex;
 		emsphinx::ebsd::Namelist     nml    ;//namelist
 		wxImage                      imOrig ;//original image (e.g. iq)
@@ -90,6 +109,8 @@ class IndexingFrame : public wxFrame {
 		enum IdxStatus {
 			IdxError = -  1,
 			IdxExit  = -  2,
+			IdxMessage = -3,
+			IdxAccess = -4,
 			IdxCmplt =  101,
 		};
 
@@ -129,31 +150,8 @@ class IndexingFrame : public wxFrame {
 		}
 
 		//@brief: action for indexing thread updates
-		void OnThread(wxCommandEvent& event) {
-			const int status = event.GetInt();
-			const bool done = status == IdxCmplt || status == IdxExit || status == IdxError;
-			if(done) {
-				idxThd.join();
-				m_menubar->EnableTop(0, true);
-				m_menubar->EnableTop(1, true);
-				m_sumPan->EnableEditing(true);
-				m_btn->SetLabel("Start");
-				m_btn->Enable(true);
-			} else if(stopRequested) {
-				return; // An update was already queued when the user pressed Stop.
-			}
-
-			m_statBar->SetStatusText(event.GetString());
-			m_prog->SetValue(done ? (status == IdxCmplt ? 100 : 0) : status);
-			{
-				std::unique_lock<std::shared_mutex> lock(previewMutex);
-				m_imPan->setImage(imPaint);
-			}
-			m_imPan->Refresh();
-			m_imPan->paintNow();
-			if(status == IdxCmplt) showRefs(false);
-			if(status == IdxError) wxMessageBox(event.GetString(), "Error Indexing", wxOK | wxICON_ERROR, this);
-		}
+		void OnThread(wxCommandEvent& event);
+		void OnClose(wxCloseEvent& event);
 
 	public:
 		//@brief: load settings from a namelist file
@@ -207,6 +205,7 @@ class IndexingFrame : public wxFrame {
 };
 
 BEGIN_EVENT_TABLE(IndexingFrame, wxFrame)
+    EVT_CLOSE(IndexingFrame::OnClose)
     EVT_COMMAND(wxID_ANY, wxEVT_IndexingThread, IndexingFrame::OnThread)
 END_EVENT_TABLE()
 
@@ -236,21 +235,40 @@ void IndexingFrame::loadNamelist() {
 	wxFileDialog opDlg(this, _("Load Namelist file"), "", "", "Namelist files (*.nml)|*.nml", wxFD_OPEN|wxFD_FILE_MUST_EXIST);
 	if(opDlg.ShowModal() == wxID_CANCEL) return;//cancel
 
-	//read nml and parse
-	try {
-		std::ifstream is(opDlg.GetPath().ToStdString());//open file
-		std::string str((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());//read entire thing into string
-		std::string warning = nml.from_string(str);//parse namelist
-		m_sumPan->setNamelist(nml);
-		if(!warning.empty()) {//display any warnings
-			wxMessageDialog msgDlg(this, "unused parameters: " + warning, "Warnings Parsing Namelist");
-			msgDlg.ShowModal();//make sure user sees message (since it will be overwritten with "Indexing Stopped")
+	// Keep the displayed settings intact on a failed or cancelled load.
+	startWorker(Activity::Load, [this, path = opDlg.GetPath().ToStdString()] {
+		checkAccess(path);
+		std::ifstream input(path);
+		if(!input) throw std::runtime_error("Cannot open namelist: " + path);
+		std::string text((std::istreambuf_iterator<char>(input)), {});
+#ifdef __WXMAC__
+		// Resolve relative entries without changing the process directory.
+		const auto folder = std::filesystem::path(path).parent_path();
+		auto resolve = [&](std::string& file) {
+			if(!file.empty()) file = (folder / file).string();
+		};
+#endif
+		warnings = loaded.from_string(text, [&](auto& scan) {
+#ifdef __WXMAC__
+			resolve(scan.scanFile);
+#endif
+			checkAccess(scan.scanFile);
+			return scan.readScanFile();
+		});
+#ifdef __WXMAC__
+		// Keep resolved inputs independent if the user picks a replacement file.
+		loaded.ipath.clear();
+		resolve(loaded.patFile);
+		resolve(loaded.pSymFile);
+		for(auto& file : loaded.masterFiles) resolve(file);
+		// Display the actual destinations, including any relative opath.
+		for(auto* file : {&loaded.dataFile, &loaded.vendorFile, &loaded.ipfName, &loaded.qualName}) {
+			if(!file->empty()) *file = (folder / (loaded.opath + *file)).string();
 		}
-	} catch (std::exception& e) {
-		nml.clear();
-		wxMessageDialog msgDlg(this, e.what(), "Error Reading Namelist");
-		msgDlg.ShowModal();//make sure user sees message (since it will be overwritten with "Indexing Stopped")
-	}
+		loaded.opath.clear();
+#endif
+		return !stopRequested;
+	});
 }
 
 //@brief: save the current settings to a namelist file
@@ -586,47 +604,48 @@ website: https://www.cmu.edu/cttec/");
 //@brief      : run the references
 //@param force: should the references be shown even if the dialog was previously silenced
 void IndexingFrame::showRefs(const bool force) {
-	const std::string silFil = getUserAppDataDir() + "silenced";//flag file for silencing
-	const bool silenced = wxFileExists(silFil);
-	if(force || !silenced) {
-		//start with references from software
-		std::string refs = "indexing:\n" + emsphinx::references::LentheIdx
-		                 + "\nmaster pattern file format:\n" + emsphinx::references::LentheFile
-		                 + "\npsuedo-symmetry:\n" + emsphinx::references::LenthePS;
-
-		//accumulate references from selected master pattern files
-		wxArrayString mpList = m_sumPan->getMP();
-		std::string acmDoi, acmXtal;
-		for(size_t i = 0; i < mpList.GetCount(); i++) {
-			std::ifstream is(mpList[i].ToStdString(), std::ios::in | std::ios::binary);//open file for reading
-			if(is) {//file actually exists
-				//read file and get file level doi
-				sht::File file;
-				file.read(is);
-				std::string doi = file.header.doi.substr(0, file.header.doiLen());
-				if(!doi.empty()) acmDoi += doi + '\n';//accumulate doi
-
-				//now loop over crystals getting structure references
-				for(const sht::CrystalData& xtal : file.mpData.xtals) {
-					std::string xref = xtal.refs.substr(0, xtal.refsLen());
-					if(!xref.empty()) acmXtal += xref + '\n';//accumulate doi
-				}
+	if(!force && wxFileExists(getUserAppDataDir() + "silenced")) return;
+	// The menu can be used before indexing, when none of the master files
+	// have been authorized yet. Keep these reads off the event thread too.
+	std::vector<std::string> masters;
+	for(const auto& file : m_sumPan->getMP()) masters.push_back(file.ToStdString());
+	startWorker(Activity::Citations, [this, masters = std::move(masters)] {
+		std::string doi, crystals;
+		for(const auto& path : masters) {
+			if(stopRequested) return false;
+			try {
+				checkAccess(path);
+			} catch(const std::system_error& error) {
+				if(error.code() == std::errc::no_such_file_or_directory) continue;
+				throw;
 			}
+			std::ifstream input(path, std::ios::binary);
+			if(!input) continue;
+			sht::File file;
+			file.read(input);
+			if(file.header.doiLen()) doi += file.header.doi.substr(0, file.header.doiLen()) + '\n';
+			for(const auto& crystal : file.mpData.xtals)
+				if(crystal.refsLen()) crystals += crystal.refs.substr(0, crystal.refsLen()) + '\n';
 		}
+		references = "indexing:\n" + emsphinx::references::LentheIdx
+		           + "\nmaster pattern file format:\n" + emsphinx::references::LentheFile
+		           + "\npseudo-symmetry:\n" + emsphinx::references::LenthePS;
+		if(!doi.empty()) references += "\nmaster patterns:\n" + doi;
+		if(!crystals.empty()) references += "\ncrystal structures:\n" + crystals;
+		return !stopRequested;
+	});
+}
 
-		//add file SHT file references
-		if(!acmDoi .empty()) refs += "\nmaster patterns:\n" + acmDoi;
-		if(!acmXtal.empty()) refs += "\ncrystal structures:\n" + acmXtal;
-
-		//show references
-		BibtexDialog bDlg(refs, this);
-		bDlg.Silence(silenced);
-		bDlg.ShowModal();
-		if(bDlg.Silence() && !silenced) {// unsilenced --> silenced
-			std::ofstream os(silFil);
-		} else if(!bDlg.Silence() && silenced) {// silenced --> unsilenced
-			remove(silFil.c_str());
-		}
+void IndexingFrame::displayRefs() {
+	const std::string silFil = getUserAppDataDir() + "silenced";
+	const bool silenced = wxFileExists(silFil);
+	BibtexDialog dialog(references, this);
+	dialog.Silence(silenced);
+	dialog.ShowModal();
+	if(dialog.Silence() && !silenced) {
+		std::ofstream os(silFil);
+	} else if(!dialog.Silence() && silenced) {
+		remove(silFil.c_str());
 	}
 }
 
@@ -635,6 +654,146 @@ void IndexingFrame::showHelp() {
 	if(!wxLaunchDefaultBrowser("https://emsphinx.readthedocs.io/")) {
 		wxMessageDialog msgDlg(this, "Please visit https://emsphinx.readthedocs.io/ for documentation", "Error Launching Browser");
 		msgDlg.ShowModal();
+	}
+}
+
+void IndexingFrame::post(int status, const wxString& message) {
+	auto* event = new wxCommandEvent(wxEVT_IndexingThread);
+	event->SetInt(status);
+	event->SetString(message);
+	wxQueueEvent(this, event);
+}
+
+void IndexingFrame::checkAccess(const std::string& path, bool output) {
+#ifdef __WXMAC__
+	if(path.empty()) return;
+	post(IdxMessage, "Checking access to " + wxString::FromUTF8(path));
+	if(!access.check(path, output, stopRequested)) throw emsphinx::ebsd::SetupCancelled{};
+#endif
+}
+
+void IndexingFrame::setBusy(bool busy) {
+	// File commands can replace the preview, Tools changes FFTW state,
+	// and Citations reads the master files.
+	for(size_t i = 0; i < m_menubar->GetMenuCount(); ++i) m_menubar->EnableTop(i, !busy);
+	m_sumPan->EnableEditing(!busy);
+	m_btn->SetLabel(busy ? "Stop" : "Start");
+	m_btn->Enable(true);
+}
+
+void IndexingFrame::startWorker(Activity next, std::function<bool()> work) {
+	activity = next;
+	setBusy(true);
+	previousStatus = m_statBar->GetStatusText();
+	if(activity != Activity::Citations) m_prog->SetValue(0);
+	switch(activity) {
+		case Activity::Load: m_statBar->SetStatusText("Reading Namelist"); break;
+		case Activity::Index: m_statBar->SetStatusText("Initializing Indexers"); break;
+		case Activity::Citations: m_statBar->SetStatusText("Reading Citations"); break;
+	}
+	stopRequested = false;
+	try {
+		idxThd = std::thread([this, work = std::move(work)] {
+			try {
+				// Finish cleanup (including staging) before queuing completion.
+				if(work()) return post(IdxCmplt, "");
+			} catch(const emsphinx::ebsd::SetupCancelled&) {
+				// Same UI transition as cancellation during indexing.
+			} catch(const H5::Exception& error) {
+				return post(IdxError, error.getDetailMsg());
+#ifdef __WXMAC__
+			} catch(const std::system_error& error) {
+				const auto code = error.code();
+				const bool denied = code == std::errc::permission_denied || code == std::errc::operation_not_permitted
+				                 || code == std::errc::timed_out;
+				return post(denied ? IdxAccess : IdxError, wxString::FromUTF8(error.what()));
+#endif
+			} catch(const std::exception& error) {
+				return post(IdxError, error.what());
+			} catch(...) {
+				return post(IdxError, "Unexpected worker failure");
+			}
+			post(IdxExit, "");
+		});
+	} catch(const std::exception& error) {
+		setBusy(false);
+		m_statBar->SetStatusText("Unable to start worker");
+		wxMessageBox(error.what(), "Unable to start worker", wxOK | wxICON_ERROR, this);
+	}
+}
+
+void IndexingFrame::OnClose(wxCloseEvent& event) {
+	if(idxThd.joinable() && event.CanVeto()) {
+		closing = true;
+		stopIdx();
+		event.Veto(); // Keep processing events until the worker releases the preview.
+	} else {
+		event.Skip();
+	}
+}
+
+void IndexingFrame::OnThread(wxCommandEvent& event) {
+	const int status = event.GetInt();
+	const bool done = status == IdxCmplt || status == IdxExit || status == IdxError || status == IdxAccess;
+	if(done) {
+		idxThd.join();
+		if(closing) {
+			Close();
+			return;
+		}
+		setBusy(false);
+	} else if(stopRequested) {
+		return;
+	}
+
+	if(!done) m_statBar->SetStatusText(event.GetString());
+	if(status == IdxMessage) return;
+	if(activity == Activity::Index) {
+		m_prog->SetValue(done ? (status == IdxCmplt ? 100 : 0) : status);
+		{
+			std::unique_lock<std::shared_mutex> lock(previewMutex);
+			m_imPan->setImage(imPaint);
+		}
+		m_imPan->Refresh();
+		m_imPan->paintNow();
+	}
+	if(!done) return;
+	if(activity == Activity::Citations) m_statBar->SetStatusText(previousStatus);
+	if(status == IdxCmplt) {
+		if(activity == Activity::Citations) return displayRefs();
+		if(activity == Activity::Index) {
+			m_statBar->SetStatusText("Indexing Complete");
+			return showRefs(false);
+		}
+		nml = std::move(loaded);
+		m_sumPan->setNamelist(nml);
+		m_statBar->SetStatusText("Namelist Loaded");
+		if(!warnings.empty()) wxMessageBox("Unused parameters: " + warnings, "Namelist Warnings", wxOK, this);
+	} else if(status == IdxExit) {
+		if(activity == Activity::Load) m_statBar->SetStatusText("Load Cancelled");
+		if(activity == Activity::Index) m_statBar->SetStatusText("Indexing Stopped");
+	} else if(status == IdxError) {
+		if(activity != Activity::Citations) m_statBar->SetStatusText(event.GetString());
+		const wxString title = activity == Activity::Index ? "Error Indexing" :
+		                       activity == Activity::Load ? "Error Reading Namelist" : "Error Reading Citations";
+		wxMessageBox(event.GetString(), title, wxOK | wxICON_ERROR, this);
+#ifdef __WXMAC__
+	} else if(status == IdxAccess) {
+		if(activity != Activity::Citations) m_statBar->SetStatusText("File access unavailable");
+		wxMessageDialog prompt(this, event.GetString() +
+			"\n\nCheck for a macOS permission prompt or select the files named in the namelist, then retry. "
+			"Selecting files will not change the indexing settings.", "File Access", wxYES_NO | wxICON_WARNING);
+		prompt.SetYesNoLabels("Select Files…", "Cancel");
+		if(prompt.ShowModal() == wxID_YES) {
+			wxFileDialog files(this, "Select the referenced files to allow access", "", "", wxFileSelectorDefaultWildcardStr,
+			                   wxFD_OPEN | wxFD_FILE_MUST_EXIST | wxFD_MULTIPLE);
+			if(files.ShowModal() == wxID_OK) {
+				wxArrayString paths;
+				files.GetPaths(paths);
+				for(const auto& path : paths) access.selected(path.ToStdString());
+			}
+		}
+#endif
 	}
 }
 
@@ -663,47 +822,34 @@ void IndexingFrame::startIdx() {
 	// Keep the RGB storage stable until the last worker has stopped.
 	imPaint = imOrig.Copy();
 	auto* pixels = reinterpret_cast<char*>(imPaint.GetData());
-	m_menubar->EnableTop(0, false); // File commands can replace the scan and its image.
-	m_menubar->EnableTop(1, false); // Tools can change FFTW planning state.
-	m_btn->SetLabel("Stop");
-	m_prog->SetValue(0);
-	m_statBar->SetStatusText("Initializing Indexers");
-	stopRequested = false;
-
-	idxThd = std::thread([this, settings = nml, pixels] {
-		auto post = [this](int status, const wxString& message) {
-			auto* event = new wxCommandEvent(wxEVT_IndexingThread);
-			event->SetInt(status);
-			event->SetString(message);
-			wxQueueEvent(this, event);
+	startWorker(Activity::Index, [this, settings = nml, pixels] {
+		settings.sanityCheck();
+#ifdef __WXMAC__
+		for(const auto& file : settings.masterFiles) checkAccess(file);
+		checkAccess(settings.pSymFile);
+		checkAccess(settings.patFile);
+		for(const auto* file : {&settings.vendorFile, &settings.ipfName, &settings.qualName, &settings.dataFile})
+			if(!file->empty()) checkAccess(settings.opath + *file, true);
+		post(IdxMessage, "Initializing Indexers");
+#endif
+		emsphinx::ebsd::RunOptions options;
+		options.interval = std::chrono::milliseconds(250);
+		options.stop = &stopRequested;
+		emsphinx::ebsd::IndexingData<double> scan(settings, pixels, &previewMutex, options);
+		options.progress = [&](const emsphinx::ebsd::IndexingProgress& progress) {
+			std::ostringstream text;
+			Timer::Timer::PrintSeconds(progress.seconds, text);
+			text << " elapsed, ";
+			if(progress.completed) {
+				Timer::Timer::PrintSeconds(progress.remaining(), text);
+				text << " remaining";
+			} else {
+				text << "estimating time remaining";
+			}
+			text << " (" << std::fixed << std::setprecision(2) << progress.rate() << " pat/s)";
+			post(std::min(100, int(progress.fraction() * 100 + 0.5)), text.str());
 		};
-		try {
-			emsphinx::ebsd::IndexingData<double> scan(settings, pixels, &previewMutex);
-			emsphinx::ebsd::RunOptions options;
-			options.interval = std::chrono::milliseconds(250);
-			options.stop = &stopRequested;
-			options.progress = [&](const emsphinx::ebsd::IndexingProgress& progress) {
-				std::ostringstream text;
-				Timer::Timer::PrintSeconds(progress.seconds, text);
-				text << " elapsed, ";
-				if(progress.completed) {
-					Timer::Timer::PrintSeconds(progress.remaining(), text);
-					text << " remaining";
-				} else {
-					text << "estimating time remaining";
-				}
-				text << " (" << std::fixed << std::setprecision(2) << progress.rate() << " pat/s)";
-				post(std::min(100, int(progress.fraction() * 100 + 0.5)), text.str());
-			};
-			if(scan.run(options).cancelled) post(IdxExit, "Indexing Stopped");
-			else post(IdxCmplt, "Indexing Complete");
-		} catch(const H5::Exception& error) {
-			post(IdxError, error.getDetailMsg());
-		} catch(const std::exception& error) {
-			post(IdxError, error.what());
-		} catch(...) {
-			post(IdxError, "Unexpected failure during indexing");
-		}
+		return !scan.run(options).cancelled;
 	});
 }
 

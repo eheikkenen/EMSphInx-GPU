@@ -28,5 +28,11 @@
 	<string>NSApplication</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Read the scan and master files named in your indexing settings and save results in Documents.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Read the scan and master files named in your indexing settings and save results in Downloads.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Read the scan and master files named in your indexing settings and save results on the Desktop.</string>
 </dict>
 </plist>

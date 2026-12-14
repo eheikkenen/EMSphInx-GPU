@@ -13,6 +13,18 @@ The main window consists of a menu bar (top), live indexing result (left), index
 
 Indexer initialization may take several minutes on the first run as Fourier transforms are being planned. To preplan DFTs use Menu |tri| Tools |tri| Build Wisdom.
 
+On macOS, the app resolves relative input and output paths from the folder
+containing the namelist. Save As writes the resolved paths. The status bar
+shows which file the app is checking. If access times out or macOS denies
+access, check for a system prompt or use **Select Files** to choose the
+referenced files, then retry. Selecting files in this dialog leaves the
+indexing settings unchanged. The output folder must exist and be writable.
+
+Use **Stop** to cancel a file check or indexing run. A running transform
+or write may need to finish first. The app discards cancelled work before
+publishing results. Once replacement of the output files starts, the app
+finishes that operation.
+
 The main window is split into 3 primary sections as seen in the screenshot below: live indexing result (left), `Parameter Summary Panel`_ (right), and status bar (bottom)
 
 .. image:: images/emsphinxebsd/main_win.png

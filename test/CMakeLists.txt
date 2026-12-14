@@ -84,6 +84,11 @@ endforeach()
 # TestDict and TestDiag are standalone tools, not self-checking tests.
 set(unit_tests TestEBSP TestPattern TestWigner TestSquare TestXCorr TestBase64 TestLinAlg TestThread
                TestTimer TestColor TestNML TestFFT TestOptions TestRot TestQuat TestSym TestPos TestHM TestIndexingRun TestOutputFiles)
+if(APPLE)
+    add_executable(TestMacFileAccess mac_file_access.cpp)
+    target_link_libraries(TestMacFileAccess PRIVATE emsphinx_headers)
+    list(APPEND unit_tests TestMacFileAccess)
+endif()
 foreach(target IN LISTS unit_tests)
     # Each test can generate its own FFTW wisdom and temporary data.
     set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${target}")
