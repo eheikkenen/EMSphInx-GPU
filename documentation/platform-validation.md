@@ -206,8 +206,13 @@ CUDA presets and selected Kokkos CUDA checks ran on an NVIDIA device.
 The multi-configuration Release build also passed focused tests in a
 build path with spaces. The four 12-pattern titanium comparisons
 (two masters, CPU and CUDA) had zero phase, angle, score or image
-quality differences. Interactive indexing on native desktops remains
-part of the platform handoff.
+quality differences.
+
+After integrating the Windows fixes at `e701454`, Linux passed all
+22 tests in each CPU preset and 27 in each CUDA preset, plus the
+11 Python tests. Both staged GUI applications opened and exited normally.
+This run used the native CUDA build and installed wxWidgets. The Windows
+run below covers the newer cuFFT headers and bundled wxWidgets on CMake 4.
 
 ### Windows x64 results
 
@@ -215,7 +220,7 @@ Phase 9 ran on `platform/windows` at `1f4f0fc`, based on
 `refactor/indexebsd-core` at `a6f8b3a`. The host ran Windows 11 Pro 26H2
 (build 26300) on an AMD Ryzen 9 9950X. CMake 4.3.1-msvc1 used the Visual
 Studio 17 2022 x64 generator, MSVC 19.44.35219 and SDK 10.0.26100.0.
-The CUDA builds used an RTX 4090 (SM 8.9), driver 621.47, CUDA 13.1.115,
+The CUDA builds used SM 8.9, driver 621.47, CUDA 13.1.115,
 cuFFT 12.1.0 and `CMAKE_CUDA_ARCHITECTURES=native`.
 
 Separate build trees reused pinned sources for SHTfile `e49ad6b`,
