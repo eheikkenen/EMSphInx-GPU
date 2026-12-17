@@ -1,6 +1,9 @@
 add_executable(compare_ebsd compare_ebsd.cpp)
 set_target_properties(compare_ebsd PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
 add_executable(ebsd_fixtures fixtures.cpp)
+# Timing tool for the Newton refinement kernels, not a self-checking test.
+add_executable(BenchRefine bench_refine.cpp)
+target_link_libraries(BenchRefine PRIVATE EMSphInx::indexing)
 foreach(target IN ITEMS compare_ebsd ebsd_fixtures)
     target_link_libraries(${target} PRIVATE emsphinx_headers emsphinx_hdf5)
 endforeach()
@@ -32,3 +35,4 @@ if(EMSPHINX_FFTW_D)
         add_index_test(TestIndexEBSDCUDA 1)
     endif()
 endif()
+

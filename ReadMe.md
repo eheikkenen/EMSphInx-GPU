@@ -56,6 +56,10 @@ runs can take longer while FFTW plans transforms.
 - Bundled FFTW defaults to portable instructions. Enable
   `-DEMSPHINX_FFTW_SIMD=ON` for x86 SSE/SSE2 and optionally
   `-DEMSPHINX_FFTW_AVX2=ON` when every target CPU supports AVX2.
+- EMSphInx code also defaults to portable instructions. Set
+  `-DEMSPHINX_CPU_ARCH=AVX2` or `AVX512` when every target CPU supports
+  them, or `native` with GCC and Clang. Newton refinement benefits most.
+  Results match the default build because multiplies and adds stay separate.
 - For the desktop application, add `-DEMSPHINX_BUILD_GUIS=ON` and build the
   `EMSphInxEBSD` target. Use `-DEMSPHINX_BUILD_wxWidgets=OFF` with installed
   wxWidgets development libraries including HTML and property grid support.
@@ -184,6 +188,9 @@ batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
 
 ### Runtime configuration
 
+- `EMSPHINX_REFINE_TABLE` (default: `0`): set `1` to refine with the original
+  kernel, which builds a full Wigner d table at each rotation. The default
+  kernel runs the recursion alongside the sums and agrees to rounding.
 - `EMSPHINX_OMP_AFFINITY_DEFAULTS` (default: `1`): set `0` to disable EMSphInx defaults for `OMP_PROC_BIND` and `OMP_PLACES`.
 - `XDG_DATA_HOME` (optional): overrides FFTW wisdom location (helpful if `~/.local/share/fftw*.wisdom` is corrupted).
 - `OMP_PROC_BIND` / `OMP_PLACES` (optional): OpenMP affinity controls. If unset, EMSphInx tools default to `OMP_PROC_BIND=spread` and `OMP_PLACES=threads` (unless `EMSPHINX_OMP_AFFINITY_DEFAULTS=0`).

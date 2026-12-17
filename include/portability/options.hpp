@@ -29,6 +29,7 @@ struct RuntimeOptions {
     const bool gpuBackproject;
     const bool profileStages;
     const bool ompAffinityDefaults;
+    const bool tableRefine;
     const int gpuThreadsPerBlock;
     const double batchScale;
 
@@ -49,6 +50,7 @@ struct RuntimeOptions {
         gpuBackproject(isOne(lookup("EMSPHINX_GPU_BACKPROJECT"))),
         profileStages(isOne(lookup("EMSPHINX_PROFILE_STAGES"))),
         ompAffinityDefaults(!isZero(lookup("EMSPHINX_OMP_AFFINITY_DEFAULTS"))),
+        tableRefine(isOne(lookup("EMSPHINX_REFINE_TABLE"))),
         gpuThreadsPerBlock(threadsPerBlock(lookup("EMSPHINX_GPU_TPB"))),
         batchScale(autoBatchScale(lookup("EMSPHINX_BATCH_SCALE"), computeBackend))
     {}

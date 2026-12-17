@@ -489,12 +489,69 @@ namespace emsphinx {
 			return true;
 		}
 
+		// The default refinement kernel runs the Wigner recursion alongside the
+		// sums. Compare it with the original table kernel, including rotations
+		// near the beta = 0 and pi degeneracies and both chain types.
+		template <typename Real>
+		bool testRefinementKernels(std::ostream& os) {
+			const Real pi = emsphinx::Constants<Real>::pi;
+			const Real tol = std::numeric_limits<Real>::epsilon() * Real(1e5);
+			for(size_t bw : {9u, 16u, 41u}) {
+				Correlator<Real> table(bw), lanes(bw);
+				table.setTableRefine(true);
+				lanes.setTableRefine(false);
+				for(size_t fold : {1u, 2u, 3u, 4u, 6u}) for(bool mirror : {true, false}) {
+					std::vector<std::complex<Real>> f, g, f2;
+					randomPair(bw, mirror, fold, f, g);
+					f2.resize(f.size());
+					std::transform(f.begin(), f.end(), f2.begin(), [](const std::complex<Real>& v) {return v * v * Real(0.5);});
+					for(Real beta : {-pi, Real(-2.4), Real(-0.8), Real(-1e-3), Real(0.02), pi / 2, Real(1.1), Real(3.12), pi - Real(1e-3)}) {
+						const Real eu[3] = {Real(0.21), beta, Real(-0.36)};
+						Real ja[3], ha[9], jb[3], hb[9];
+						const Real sa = table.derivatives(f.data(), g.data(), eu, ja, ha, bw, mirror, fold);
+						const Real sb = lanes.derivatives(f.data(), g.data(), eu, jb, hb, bw, mirror, fold);
+						const auto wa = table.windowSums(f.data(), f2.data(), g.data(), eu, mirror, fold);
+						const auto wb = lanes.windowSums(f.data(), f2.data(), g.data(), eu, mirror, fold);
+						const Real va = table.derivatives(f.data(), g.data(), eu, nullptr, nullptr, bw, mirror, fold, false);
+						const Real vb = lanes.derivatives(f.data(), g.data(), eu, nullptr, nullptr, bw, mirror, fold, false);
+						// Each group shares a scale so near-zero entries are judged against their neighbors.
+						// Beta derivatives carry factors of csc(beta) and csc(beta)^2, which amplify rounding
+						// differences near the degeneracies at 0 and pi.
+						const Real sinB = std::abs(std::sin(beta));
+						const Real cond = Real(1) + Real(1) / (sinB * sinB);
+						auto close = [](const Real* a, const Real* b, size_t n, Real tol) {
+							Real scale = 1, diff = 0;
+							for(size_t i = 0; i < n; ++i) {
+								if(!std::isfinite(a[i]) || !std::isfinite(b[i])) return std::isfinite(a[i]) == std::isfinite(b[i]);
+								scale = std::max(scale, std::abs(a[i]));
+								diff = std::max(diff, std::abs(a[i] - b[i]));
+							}
+							return diff <= tol * scale;
+						};
+						if(!close(&sa, &sb, 1, tol) || !close(ja, jb, 3, tol * cond) || !close(ha, hb, 9, tol * cond) ||
+						   !close(wa.data(), wb.data(), 2, tol) || !close(&va, &vb, 1, tol)) {
+							os << "Refinement kernels differ for bw " << bw << ", fold " << fold << ", mirror " << mirror << ", beta " << beta << '\n';
+							os.precision(17);
+							os << "score " << sa << ' ' << sb << "\njac";
+							for(int i = 0; i < 3; ++i) os << ' ' << ja[i] << '/' << jb[i];
+							os << "\nhes";
+							for(int i = 0; i < 9; ++i) os << ' ' << ha[i] << '/' << hb[i];
+							os << "\nwindow " << wa[0] << '/' << wb[0] << ' ' << wa[1] << '/' << wb[1] << "\nvalue " << va << '/' << vb << '\n';
+							return false;
+						}
+					}
+				}
+			}
+			return true;
+		}
+
 		//@brief   : run all spherical cross correlation test for a range of parameters
 		//@param os: location to write errors
 		//@return  : true / false if the tests pass/fail
 		template <typename Real> bool runTests(std::ostream& os) {
 			if(!testPolarNeighborhood(os) || !testInterpolatedScore<Real>(os) ||
-			   !testGridSelection<Real>(os) || !testCorrelationDerivatives<Real>(os)) return false;
+			   !testGridSelection<Real>(os) || !testCorrelationDerivatives<Real>(os) ||
+			   !testRefinementKernels<Real>(os)) return false;
 			//build tolerance and sizes
 			Real eps = std::cbrt(std::numeric_limits<float>::epsilon());//this is ~6e-6 degrees for double and 0.005 degrees for float
 			const std::vector<size_t> sizes = {
