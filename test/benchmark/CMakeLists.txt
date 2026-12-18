@@ -1,6 +1,9 @@
 add_executable(compare_ebsd compare_ebsd.cpp)
 set_target_properties(compare_ebsd PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
 add_executable(ebsd_fixtures fixtures.cpp)
+# Timing tool for the Newton refinement kernels, not a self-checking test.
+add_executable(BenchRefine bench_refine.cpp)
+target_link_libraries(BenchRefine PRIVATE EMSphInx::indexing)
 foreach(target IN ITEMS compare_ebsd ebsd_fixtures)
     target_link_libraries(${target} PRIVATE emsphinx_headers emsphinx_hdf5)
 endforeach()
@@ -12,7 +15,7 @@ add_test(NAME TestCompareEBSD COMMAND ${CMAKE_COMMAND}
 
 # Run the real CLI in an isolated directory. Resolve all executables through
 # their targets so this also works with Visual Studio configuration folders.
-function(add_index_test name gpu)
+function(add_index_test name gpu limit)
     set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${name}")
     file(MAKE_DIRECTORY "${work}/input data")
     configure_file("${PROJECT_SOURCE_DIR}/data/Ni {20kV 75.7deg}.sht"
@@ -23,10 +26,14 @@ function(add_index_test name gpu)
         "-Dcompare=$<TARGET_FILE:compare_ebsd>" "-Dgpu=${gpu}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/index.cmake" WORKING_DIRECTORY "${work}")
     set_tests_properties(${name} PROPERTIES ENVIRONMENT
-        "EMSPHINX_FFTW_CACHE_DIR=${work}/cache;EMSPHINX_USE_CUFFT=${gpu};EMSPHINX_GPU_COMPUTE=${gpu};EMSPHINX_GPU_DEBUG=${gpu};EMSPHINX_MIXED_SHT=0;EMSPHINX_GRID_SIDE=0;EMSPHINX_GPU_BACKPROJECT=0")
+        "EMSPHINX_FFTW_CACHE_DIR=${work}/cache;EMSPHINX_USE_CUFFT=${gpu};EMSPHINX_GPU_COMPUTE=${gpu};EMSPHINX_GPU_DEBUG=${gpu};EMSPHINX_MIXED_SHT=0;EMSPHINX_GRID_SIDE=0;EMSPHINX_GPU_BACKPROJECT=0;EMSPHINX_REFINE_CPU=${limit};EMSPHINX_REFINE_TABLE=0")
 endfunction()
 
-add_index_test(TestIndexEBSD 0)
+add_index_test(TestIndexEBSD 0 auto)
+if(TARGET emsphinx_refine)
+    add_index_test(TestIndexEBSDPortable 0 portable)
+    add_index_test(TestIndexEBSDAVX2Limit 0 avx2)
+endif()
 if(TARGET emsphinx_cuda)
-    add_index_test(TestIndexEBSDCUDA 1)
+    add_index_test(TestIndexEBSDCUDA 1 auto)
 endif()

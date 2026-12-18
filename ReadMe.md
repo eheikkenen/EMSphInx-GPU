@@ -64,6 +64,11 @@ runs can take longer while FFTW plans transforms.
 - Bundled FFTW defaults to portable instructions. Enable
   `-DEMSPHINX_FFTW_SIMD=ON` for x86 SSE/SSE2 and optionally
   `-DEMSPHINX_FFTW_AVX2=ON` when every target CPU supports AVX2.
+- Windows and Linux x64 builds include portable, AVX2 and AVX-512 CPU
+  refinement when the compiler supports them. Only the separate refinement
+  kernels use these flags. Keep the rest of the build, including FFTW,
+  portable for distribution. Use `-DEMSPHINX_REFINE_SIMD=OFF` for a
+  portable-only build. Apple Silicon uses the portable algorithm on ARM64.
 - For the desktop application, add `-DEMSPHINX_BUILD_GUIS=ON` and build the
   `EMSphInxEBSD` target. Use `-DEMSPHINX_BUILD_wxWidgets=OFF` with installed
   wxWidgets development libraries including HTML and property grid support.
@@ -193,6 +198,12 @@ batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
 
 ### Runtime configuration
 
+- The indexer reports the selected CPU refinement implementation. Selection
+  is automatic in both CPU and CUDA builds. Set `EMSPHINX_REFINE_CPU` to
+  `portable`, `avx2` or `avx512` to cap the instruction set for testing.
+  A cap can only lower the selection. Unsupported instructions are skipped.
+- Use `EMSPHINX_REFINE_TABLE=1` to compare with the original Wigner table
+  algorithm. The default computes the recurrence alongside the sums.
 - Set `EMSPHINX_FFTW_CACHE_DIR` to isolate FFTW plans on any platform.
   Otherwise the tools use the user's local application data directory.
   On Linux and macOS, `XDG_DATA_HOME` overrides the default data directory.

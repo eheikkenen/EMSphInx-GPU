@@ -66,6 +66,8 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 #else
 	std::cout << "\tFFT Backend          : FFTW\n";
 #endif
+	std::cout << "\tCPU refinement       : " << (!nml.refine ? "off" :
+		emsphinx::runtimeOptions().tableRefine ? "reference table" : emsphinx::sphere::detail::refineName()) << '\n';
 	const bool mixed = idxData.usesMixedSht();
 	std::cout << "\tPattern SHT precision: " << (mixed ? "float" : "double") << '\n';
 	if(!mixed && emsphinx::runtimeOptions().shtPrecision == emsphinx::ShtPrecision::Mixed) {

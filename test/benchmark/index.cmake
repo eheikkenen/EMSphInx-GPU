@@ -12,6 +12,11 @@ file(WRITE index.log "${log}\n${errors}")
 if(NOT status STREQUAL "0" OR NOT log MATCHES "Pattern SHT precision *: double")
     message(FATAL_ERROR "Double-precision indexing failed (${status})\n${log}\n${errors}")
 endif()
+if(NOT log MATCHES "CPU refinement *: (portable|AVX2|AVX-512)" OR
+   ("$ENV{EMSPHINX_REFINE_CPU}" STREQUAL "portable" AND NOT log MATCHES "CPU refinement *: portable") OR
+   ("$ENV{EMSPHINX_REFINE_CPU}" STREQUAL "avx2" AND log MATCHES "CPU refinement *: AVX-512"))
+    message(FATAL_ERROR "Unexpected CPU refinement selection\n${log}")
+endif()
 if(gpu AND (NOT "${log}${errors}" MATCHES "GPU cross-correlation assembly path active"
             OR "${log}${errors}" MATCHES "falling back to FFTW|assembly disabled|GPU pattern pipeline unavailable"))
     message(FATAL_ERROR "CUDA correlation did not complete\n${log}\n${errors}")

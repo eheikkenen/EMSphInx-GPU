@@ -36,6 +36,7 @@
 #define _SHT_XCORR_H_
 
 #include <array>
+#include <type_traits>
 #include <vector>
 #include <complex>
 #include <limits>
@@ -160,13 +161,33 @@ namespace emsphinx {
 				return evaluate<false, true>(flm, flm2, window, eu, nullptr, nullptr, bw, mirror, fold);
 			}
 
+			//@brief    : choose the refinement kernel
+			//@param use: true to build the full Wigner d table at each beta (original kernel),
+			//            false to run the recursion alongside the sums (default)
+			//@note     : both kernels agree to rounding, the table form is kept for validation
+			void setTableRefine(const bool use) {useTableRefine = use;}
+
 		private:
 			template<bool Derivatives, bool Pair>
 			std::array<Real, 2> evaluate(const std::complex<Real>* flm, const std::complex<Real>* flm2,
 			                             const std::complex<Real>* gln, const Real* eu, Real* jac, Real* hes,
-			                             size_t mBW, bool mirror, size_t fold);
+			                             size_t mBW, bool mirror, size_t fold) {
+				return useTableRefine ? evaluateTable<Derivatives, Pair>(flm, flm2, gln, eu, jac, hes, mBW, mirror, fold)
+				                      : evaluateLanes<Derivatives, Pair>(flm, flm2, gln, eu, jac, hes, mBW, mirror, fold);
+			}
+			template<bool Derivatives, bool Pair>
+			std::array<Real, 2> evaluateTable(const std::complex<Real>* flm, const std::complex<Real>* flm2,
+			                                  const std::complex<Real>* gln, const Real* eu, Real* jac, Real* hes,
+			                                  size_t mBW, bool mirror, size_t fold);
+			template<bool Derivatives, bool Pair>
+			std::array<Real, 2> evaluateLanes(const std::complex<Real>* flm, const std::complex<Real>* flm2,
+			                                  const std::complex<Real>* gln, const Real* eu, Real* jac, Real* hes,
+			                                  size_t mBW, bool mirror, size_t fold);
 			std::vector<std::complex<Real>> alphaPhase, gammaPhase;
 			std::vector<Real> betaScale;
+			std::vector<Real> halfPowers;//powers of cos(beta/2) and sin(beta/2)
+			std::vector<Real> laneWork;//per order scratch for evaluateLanes
+			bool useTableRefine;
 
 			protected:
 
@@ -350,6 +371,8 @@ namespace emsphinx {
 #include "wigner.hpp"
 #include "util/linalg.hpp"
 
+#include "sht/detail/refine_kernel.hpp"
+
 namespace emsphinx {
 
 	namespace sphere {
@@ -364,6 +387,10 @@ namespace emsphinx {
 			std::vector<              Real  > wigE;//lookup table for dTablePre
 			std::vector<              Real  > wigW;//lookup table for dTablePre
 			std::vector<              Real  > wigB;//lookup table for dTablePre
+			size_t                            lanes;    //bw rounded up to a whole number of SIMD vectors
+			std::vector<              Real  > rootJX;   //sqrt(j^2 - x^2) at [j * lanes + x] (zero for x >= j)
+			std::vector<              Real  > invRootJX;//1 / sqrt(j^2 - x^2) at [j * lanes + x] (zero for x >= j)
+			std::vector<              Real  > seedKM;   //sqrt((2k+1) / ((k+m+1) * (k-m+1))) at [k * bw + m] for m <= k
 
 			//@brief   : construct a set of constants for a given max bandwidth
 			//@param bw: maximum bandwidth of spherical harmonic to use in correlation (exclusive)
@@ -401,6 +428,23 @@ namespace emsphinx {
 		};
 
 		namespace detail {
+#if defined(EMSPHINX_REFINE_AVX2) || defined(EMSPHINX_REFINE_AVX512)
+			inline RefineISA refineISA() {
+				static const auto selected = detectRefinement(runtimeOptions().refineLimit);
+				return selected;
+			}
+#else
+			inline constexpr RefineISA refineISA() {return RefineISA::Portable;}
+#endif
+
+			inline const char* refineName() {
+				switch(refineISA()) {
+					case RefineISA::AVX512: return "AVX-512";
+					case RefineISA::AVX2: return "AVX2";
+					default: return "portable";
+				}
+			}
+
 			//@brief   : compute product of ab * cd and ad * conj(cd) without duplicate flops
 			//@param ab: first  complex number (a + bi)
 			//@param cd: second complex number (c + di)
@@ -446,11 +490,26 @@ namespace emsphinx {
 			wigD(bw * bw * bw),
 			wigE(bw * bw     ),
 			wigW(bw * bw * bw),
-			wigB(bw * bw * bw)
+			wigB(bw * bw * bw),
+			lanes((bw + 7) / 8 * 8),
+			rootJX(bw * lanes),
+			invRootJX(bw * lanes),
+			seedKM(bw * bw)
 		{
 			(void)fs;
 			wigner::dTable<Real>(bw, wigD.data(), true);
 			wigner::dTablePreBuild<Real>(bw, wigE.data(), wigW.data(), wigB.data());
+			for(size_t j = 0; j < bw; j++) {
+				for(size_t x = 0; x < j; x++) {
+					const Real r = std::sqrt(Real((j + x) * (j - x)));
+					rootJX   [j * lanes + x] = r;
+					invRootJX[j * lanes + x] = Real(1) / r;
+				}
+				for(size_t m = 0; m <= j; m++) {//same expression as wigner::a_km_*
+					const int64_t k = int64_t(j), mm = int64_t(m);
+					seedKM[j * bw + m] = std::sqrt( Real( 2*k+1 ) / ( (k+mm+1) * (k-mm+1) ) );
+				}
+			}
 			if constexpr(accelerator::supported<Real>) {
 				deviceWigD = accelerator::uploadWigner(wigD.data(), wigD.size());
 			}
@@ -458,6 +517,7 @@ namespace emsphinx {
 
 		template <typename Real>
 		Correlator<Real>::Correlator(const size_t bandWidth, size_t side) :
+			useTableRefine(runtimeOptions().tableRefine     ),
 			bw   (bandWidth                                 ),
 			sl   (2 * bw - 1                                ),
 			slP  (correlationSide(bw, side)                 ),
@@ -468,12 +528,12 @@ namespace emsphinx {
 			precomputeFmEnabled(runtimeOptions().precomputeFm),
 			gn   (bw                                        ),
 			nz0  (bwP                                       ),
-			nz1  (bwP                                       ),
-			dBeta(bw  * bw  * bw * 2                        )
+			nz1  (bwP                                       )
 		{}
 
 		template <typename Real>
 		Correlator<Real>::Correlator(const Correlator<Real>& rhs) :
+			useTableRefine(rhs.useTableRefine               ),
 			bw   (rhs.bw                                    ),
 			sl   (rhs.sl                                    ),
 			slP  (rhs.slP                                   ),
@@ -484,8 +544,7 @@ namespace emsphinx {
 			precomputeFmEnabled(rhs.precomputeFmEnabled     ),
 			gn   (rhs.gn.size()                             ),
 			nz0  (rhs.nz0.size()                            ),
-			nz1  (rhs.nz1.size()                            ),
-			dBeta(rhs.dBeta.size()                          )
+			nz1  (rhs.nz1.size()                            )
 		{}
 
 		template <typename Real>
@@ -1068,7 +1127,7 @@ namespace emsphinx {
 
 		template<typename Real>
 		template<bool Derivatives, bool Pair>
-		std::array<Real, 2> Correlator<Real>::evaluate(const std::complex<Real>* flm, const std::complex<Real>* flm2,
+		std::array<Real, 2> Correlator<Real>::evaluateTable(const std::complex<Real>* flm, const std::complex<Real>* flm2,
 		                                              const std::complex<Real>* gln, const Real* eu, Real* jac, Real* hes,
 		                                              size_t mBW, bool mirror, size_t fold) {
 			Real wrk[10] = {}; // correlation, gradient and upper Hessian entries
@@ -1093,6 +1152,10 @@ namespace emsphinx {
 			}
 			const size_t flmFold = std::max(size_t(1), std::min(mBW, fold));
 			// A failed Newton step can revisit a rotation for a score-only evaluation.
+			if(dBeta.size() != bw * bw * bw * 2) {//the table is only needed by this kernel
+				dBeta.resize(bw * bw * bw * 2);
+				betaKey = BetaKey{};
+			}
 			if(betaKey.bandwidth != mBW || betaKey.fold != flmFold ||
 			   betaKey.angle != beta || std::signbit(betaKey.angle) != nB) {
 				wigner::dTablePreRows(mBW, t, nB, dBeta.data(), xcLut->wigE.data(),
@@ -1191,6 +1254,81 @@ namespace emsphinx {
 				hes[6] = hes[2]; hes[7] = hes[5]; 
 			}
 			return {wrk[0], secondary};
+		}
+
+		// Newton refinement evaluates the correlation at an arbitrary rotation.
+		// Instead of building the full d^j_{m,n}(beta) table and then reading it
+		// back, run the three term recursion in degree j for every n at once and
+		// accumulate as each degree becomes available. Lanes are indexed by n so
+		// the inner loops are contiguous and independent. The recursion weights
+		// factor into products of sqrt(j^2 - x^2) for each order, so the only
+		// per-pattern tables are small. Results agree with evaluateTable to
+		// rounding: the summation order and the factored weights differ.
+		template<typename Real>
+		template<bool Derivatives, bool Pair>
+		std::array<Real, 2> Correlator<Real>::evaluateLanes(const std::complex<Real>* flm, const std::complex<Real>* flm2,
+		                                                   const std::complex<Real>* gln, const Real* eu, Real* jac, Real* hes,
+		                                                   size_t mBW, bool mirror, size_t fold) {
+			const int    B = static_cast<int>(mBW);
+			const size_t S = bw;//stride of spectra and lookup tables
+			detail::orderPhases(eu[0], mBW, alphaPhase);
+			detail::orderPhases(eu[2], mBW, gammaPhase);
+			//bring middle euler angle to [-pi,pi] for wigner calculations
+			Real beta = std::fmod(eu[1], emsphinx::Constants<Real>::pi2);
+			if(beta > emsphinx::Constants<Real>::pi)
+				beta -= emsphinx::Constants<Real>::pi2;
+			else if(beta < -emsphinx::Constants<Real>::pi)
+				beta += emsphinx::Constants<Real>::pi2;
+			const Real t  = std::cos(beta);
+			const bool nB = std::signbit(beta);
+			Real csc = 0;
+			if constexpr(Derivatives) {
+				csc = Real(1) / std::sqrt(Real(1) - t * t) * (nB ? -1 : 1);
+				betaScale.resize(mBW);
+				for(int j = 1; j < B; ++j) betaScale[j] = csc / j;
+			}
+
+			//recursion constants, see wigner::dTablePreRows
+			const bool isType0 = !std::signbit(t);
+			const Real tc  = Real(1) - t;
+			const Real tcN = Real(1) + t;
+			const Real c2  = std::sqrt(tcN / 2);
+			const Real s2  = std::sqrt(tc  / 2);
+			const Real t0  = isType0 ? tc : t  ;
+			const Real tN  = isType0 ? -t : tcN;
+			halfPowers.resize(4 * mBW);
+			Real* const pc2 = halfPowers.data();
+			Real* const ps2 = halfPowers.data() + 2 * mBW;
+			for(int i = 0; i < 2 * B; i++) {
+				pc2[i] = std::pow(c2, Real(i));
+				ps2[i] = std::pow(s2, Real(i));
+			}
+			const size_t L = xcLut->lanes;
+			// Align the first row as well as the stride to avoid split cache-line accesses.
+			constexpr size_t alignment = 64;
+			const size_t slots = detail::LaneSums<Real>::template scratchSize<Derivatives, Pair>(S, L);
+			laneWork.resize(slots + alignment / sizeof(Real));
+			void* data = laneWork.data();
+			size_t space = laneWork.size() * sizeof(Real);
+			auto* scratch = static_cast<Real*>(std::align(alignment, slots * sizeof(Real), data, space));
+			const detail::LaneSums<Real> job{
+				mBW, S, L, fold, mirror, nB, isType0, t, csc, t0, tN,
+				flm, flm2, gln, alphaPhase.data(), gammaPhase.data(),
+				pc2, ps2, betaScale.data(), xcLut->rootJX.data(), xcLut->invRootJX.data(),
+				xcLut->seedKM.data(), xcLut->wigE.data(), scratch, jac, hes
+			};
+			if constexpr(std::is_same_v<Real, double>) {
+				switch(detail::refineISA()) {
+#ifdef EMSPHINX_REFINE_AVX512
+					case RefineISA::AVX512: return detail::runVariant<RefineISA::AVX512>(job, Derivatives, Pair);
+#endif
+#ifdef EMSPHINX_REFINE_AVX2
+					case RefineISA::AVX2: return detail::runVariant<RefineISA::AVX2>(job, Derivatives, Pair);
+#endif
+					default: break;
+				}
+			}
+			return job.template run<Derivatives, Pair>();
 		}
 
 		//@brief          : construct a spherical correlator for a given bandwidth

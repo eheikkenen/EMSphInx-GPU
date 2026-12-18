@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include "portability/refine.hpp"
 
 namespace emsphinx {
 
@@ -29,6 +30,8 @@ struct RuntimeOptions {
     const bool gpuBackproject;
     const bool profileStages;
     const bool ompAffinityDefaults;
+    const bool tableRefine;
+    const RefineISA refineLimit;
     const int gpuThreadsPerBlock;
     const double batchScale;
 
@@ -49,6 +52,8 @@ struct RuntimeOptions {
         gpuBackproject(isOne(lookup("EMSPHINX_GPU_BACKPROJECT"))),
         profileStages(isOne(lookup("EMSPHINX_PROFILE_STAGES"))),
         ompAffinityDefaults(!isZero(lookup("EMSPHINX_OMP_AFFINITY_DEFAULTS"))),
+        tableRefine(isOne(lookup("EMSPHINX_REFINE_TABLE"))),
+        refineLimit(parseRefineLimit(lookup("EMSPHINX_REFINE_CPU"))),
         gpuThreadsPerBlock(threadsPerBlock(lookup("EMSPHINX_GPU_TPB"))),
         batchScale(autoBatchScale(lookup("EMSPHINX_BATCH_SCALE"), computeBackend))
     {}
@@ -64,6 +69,14 @@ private:
         (void)value;
 #endif
         return FFTBackend::FFTW;
+    }
+
+    static RefineISA parseRefineLimit(const char* value) {
+        if(!value || !*value || !std::strcmp(value, "auto") || !std::strcmp(value, "avx512"))
+            return RefineISA::AVX512;
+        if(!std::strcmp(value, "avx2")) return RefineISA::AVX2;
+        if(!std::strcmp(value, "portable")) return RefineISA::Portable;
+        throw std::invalid_argument("EMSPHINX_REFINE_CPU must be auto, portable, avx2 or avx512");
     }
 
     static unsigned parseGridSide(const char* value) {

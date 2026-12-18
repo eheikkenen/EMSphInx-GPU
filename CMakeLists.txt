@@ -47,6 +47,7 @@ set(EMSPHINX_RELEASE_VERSION "" CACHE STRING "Desktop package version, for examp
 ################################
 
 include(CMakeDependentOption)
+option(EMSPHINX_REFINE_SIMD "Build runtime-selected x86 refinement kernels when supported" ON)
 option(EMSPHINX_BUILD_TESTS "Build the test suite" ON)
 option(EMSPHINX_BUILD_GUIS "Build the wxWidgets desktop application" OFF)
 option(EMSPHINX_BUILD_SHARED "Build bundled dependencies as shared libraries" OFF)
@@ -209,6 +210,7 @@ add_library(emsphinx_png STATIC src/png.cpp)
 target_link_libraries(emsphinx_png PRIVATE emsphinx_headers)
 
 add_library(emsphinx_indexing INTERFACE)
+include(depends/Refinement.cmake)
 add_library(EMSphInx::indexing ALIAS emsphinx_indexing)
 target_link_libraries(emsphinx_indexing INTERFACE emsphinx_fft emsphinx_hdf5 emsphinx_png)
 target_include_directories(emsphinx_indexing INTERFACE "${shtfile_BINARY_DIR}")

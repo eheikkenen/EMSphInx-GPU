@@ -8,6 +8,27 @@ Build the CPU tools and tests as described in the [main README](../../ReadMe.md)
 Use a fresh working directory for every benchmark. The scripts leave the
 source scan, saved outputs and normal FFTW cache alone.
 
+## Check CPU refinement
+
+Add `--refine-cpu portable`, `--refine-cpu avx2` or `--refine-cpu avx512`
+to cap the candidate instruction set. The default is `auto`. The same
+selection applies to CPU refinement during CUDA indexing. Check
+`indexer["CPU refinement"]` in each `run.json` for the actual selection.
+A machine without the required CPU features or OS register support
+automatically uses a lower instruction set. Use `--refine-cpu table`
+to measure the previous algorithm with the same executable.
+
+For isolated kernel timings, build the `BenchRefine` target in Release mode.
+The arguments are bandwidth, rotational fold, mirror flag and call count.
+For example, with a single-configuration Linux build, run
+
+```sh
+EMSPHINX_REFINE_CPU=avx2 build-validation/cpu/test/benchmark/BenchRefine 113 6 1 400
+```
+
+This compares the new and table calculations on identical inputs. Use
+the full indexer to measure patterns per second.
+
 ## Build a reference
 
 From the repository root, use the original Git revision and a Release build

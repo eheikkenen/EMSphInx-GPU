@@ -86,7 +86,7 @@ def hardware():
 
 
 def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None, mixed_sht=False,
-              grid_side=0):
+              grid_side=0, refine_cpu="auto"):
     binary = binary.resolve(strict=True)
     folder.mkdir()
     if wisdom:
@@ -104,6 +104,10 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
         env["EMSPHINX_MIXED_SHT"] = "1"
     if grid_side:
         env["EMSPHINX_GRID_SIDE"] = str(grid_side)
+    if refine_cpu == "table":
+        env["EMSPHINX_REFINE_TABLE"] = "1"
+    elif refine_cpu != "auto":
+        env["EMSPHINX_REFINE_CPU"] = refine_cpu
     report = dict(binary=str(binary), sha256=file_hash(binary),
                   environment={k: v for k, v in env.items() if k.startswith(
                       ("EMSPHINX_", "OMP_", "CUDA_VISIBLE_DEVICES", "KOKKOS_"))})
@@ -140,7 +144,7 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
     text = log.read_text(errors="replace")
     report["indexer"] = dict(re.findall(
         r"^\s*(Version String|Thread Count|Batch Size|Bandwidth|Side Length|Patterns Processed|"
-        r"Pattern Records Read|Kokkos Exec Space|Pattern SHT precision) *: (.+)$",
+        r"Pattern Records Read|Kokkos Exec Space|Pattern SHT precision|CPU refinement) *: (.+)$",
         text, re.MULTILINE))
     report["z_folds"] = [int(v) for v in re.findall(r"^\s*Z Rotational Symmetry *: (\d+)$", text, re.MULTILINE)]
     rate = re.search(r"([\d.]+)s to index \(([\d.]+) pat/s\)", text)
@@ -179,6 +183,8 @@ def main():
     parser.add_argument("--cuda", type=Path, help="CUDA IndexEBSD")
     parser.add_argument("--mixed-sht", action="store_true", help="use float pattern transforms in candidates only")
     parser.add_argument("--grid-side", type=int, default=0, help="experimental candidate rotation grid side")
+    parser.add_argument("--refine-cpu", choices=["auto", "portable", "avx2", "avx512", "table"],
+                        default="auto", help="cap the candidate CPU kernels or use the original table algorithm")
     parser.add_argument("--compare", type=Path, help="defaults to test/compare_ebsd beside the first candidate")
     parser.add_argument("--roi", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     args = parser.parse_args()
@@ -212,7 +218,8 @@ def main():
         if not binary:
             continue
         folder = root / name
-        benchmark(binary, folder, nml, name == "cuda", mixed_sht=args.mixed_sht, grid_side=args.grid_side)
+        benchmark(binary, folder, nml, name == "cuda", mixed_sht=args.mixed_sht,
+                  grid_side=args.grid_side, refine_cpu=args.refine_cpu)
         result = subprocess.run([compare, reference, folder / "result.h5"],
                                 stdout=subprocess.PIPE, text=True)
         (folder / "comparison.json").write_text(result.stdout)

@@ -21,6 +21,43 @@ int main() {
     };
 
     const RuntimeOptions defaults(lookup);
+    check(!defaults.tableRefine && defaults.refineLimit == RefineISA::AVX512, "automatic refinement");
+    env["EMSPHINX_REFINE_TABLE"] = "1";
+    env["EMSPHINX_REFINE_CPU"] = "portable";
+    check(RuntimeOptions(lookup).tableRefine && RuntimeOptions(lookup).refineLimit == RefineISA::Portable, "portable refinement");
+    env["EMSPHINX_REFINE_CPU"] = "avx2";
+    check(RuntimeOptions(lookup).refineLimit == RefineISA::AVX2, "AVX2 cap");
+    env["EMSPHINX_REFINE_CPU"] = "avx512";
+    check(RuntimeOptions(lookup).refineLimit == RefineISA::AVX512, "AVX-512 cap");
+    env["EMSPHINX_REFINE_CPU"] = "unknown";
+    try {
+        (void)RuntimeOptions(lookup);
+        check(false, "invalid refinement CPU accepted");
+    } catch(const std::invalid_argument&) {}
+    env.clear();
+
+    // Exercise missing CPU and OS features even on a machine with full AVX-512 support.
+    using CPU = sphere::detail::CpuFeatures;
+    constexpr auto high = RefineISA::AVX512, mid = RefineISA::AVX2, low = RefineISA::Portable;
+    constexpr CPU full{CPU::base, CPU::lzcnt, CPU::avx2 | CPU::avx512, 0xe6};
+    check(full.select(high, true, true) == high, "AVX-512 available");
+    check(full.select(mid, true, true) == mid && full.select(low, true, true) == low, "CPU limits");
+    check(full.select(high, true, false) == mid && full.select(high, false, false) == low, "unbuilt kernels");
+    check(full.select(mid, false, true) == low, "missing AVX2 with AVX2 limit");
+    auto cpu = full;
+    cpu.basic &= ~CPU::xsave;
+    check(cpu.select(high, true, true) == low, "OSXSAVE unavailable");
+    cpu = full;
+    cpu.structured = CPU::avx2;
+    check(cpu.select(high, true, true) == mid, "AVX2-only processor");
+    cpu.structured = 0;
+    check(cpu.select(high, true, true) == low, "no AVX2");
+    for(unsigned bit : {1u, 2u, 5u, 6u, 7u}) {
+        cpu = full;
+        cpu.xcr0 &= ~(1u << bit);
+        check(cpu.select(high, true, true) == (bit < 5 ? low : mid), "incomplete register state");
+    }
+
     check(defaults.gridSide == 0, "default correlation grid");
     env["EMSPHINX_GRID_SIDE"] = "240";
     check(RuntimeOptions(lookup).gridSide == 240, "explicit grid size");
