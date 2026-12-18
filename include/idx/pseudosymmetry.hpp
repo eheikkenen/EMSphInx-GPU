@@ -46,6 +46,25 @@ namespace emsphinx {
 			return 2 * std::acos(std::min(best, Real(1))) * Real(xtal::Constants<Real>::rd2dg);
 		}
 
+		//@brief       : compare a master pattern with a turned copy of itself
+		//@param master: harmonics of the master pattern without the constant term
+		//@return      : normalized autocorrelation, 1 for an exact symmetry
+		template <typename Real>
+		Real turnedSimilarity(const MasterSpectra<Real>& master, const xtal::Quat<Real>& turn) {
+			const size_t bw = master.getBw();
+			Real eu[3];
+			xtal::qu2zyz(turn.data(), eu);
+			std::vector<std::complex<Real>> turned(bw * bw);
+			wigner::rotateHarmonics(bw, master.data(), turned.data(), eu);
+			Real same = 0, full = 0;
+			for(size_t i = 0; i < bw * bw; ++i) {
+				const Real weight = i < bw ? 1 : 2;//orders below 0 aren't stored
+				same += weight * std::real(std::conj(master.data()[i]) * turned[i]);
+				full += weight * std::norm(master.data()[i]);
+			}
+			return full > 0 ? same / full : Real(0);
+		}
+
 		//@brief : get the simplest of the equivalent turns that describe the same pseudosymmetry
 		//@return: turn with the smallest angle. Ties prefer an axis along x, y or z, then positive components.
 		template <typename Real>
@@ -183,21 +202,9 @@ namespace emsphinx {
 		const auto* turn = std::find_if(laueOps, end, [&](const Quat& q) { return detail::nearestTurn(q, ops, group.numRotOps()) > 1; });
 		if(turn == end) return {};
 
-		const size_t bw = std::min(master.getBw(), limit);
-		master.resize(static_cast<uint16_t>(bw));
+		master.resize(static_cast<uint16_t>(std::min(master.getBw(), limit)));
 		master.removeDC();
-		Real eu[3];
-		xtal::qu2zyz(turn->data(), eu);
-		std::vector<std::complex<Real>> turned(bw * bw);
-		wigner::rotateHarmonics(bw, master.data(), turned.data(), eu);
-		Real same = 0, full = 0;
-		for(size_t i = 0; i < bw * bw; ++i) {
-			const Real weight = i < bw ? 1 : 2;//orders below 0 aren't stored
-			same += weight * std::real(std::conj(master.data()[i]) * turned[i]);
-			full += weight * std::norm(master.data()[i]);
-		}
-		if(!(full > 0)) return {};
-		return {same / full, detail::simplestTurn(*turn, group)};
+		return {detail::turnedSimilarity(master, *turn), detail::simplestTurn(*turn, group)};
 	}
 
 	//@brief         : add the opposite polarity to a list of pseudosymmetric rotations

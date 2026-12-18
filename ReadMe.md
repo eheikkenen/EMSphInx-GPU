@@ -249,6 +249,15 @@ batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
   grid. An explicit side changes the orientations sampled at the same
   bandwidth. The [experimental grid tuner](test/benchmark/README.md#compare-rotation-grids)
   times candidate grids and checks their results against the default.
+  The startup log shows how finely each phase is searched. Rotations of
+  the master pattern give every grid orientation symmetric copies, and
+  depending on the side these fall between grid points. `Search Sampling`
+  is the spacing of a simple cubic grid with as many sample positions per
+  cell (the grid step divided by the cube root of their number). Rotations
+  that do not map the grid onto itself, such as the cubic 3-fold axes, add
+  copies at orientation-dependent positions, listed separately. A warning
+  means the master pattern lacks some rotations of its point group, so it
+  may be faulty. Their copies are not counted.
 - `EMSPHINX_GPU_GN_PRE` (default: `1`): set `0` to disable fused shared-memory `gn` spectrum path.
 - `EMSPHINX_CUFFT_FULL3D` (default: `1`): set `0` to disable full 3D inverse and use separable inverse.
 - `EMSPHINX_GPU_TPB` (default: `256`): CUDA thread-block size for spectrum kernels (`32` to `1024`, multiple of 32).

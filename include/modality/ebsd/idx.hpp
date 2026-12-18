@@ -57,6 +57,7 @@
 #include "modality/ebsd/detector.hpp"
 #include "idx/indexer.hpp"
 #include "idx/pseudosymmetry.hpp"
+#include "idx/search_sampling.hpp"
 
 namespace emsphinx {
 
@@ -151,6 +152,7 @@ namespace emsphinx {
 			std::uintptr_t workerMask;
 			std::vector<xtal::Quat<Real>> pseudosymmetric;//rotations to check after indexing each pattern
 			std::vector<SymmetryRisks<Real>> risks;//pseudosymmetry and polarity of each phase, if there is no file to check
+			std::vector<SearchSampling> sampling;//how finely the search covers the orientations of each phase
 
 		private:
 			friend class detail::PatternCenterFitter;
@@ -198,6 +200,12 @@ namespace emsphinx {
 				for(const MasterSpectra<Real>& phase : phases) {
 					checkStop();
 					risks.push_back({findPseudosymmetry(phase), findPolarity(phase)});
+				}
+			}
+			if(outputs) {
+				for(const MasterSpectra<Real>& phase : phases) {
+					checkStop();
+					sampling.push_back(searchSampling(gridSide, phase));
 				}
 			}
 

@@ -2,6 +2,7 @@
 #include "portability/runtime.hpp"
 #include "idx/indexer.hpp"
 #include "idx/pseudosymmetry.hpp"
+#include "idx/search_sampling.hpp"
 #include "modality/ebsd/idx.hpp"
 #include "modality/ebsd/pseudosymmetry.hpp"
 
@@ -206,6 +207,34 @@ void testSimilarity(const std::string& file) {
 	require(polar.size() == 1 && nearest(polar[0].turn, xtal::PointGroup("4/mmm")) > 45, "reported a polar pseudosymmetry");
 }
 
+void testSearchSampling(const std::string& file) {
+	auto expect = [](const char* name, size_t side, size_t offsets, size_t irregular) {
+		const xtal::PointGroup group(name);
+		const auto* ops = reinterpret_cast<const Quat*>(group.rotOps<double>());
+		const auto s = emsphinx::searchSampling(side, std::vector<Quat>(ops, ops + group.numRotOps()));
+		if(s.offsets == offsets && s.irregular == irregular) return;
+		throw std::runtime_error(std::string("wrong search sampling for ") + name + " and a side of " + std::to_string(side) + ": " +
+		                         std::to_string(s.offsets) + " positions and " + std::to_string(s.irregular) + " irregular copies");
+	};
+	// A 6-fold axis shifts alpha by side / 6 steps. For odd sides, the 2-fold
+	// axes perpendicular to it add half steps in all three angles.
+	const std::pair<size_t, size_t> hexagonal[] = {{225, 4}, {240, 1}, {245, 12}, {250, 3}, {252, 1}, {256, 3}};
+	for(const auto& [side, offsets] : hexagonal) expect("6/mmm", side, offsets, 0);
+	// Only the 422 rotations of a cubic crystal map the grid onto shifted copies of itself.
+	expect("m3m", 225, 8, 16);
+	expect("m3m", 240, 1, 16);
+	expect("1", 225, 1, 0);
+
+	const auto nickel = emsphinx::searchSampling(225, MasterSpectra<double>(file));
+	require(nickel.rejected == 0 && nickel.offsets == 8 && nickel.similarity > 0.99, "rejected a rotation of nickel");
+	require(std::abs(nickel.step - 1.6) < 1e-9 && std::abs(nickel.equivalent() - 0.8) < 1e-9, "wrong equivalent spacing");
+	auto master = distortedNickel(file, 88, 0.6, "m3m");
+	master.data()[0] = 100;//the average brightness says nothing about the symmetry
+	const auto faulty = emsphinx::searchSampling(225, master);
+	require(faulty.rejected == 16 && faulty.offsets == 8 && faulty.irregular == 0, "accepted rotations that the master doesn't have");
+	require(faulty.similarity < emsphinx::symmetryThreshold, "wrong similarity for a faulty master");
+}
+
 void testPolarity(const std::string& file) {
 	// A cubic crystal without inversion symmetry can have this term (xyz). It changes sign with the polarity.
 	auto master = distortedNickel(file, 88, 0, "-43m");
@@ -407,6 +436,7 @@ int main(int argc, char* argv[]) {
 		testDistinctRanks();
 		testWarning(nickel);
 		testSimilarity(nickel);
+		testSearchSampling(nickel);
 		testPolarity(nickel);
 		testIndexing(nickel, argv[2] == std::string("1"));
 	} catch(const std::exception& error) {

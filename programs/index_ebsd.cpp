@@ -125,6 +125,28 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 	std::cout << "Indexing with\n";
 	std::cout << "\tBandwidth            : " << nml.bw << '\n';
 	std::cout << "\tSide Length          : " << idxData.gridSide << '\n';
+	const auto format = std::cout.flags();
+	const auto precision = std::cout.precision(3);
+	std::cout << std::fixed << "\tGrid Step            : " << 360.0 / idxData.gridSide << " degrees\n";
+	for(size_t i = 0; i < idxData.sampling.size(); ++i) {
+		const auto& s = idxData.sampling[i];
+		const std::string group = idxData.phases[i].pointGroup().name();
+		std::cout << "\tSearch Sampling      : " << s.equivalent() << " degrees equivalent (" << group << ", "
+		          << s.offsets << " sample position" << (s.offsets > 1 ? "s" : "") << " per grid cell";
+		if(s.irregular) std::cout << " + " << s.irregular << " at orientation-dependent positions";
+		std::cout << ")\n";
+		if(s.rejected) {
+			const std::string& file = nml.masterFiles[i];
+			std::ostringstream warning;
+			warning << std::fixed << std::setprecision(2) << "warning: " << file.substr(file.find_last_of("/\\") + 1) << " doesn't have "
+			        << s.rejected << " of the " << int(idxData.phases[i].pointGroup().numRotOps()) << " rotations of its point group " << group
+			        << " (lowest normalized autocorrelation: " << s.similarity << ", expected at least " << emsphinx::symmetryThreshold
+			        << "). The master pattern may be faulty, which can shift the orientations.\n";
+			std::cerr << warning.str();
+		}
+	}
+	std::cout.precision(precision);
+	std::cout.flags(format);
 	if(!nml.pSymFile.empty()) std::cout << "\tPseudosymmetry       : " << idxData.pseudosymmetric.size() << " rotations from \"" << nml.pSymFile << "\"\n";
 	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
 	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
