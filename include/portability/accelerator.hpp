@@ -46,7 +46,7 @@ struct Peak {
 
 Handle<Plan> makePlan(int side, int half);
 size_t workerCount(size_t concurrency, size_t patterns, size_t side, size_t phases);
-Handle<Wigner> uploadWigner(const double* table, size_t count);
+Handle<Wigner> uploadWigner(const double* table, size_t bandwidth);
 Handle<Master> uploadMaster(Plan*, const Wigner*, const std::complex<double>* coefficients,
                             size_t bandwidth, size_t fold, bool precomputed);
 Handle<Normalization> uploadNormalization(Plan*, const double* factors, size_t count,
@@ -66,6 +66,10 @@ bool normalizedPeak(Plan*, const Normalization*, size_t& index, double* samples)
 // Request single precision only if refinement follows. Submission falls back
 // to double precision if the single-precision tables are unavailable.
 int batchWidth(const Plan*, const Master*, const Normalization*);
+// Time each group size on this device and keep the fastest. The best one depends
+// on the device cache, the launch overhead, the bandwidth and the symmetry.
+// Results do not depend on it. Call this before indexing starts.
+void tuneBatchWidth(const Plan*, const Wigner*, const Master*, Normalization*, bool mirror, bool single);
 bool submit(Plan*, const Wigner*, const Master*, const Normalization*,
             const std::complex<double>* patterns, bool mirror, int count, bool single = false);
 const Peak* wait(Plan*);

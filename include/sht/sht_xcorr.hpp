@@ -330,6 +330,7 @@ namespace emsphinx {
 			// Each worker owns its stream. Only CPU refinement and harmonic
 			// analysis may run between submission and collection of the peaks.
 			int batchWidth() const;
+			void tuneBatchWidth(bool single);//single: will batches be searched in single precision
 			bool submitBatch(const std::complex<Real>* gln, int batch, bool single = false);
 			const accelerator::Peak* waitBatch();
 			Real interpolatePeak(size_t index, const double* values, Real* eu) const;
@@ -521,7 +522,7 @@ namespace emsphinx {
 				}
 			}
 			if constexpr(accelerator::supported<Real>) {
-				deviceWigD = accelerator::uploadWigner(wigD.data(), wigD.size());
+				deviceWigD = accelerator::uploadWigner(wigD.data(), bw);
 			}
 		}
 
@@ -1415,6 +1416,14 @@ namespace emsphinx {
 				                               ncLut->normalization.get());
 			}
 			return 0;
+		}
+
+		template <typename Real>
+		void NormalizedCorrelator<Real>::tuneBatchWidth(bool single) {
+			if constexpr(accelerator::supported<Real>) {
+				accelerator::tuneBatchWidth(this->plan.gpuState.get(), this->xcLut->deviceWigD.get(),
+				                            ncLut->master.device.get(), ncLut->normalization.get(), ncLut->mr, single);
+			}
 		}
 
 		template <typename Real>

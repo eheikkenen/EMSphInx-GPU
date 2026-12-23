@@ -242,7 +242,7 @@ static bool testSharedQueue() {
         }
     }
     std::vector<std::future<bool>> results;
-    auto repeat = [](Worker* worker) {
+    auto repeat = [=](Worker* worker) {
         for(int i = 0; i < 200; ++i) {
             const auto* peaks = worker->run(i % 2);
             if(!peaks || !std::equal(peaks, peaks + batch, worker->expected[i % 2].begin(), [](const Peak& a, const Peak& b) {

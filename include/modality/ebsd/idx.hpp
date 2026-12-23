@@ -39,6 +39,7 @@
 
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <shared_mutex>
 #include <memory>
 #include <vector>
@@ -234,6 +235,7 @@ namespace emsphinx {
 
 				//now loop over the phases computing SHT(function^2) and building normalized correlators
 				std::vector< std::complex<Real> > flm2(nml.bw * nml.bw);
+				int groupSize = std::numeric_limits<int>::max();//patterns per GPU launch that suits every phase
 				for(const MasterSpectra<Real>& p : phases) {
 					checkStop();
 					sht.synthesize(p.data(), sph.data());//reconstruct function on legendre grid
@@ -242,11 +244,11 @@ namespace emsphinx {
 					sht.analyze(sph.data(), flm2.data());//compute SHT(function^2)
 					auto corr = std::make_unique<sphere::NormalizedCorrelator<Real>>(
 						static_cast<int>(nml.bw), p.data(), flm2.data(), p.mirror(), p.nFold(), mlm.data(), gridSide);
-					if(!nml.batchSize && phases.size() == 1) {
-						batchSize = detail::alignBatchSize(batchSize, corr->batchWidth());
-					}
+					corr->tuneBatchWidth(nml.refine);
+					groupSize = std::min(groupSize, corr->batchWidth());
 					corrs.push_back(std::move(corr));
 				}
+				if(!nml.batchSize) batchSize = detail::alignBatchSize(batchSize, groupSize);
 			} else {
 				//build unnormalized spherical cross correlators
 				for(const MasterSpectra<Real>& p : phases) {

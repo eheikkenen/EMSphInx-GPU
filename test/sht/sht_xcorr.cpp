@@ -338,6 +338,14 @@ namespace emsphinx {
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			// Scaling each spectrum by a power of two preserves its rotation
 			// and distinguishes the scores of neighboring patterns in memory.
+			if(bw == 53) {
+				// Timing picks the group size, so only its validity can be checked.
+				const int before = s2.batchWidth();
+				s2.tuneBatchWidth(nFld % 2 == 0);
+				const int tuned = s2.batchWidth();
+				if(before ? tuned != 1 && tuned != 2 && tuned != 4 : tuned != 0)
+					throw std::runtime_error("Invalid tuned group size");
+			}
 			if(const int count = s2.batchWidth()) {
 				if(bw == 53 && nFld == 6 && mir) checkBatchRanking(bw, s2, work);
 				std::vector<std::complex<Real>> spectra(count * gln.size());
@@ -346,11 +354,22 @@ namespace emsphinx {
 					               [i](const auto& v) { return v * Real(1 << i); });
 				}
 				accelerator::Peak doubt{};
+				std::vector<accelerator::Peak> rounded;
 				for(bool single : {true, false}) {
 					if(!s2.submitBatch(spectra.data(), count, single)) throw std::runtime_error("Batch submission failed");
 					const auto* peaks = s2.waitBatch();
 					if(!peaks) throw std::runtime_error("Batch readback failed");
 					doubt = peaks[0];
+					// Refinement hides small errors, so compare the correlations themselves.
+					if(single) rounded.assign(peaks, peaks + count);
+					else for(int i = 0; i < count; ++i) {
+						const double limit = 5e-6 * peaks[i].maximum.value;
+						if(!(std::abs(rounded[i].maximum.value - peaks[i].maximum.value) <= limit) ||
+						   (rounded[i].candidates == 1 && (rounded[i].maximum.key != peaks[i].maximum.key ||
+						    !std::equal(peaks[i].neighbors, peaks[i].neighbors + 27, rounded[i].neighbors,
+						                [limit](double a, double b) { return std::abs(a - b) <= limit; }))))
+							throw std::runtime_error("Single-precision search differs by more than rounding");
+					}
 					for(int i = 0; i < count; ++i) {
 						Real angles[3];
 						s2.batchPeak(peaks[i], spectra.data() + i * gln.size(), angles);
@@ -843,7 +862,7 @@ namespace emsphinx {
 			//normalized test each for a range of bandwidths
 			for(const xtal::PointGroup& pg : pgs) {//loop over point groups
 				os << "testing normalized cross correlation for point group " << pg.name() << std::endl;
-				for(size_t i = 53; i < 64; i++) {//smaller sample of faster sizes since there are a lot of tests in this loop
+				for(size_t i = 53; i < 66; i++) {//smaller sample of faster sizes, on both sides of a multiple of 32
 					Real delta = testNCorr<Real>(i, pg.zMirror(), pg.zRot(), qu.data(), qr.data());//no symmetry accounted for
 					if(delta > eps) {//make sure we don't have a symmetry operator
 						xtal::Quat<Real> qw;

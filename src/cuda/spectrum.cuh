@@ -268,20 +268,19 @@ __global__ inline void buildSpectrumFmPreKernel(
 
 //@brief : fused device spectrum build for fmPre using gn in shared memory
 //@note  : each thread row shares gn(j)=conj(gln)*d for one (k,n), then sweeps m
-template<class T, class Complex = typename FFTTypes<T>::Complex>
 __global__ inline void buildSpectrumFmPreGnSharedKernel(
-	const Complex* __restrict__ fmPre,
-	const Complex* __restrict__ gln,
-	const T* __restrict__ wigD,
-	Complex* __restrict__ fxc,
+	const cufftDoubleComplex* __restrict__ fmPre,
+	const cufftDoubleComplex* __restrict__ gln,
+	const double* __restrict__ wigD,
+	cufftDoubleComplex* __restrict__ fxc,
 	const int bw,
 	const int slP,
 	const int bwP,
 	const int mStep,
 	const bool fMir, const bool packed
 ) {
-	extern __shared__ cufftDoubleComplex tile[]; // One declaration has to serve both precisions.
-	auto* gnShared = reinterpret_cast<Complex*>(tile) + threadIdx.y * bw;
+	extern __shared__ cufftDoubleComplex tile[];
+	auto* gnShared = tile + threadIdx.y * bw;
 	const int orders = (bw + mStep - 1) / mStep;
 	gln += size_t(blockIdx.z) * bw * bw;
 	fxc += size_t(blockIdx.z) * orders * slP * slP;
@@ -292,8 +291,8 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 	const int wigKnBase = (k * bw + n) * bw;
 	const int glnBase = n * bw;
 	for(int j = maxKN + int(threadIdx.x); j < bw; j += int(blockDim.x)) {
-		const Complex g = gln[glnBase + j];
-		const T dlnk = wigD[wigKnBase + j];
+		const cufftDoubleComplex g = gln[glnBase + j];
+		const double dlnk = wigD[wigKnBase + j];
 		gnShared[j].x =  g.x * dlnk;
 		gnShared[j].y = -g.y * dlnk;
 	}
@@ -303,7 +302,7 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 	// entire packed spectrum before overwriting its active interior.
 	if(maxKN >= bw) {
 		for(int mi = int(threadIdx.x); mi < orders; mi += int(blockDim.x))
-			storeSpectrum(fxc, slP, bwP, mStep, packed, k, n, mi * mStep, T(0), T(0), T(0), T(0));
+			storeSpectrum(fxc, slP, bwP, mStep, packed, k, n, mi * mStep, 0.0, 0.0, 0.0, 0.0);
 		return;
 	}
 
@@ -312,17 +311,17 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 		if(m >= bw) continue;
 		const int start0 = max(m, maxKN);
 		const int fmBase = k * bw * orders + mi;
-		T vRe = 0;
-		T vIm = 0;
-		T vncRe = 0;
-		T vncIm = 0;
+		double vRe = 0;
+		double vIm = 0;
+		double vncRe = 0;
+		double vncIm = 0;
 		{
 			if(fMir) {
 				int start = start0;
 				if(((start + m) & 1) != 0) ++start;
 				// The mirror selects j+m even. Accumulate four dot
 				// products and form both complex sums just once.
-				T rr = 0, ii = 0, ri = 0, ir = 0;
+				double rr = 0, ii = 0, ri = 0, ir = 0;
 				for(int j = start; j < bw; j += 2) {
 					const auto f = fmPre[fmBase + j * orders];
 					const auto g = gnShared[j];
@@ -337,14 +336,14 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 				vncIm = ir - ri;
 			} else {
 				bool toggle = ((start0 + m) & 1) == 0;
-				const Complex* pGn = gnShared + start0;
+				const cufftDoubleComplex* pGn = gnShared + start0;
 				for(int j = start0; j < bw; ++j, ++pGn) {
-					const Complex f = fmPre[fmBase + j * orders];
-					const Complex g = *pGn;
-					const T rr = f.x * g.x;
-					const T ii = f.y * g.y;
-					const T ri = f.x * g.y;
-					const T ir = f.y * g.x;
+					const cufftDoubleComplex f = fmPre[fmBase + j * orders];
+					const cufftDoubleComplex g = *pGn;
+					const double rr = f.x * g.x;
+					const double ii = f.y * g.y;
+					const double ri = f.x * g.y;
+					const double ir = f.y * g.x;
 					vRe += rr - ii;
 					vIm += ir + ri;
 					if(toggle) {
@@ -364,6 +363,76 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 		}
 
 		storeSpectrum(fxc, slP, bwP, mStep, packed, k, n, m, vRe, vIm, vncRe, vncIm);
+	}
+}
+
+// Warps of the single-precision build. Each covers this many consecutive k.
+constexpr int spectrumLanes = 32;
+
+//@brief : single-precision spectrum build for the grouped search
+//@note  : each warp handles one (n,m) and 32 consecutive k, the fastest index of
+//         the packed spectrum, so every store is contiguous. Writing the spectrum
+//         costs more than the sums when the lanes of a warp are spread over m.
+//@note  : fm is [m/step][j][k] and wigD is [n][j][k], with k padded to pitch. Both
+//         are zero where a degree j does not reach k, so lanes need no tests.
+__global__ inline void buildSpectrumLanesKernel(
+	const cufftComplex* __restrict__ fm,
+	const cufftComplex* __restrict__ gln,
+	const float* __restrict__ wigD,
+	cufftComplex* __restrict__ fxc,
+	const int bw,
+	const int pitch,
+	const int side,
+	const int half,
+	const int mStep,
+	const bool fMir
+) {
+	const int orders = (bw + mStep - 1) / mStep;
+	const int n = int(blockIdx.x);
+	const int k0 = int(blockIdx.y) * spectrumLanes;
+	const int k = k0 + int(threadIdx.x);
+	// Rows and columns beyond the bandwidth are padding, which has to be zeroed.
+	const bool active = n < bw && k0 < bw;
+	gln += (size_t(blockIdx.z) * bw + n) * bw;
+	wigD += size_t(n) * bw * pitch + k;
+	fxc += size_t(blockIdx.z) * orders * side * side;
+	for(int mi = int(threadIdx.y); mi < orders; mi += int(blockDim.y)) {
+		const int m = mi * mStep;
+		const cufftComplex* fmRow = fm + size_t(mi) * bw * pitch + k;
+		// Sum degrees with even and odd j+m separately. The sums for -n
+		// differ only in the sign of the odd part.
+		struct Products { float rr = 0, ii = 0, ri = 0, ir = 0; } even, odd;
+		const auto add = [&](Products& sum, int j) {
+			const cufftComplex f = fmRow[size_t(j) * pitch];
+			const cufftComplex g = gln[j];
+			const float d = wigD[size_t(j) * pitch];
+			const float re = g.x * d, im = -g.y * d;
+			sum.rr += f.x * re;
+			sum.ii += f.y * im;
+			sum.ri += f.x * im;
+			sum.ir += f.y * re;
+		};
+		if(active) {
+			int j = max(m, max(n, k0));
+			if(fMir) {
+				// The mirror leaves only even j+m.
+				for(j += (j + m) & 1; j < bw; j += 2) add(even, j);
+			} else {
+				for(; j < bw; ++j) {
+					if((j + m) & 1) add(odd, j);
+					else add(even, j);
+				}
+			}
+		}
+		const float vRe = (even.rr + odd.rr) - (even.ii + odd.ii);
+		const float vIm = (even.ir + odd.ir) + (even.ri + odd.ri);
+		float vncRe = (even.rr - odd.rr) + (even.ii - odd.ii);
+		float vncIm = (even.ir - odd.ir) - (even.ri - odd.ri);
+		if(k & 1) {
+			vncRe = -vncRe;
+			vncIm = -vncIm;
+		}
+		if(k < half) storeSpectrum(fxc, side, half, mStep, true, k, n, m, vRe, vIm, vncRe, vncIm);
 	}
 }
 
