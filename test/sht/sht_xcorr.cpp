@@ -59,8 +59,8 @@ namespace emsphinx {
 		//@param qu  : optional location to write applied rotation
 		//@param qr  : optional location to write registered rotation
 		//@return    : angle between applied and registered rotation
-		//@note      : only tests unnormalized cross correlation
-		template <typename Real> Real testNCorr(const size_t bw, const bool mir, const size_t nFld, Real* qu = NULL, Real* qr = NULL);
+		//@note      : tests normalized cross correlation, optionally on a padded grid
+		template <typename Real> Real testNCorr(const size_t bw, const bool mir, const size_t nFld, Real* qu = NULL, Real* qr = NULL, size_t side = 0);
 
 		//@brief   : run all spherical cross correlation test for a range of parameters
 		//@param os: location to write errors
@@ -265,7 +265,7 @@ namespace emsphinx {
 		//@param qu  : optional location to write applied rotation
 		//@param qr  : optional location to write registered rotation
 		//@return    : angle between applied and registered rotation
-		template <typename Real> Real testNCorr(const size_t bw, const bool mir, const size_t nFld, Real* qu, Real* qr) {
+		template <typename Real> Real testNCorr(const size_t bw, const bool mir, const size_t nFld, Real* qu, Real* qr, size_t side) {
 			//build a random generator
 			const unsigned int seed = 0;//constant for deterministic behavior or time(NULL) for random
 			std::mt19937_64 gen(seed);//64 bit mersenne twister
@@ -324,7 +324,7 @@ namespace emsphinx {
 			sht.analyze(work.data(), gln.data());
 
 			//build normalized spherical cross correlation calculator
-			sphere::NormalizedCorrelator<Real> s2(bw, flm.data(), flm2.data(), mir, nFld, mlm.data());
+			sphere::NormalizedCorrelator<Real> s2(bw, flm.data(), flm2.data(), mir, nFld, mlm.data(), side);
 
 			//compute the rotation of the peak normalized cross correlation
 			Real r[4];
@@ -345,6 +345,8 @@ namespace emsphinx {
 				const int tuned = s2.batchWidth();
 				if(before ? tuned != 1 && tuned != 2 && tuned != 4 : tuned != 0)
 					throw std::runtime_error("Invalid tuned group size");
+				if(runtimeOptions().gpuPatterns > 0 && tuned != before)
+					throw std::runtime_error("Tuning changed an explicit group size");
 			}
 			if(const int count = s2.batchWidth()) {
 				if(bw == 53 && nFld == 6 && mir) checkBatchRanking(bw, s2, work);
@@ -818,6 +820,13 @@ namespace emsphinx {
 					os << epsN << '\n';
 					return false;
 				}
+			}
+
+			// The 73 nonnegative frequencies exceed both the bandwidth and the
+			// 64-column input pitch. This also tests a warp entirely in padding.
+			if(!(testNCorr<Real>(53, false, 1, qu.data(), qr.data(), 144) <= epsN)) {
+				os << "Normalized correlation failed on the padded 144 grid\n";
+				return false;
 			}
 
 			//build combination of expected z mirror and nFold from basic crystallographic point groups

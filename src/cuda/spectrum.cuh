@@ -391,11 +391,16 @@ __global__ inline void buildSpectrumLanesKernel(
 	const int n = int(blockIdx.x);
 	const int k0 = int(blockIdx.y) * spectrumLanes;
 	const int k = k0 + int(threadIdx.x);
-	// Rows and columns beyond the bandwidth are padding, which has to be zeroed.
-	const bool active = n < bw && k0 < bw;
+	if(k >= half) return;
+	fxc += size_t(blockIdx.z) * orders * side * side;
+	// Padded rows and whole warps beyond the input pitch have no input data.
+	if(n >= bw || k0 >= bw) {
+		for(int mi = int(threadIdx.y); mi < orders; mi += int(blockDim.y))
+			storeSpectrum(fxc, side, half, mStep, true, k, n, mi * mStep, 0.0f, 0.0f, 0.0f, 0.0f);
+		return;
+	}
 	gln += (size_t(blockIdx.z) * bw + n) * bw;
 	wigD += size_t(n) * bw * pitch + k;
-	fxc += size_t(blockIdx.z) * orders * side * side;
 	for(int mi = int(threadIdx.y); mi < orders; mi += int(blockDim.y)) {
 		const int m = mi * mStep;
 		const cufftComplex* fmRow = fm + size_t(mi) * bw * pitch + k;
@@ -412,16 +417,14 @@ __global__ inline void buildSpectrumLanesKernel(
 			sum.ri += f.x * im;
 			sum.ir += f.y * re;
 		};
-		if(active) {
-			int j = max(m, max(n, k0));
-			if(fMir) {
-				// The mirror leaves only even j+m.
-				for(j += (j + m) & 1; j < bw; j += 2) add(even, j);
-			} else {
-				for(; j < bw; ++j) {
-					if((j + m) & 1) add(odd, j);
-					else add(even, j);
-				}
+		int j = max(m, max(n, k0));
+		if(fMir) {
+			// The mirror leaves only even j+m.
+			for(j += (j + m) & 1; j < bw; j += 2) add(even, j);
+		} else {
+			for(; j < bw; ++j) {
+				if((j + m) & 1) add(odd, j);
+				else add(even, j);
 			}
 		}
 		const float vRe = (even.rr + odd.rr) - (even.ii + odd.ii);
@@ -432,7 +435,7 @@ __global__ inline void buildSpectrumLanesKernel(
 			vncRe = -vncRe;
 			vncIm = -vncIm;
 		}
-		if(k < half) storeSpectrum(fxc, side, half, mStep, true, k, n, m, vRe, vIm, vncRe, vncIm);
+		storeSpectrum(fxc, side, half, mStep, true, k, n, m, vRe, vIm, vncRe, vncIm);
 	}
 }
 

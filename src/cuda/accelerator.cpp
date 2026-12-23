@@ -312,24 +312,31 @@ int batchWidth(const Plan* plan, const Master* master, const Normalization* norm
 // two grid points incorrectly.
 constexpr float singleMargin = 1e-5f;
 
-template<class T>
-static bool submitGroup(Plan* plan, const Wigner* wigner, const Master* master, const Normalization* norm,
-                        const T* scale, const std::complex<double>* patterns, bool mirror, int count) {
-	const int bw = norm->bandwidth, step = norm->step;
-	plan->resident = false;
-	if(!plan->preparePacked<T>((bw + step - 1) / step, step, count, true)) return false;
-	if(uploadPatterns<T>(*plan, patterns, size_t(count) * bw * bw) != cudaSuccess) return false;
-	constexpr bool single = std::is_same_v<T, float>;
-	const auto build = [&]() {
-		if constexpr(std::is_same_v<T, float>) return assembleSingle(*plan, *wigner, *master, bw, step, mirror, count);
-		else return assemble(*plan, *wigner, *master, bw, step, mirror, true, count, true);
-	};
-	if(const auto turn = plan->beginGroup(); !turn || build() != cudaSuccess ||
-	   !plan->enqueuePeaks(scale, single ? T(singleMargin) : T(0))) {
-		plan->drain();
-		return false;
+static bool prepareGroup(Plan& plan, const Normalization& norm, const std::complex<double>* patterns,
+                         int count, bool single) {
+	const int bw = norm.bandwidth, step = norm.step, orders = (bw + step - 1) / step;
+	const size_t cells = size_t(count) * bw * bw;
+	plan.resident = false;
+	if(single) return plan.preparePacked<float>(orders, step, count, true) &&
+	                  uploadPatterns<float>(plan, patterns, cells) == cudaSuccess;
+	return plan.preparePacked<double>(orders, step, count, true) &&
+	       uploadPatterns<double>(plan, patterns, cells) == cudaSuccess;
+}
+
+// The input must stay unchanged until the last queued search finishes.
+static bool enqueueGroup(Plan& plan, const Wigner& wigner, const Master& master,
+                         const Normalization& norm, bool mirror) {
+	const int bw = norm.bandwidth, step = norm.step, count = plan.packedBatch;
+	const auto turn = plan.beginGroup();
+	if(turn) {
+		if(plan.packedSingle) {
+			if(assembleSingle(plan, wigner, master, bw, step, mirror, count) == cudaSuccess &&
+			   plan.enqueuePeaks(norm.single.get(), singleMargin)) return true;
+		} else if(assemble(plan, wigner, master, bw, step, mirror, true, count, true) == cudaSuccess &&
+		          plan.enqueuePeaks(norm.values.get())) return true;
 	}
-	return true;
+	plan.drain();
+	return false;
 }
 
 static bool hasSingle(const Wigner* wigner, const Master* master, const Normalization* norm) {
@@ -340,8 +347,8 @@ bool submit(Plan* plan, const Wigner* wigner, const Master* master, const Normal
             const std::complex<double>* patterns, bool mirror, int count, bool single) {
 	if(!wigner || count <= 0 || count > batchWidth(plan, master, norm)) return false;
 	single = single && hasSingle(wigner, master, norm);
-	if(!(single ? submitGroup(plan, wigner, master, norm, norm->single.get(), patterns, mirror, count)
-	            : submitGroup(plan, wigner, master, norm, norm->values.get(), patterns, mirror, count))) return false;
+	if(!prepareGroup(*plan, *norm, patterns, count, single) ||
+	   !enqueueGroup(*plan, *wigner, *master, *norm, mirror)) return false;
 	static std::once_flag active;
 	std::call_once(active, [=]() {
 		debug("GPU pattern pipeline active, patterns per launch = " + std::to_string(count) +
@@ -372,15 +379,15 @@ void tuneBatchWidth(const Plan* plan, const Wigner* wigner, const Master* master
 		if(width == 1 || width * bytes <= freeBytes / 4)
 			trials.push_back({width, makePlan(int(side), int(half)), std::numeric_limits<double>::max()});
 	const std::vector<std::complex<double>> blank(trials.back().width * bw * bw);
-	// The first round also creates the transforms and wakes up the device.
-	// Launch groups without waiting in between, as a pool of workers would.
+	// Upload once per width during warmup. Later launches can then reuse the
+	// same input without the upload stream overwriting it during assembly.
 	for(int round = 0; round < rounds; ++round) {
 		for(auto& trial : trials) {
 			auto* worker = trial.plan.get();
+			if(!round && (!worker || !prepareGroup(*worker, *norm, blank.data(), trial.width, single))) return;
 			const auto start = Clock::now();
 			for(int i = 0; i < patterns; i += trial.width) {
-				if(!worker || !(single ? submitGroup(worker, wigner, master, norm, norm->single.get(), blank.data(), mirror, trial.width)
-				                       : submitGroup(worker, wigner, master, norm, norm->values.get(), blank.data(), mirror, trial.width))) return;
+				if(!enqueueGroup(*worker, *wigner, *master, *norm, mirror)) return;
 			}
 			if(!worker->waitPeaks()) return;
 			if(round) trial.seconds = std::min(trial.seconds, std::chrono::duration<double>(Clock::now() - start).count());
