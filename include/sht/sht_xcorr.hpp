@@ -755,7 +755,10 @@ namespace emsphinx {
 
 				//build hessian and derivatives
 				const Real current = derivatives(flm, gln, eu, jac, hes, bw, fMr, fNf);
-				if(1 == iter) start = current;
+				if(1 == iter) {
+					// Measure the input before any polar offset used to evaluate derivatives.
+					start = eu[1] == eu0[1] ? current : derivatives(flm, gln, eu0, NULL, NULL, bw, fMr, fNf, false);
+				}
 
 				//compute step, apply, and check for convergence
 				detail::rotationDerivatives(eu[1], jac, hes);

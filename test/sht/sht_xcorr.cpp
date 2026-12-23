@@ -388,13 +388,16 @@ namespace emsphinx {
 				if(!polar || polar[0].candidates < 1 || polar[0].candidates > accelerator::peakCandidates)
 					throw std::runtime_error("Repeated polar rotations were treated as close calls");
 
-				// Blank patterns have no peak to settle.
+				// The double path reports one settled candidate even on a blank grid.
 				std::fill(spectra.begin(), spectra.end(), std::complex<Real>(0));
-				if(!s2.submitBatch(spectra.data(), count, true)) throw std::runtime_error("Blank batch submission failed");
-				const auto* blank = s2.waitBatch();
-				if(!blank || blank[0].candidates != 0 || blank[0].maximum.key != 0 ||
-				   s2.batchPeak(blank[0], spectra.data(), angles) != Real(0))
-					throw std::runtime_error("Incorrect peak for a blank pattern");
+				for(bool single : {true, false}) {
+					const int blankCount = single && runtimeOptions().gpuSingle ? 0 : 1;
+					if(!s2.submitBatch(spectra.data(), count, single)) throw std::runtime_error("Blank batch submission failed");
+					const auto* blank = s2.waitBatch();
+					if(!blank || blank[0].candidates != blankCount || blank[0].maximum.key != 0 || blank[0].maximum.value != 0 ||
+					   s2.batchPeak(blank[0], spectra.data(), angles) != Real(0))
+						throw std::runtime_error("Incorrect peak for a blank pattern");
+				}
 			}
 #endif
 			xtal::zyz2qu(eu, r);//convert to a quaternion
@@ -561,6 +564,21 @@ namespace emsphinx {
 			auto score = [&](const Real* eu) {
 				return s2.derivatives(flm.data(), gln.data(), eu, nullptr, nullptr, bw, false, 1, false);
 			};
+
+			// Nearly cancelling zonal terms make the small loss from moving off an
+			// exact polar maximum larger than the relative rounding allowance.
+			{
+				std::vector<std::complex<Real>> f(bw * bw), g(bw * bw);
+				f[1] = f[bw - 1] = g[bw - 1] = Real(1);
+				g[1] = Real(1e-5) - Real(1);
+				Real eu[3] = {};
+				const Real before = s2.derivatives(f.data(), g.data(), eu, nullptr, nullptr, bw, false, 1, false);
+				const Real after = s2.refinePeak(f.data(), g.data(), false, 1, eu);
+				if(!(after >= before - tol * std::fabs(before))) {
+					os << "Refinement lowered the correlation at an exact pole\n";
+					return false;
+				}
+			}
 
 			// Derivatives with respect to a small rotation, checked against differences.
 			auto close = [](Real a, Real b, Real scale, Real rel) {return std::fabs(a - b) <= scale * rel;};
