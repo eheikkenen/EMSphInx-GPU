@@ -306,6 +306,8 @@ namespace emsphinx {
 				total.harmCalls += stage.harmCalls;
 				total.corrCalls += stage.corrCalls;
 				total.refineCalls += stage.refineCalls;
+				total.closeCalls += stage.closeCalls;
+				total.repeatCalls += stage.repeatCalls;
 				total.processSec += stage.processSec;
 				total.unprojSec += stage.unprojSec;
 				total.shtSec += stage.shtSec;

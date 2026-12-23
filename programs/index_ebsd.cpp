@@ -131,6 +131,7 @@ void printProfile(const emsphinx::Indexer<double>::StageStats& st) {
 	std::cout << "\tcomputeHarmonics calls : " << st.harmCalls << '\n';
 	std::cout << "\tcorrelate calls        : " << st.corrCalls << '\n';
 	std::cout << "\trefine calls           : " << st.refineCalls << '\n';
+	std::cout << "\tclose calls            : " << st.closeCalls << " settled in double precision, " << st.repeatCalls << " by a complete search\n";
 	std::cout << "\tprocess sec            : " << st.processSec << '\n';
 	std::cout << "\tunproject sec          : " << st.unprojSec << '\n';
 	std::cout << "\tSHT sec                : " << st.shtSec << '\n';

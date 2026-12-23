@@ -96,6 +96,48 @@ static bool testBatchedInverse(int n) {
                 }
             }
         }
+
+        // The single-precision search may pick another point within rounding
+        // error, but it has to list every point inside the margin.
+        constexpr float margin = 0.02f;
+        constexpr double rounding = 1e-5;
+        std::vector<std::complex<float>> groupF(group.size());
+        std::vector<float> scaleF(count);
+        std::transform(group.begin(), group.end(), groupF.begin(), [](const std::complex<double>& v) {
+            return std::complex<float>(float(v.real()), float(v.imag())); });
+        std::transform(scale.begin(), scale.end(), scaleF.begin(), [](double v) { return float(v); });
+        emsphinx::cuda::DeviceBuffer<float> deviceScaleF;
+        if(!state->preparePacked<float>(planes, step, batch, true) || state->enqueuePeaks(deviceScale.get()) ||
+           deviceScaleF.reserve(count) != cudaSuccess ||
+           cudaMemcpyAsync(deviceScaleF.get(), scaleF.data(), count * sizeof(float), cudaMemcpyHostToDevice, stream) ||
+           cudaMemcpyAsync(state->dSpec.get(), groupF.data(), groupF.size() * sizeof(groupF[0]), cudaMemcpyHostToDevice, stream) ||
+           !state->enqueuePeaks(deviceScaleF.get(), margin) || !(peaks = state->waitPeaks())) return false;
+        for(int b = 0; b < batch; ++b) {
+            const auto& peak = peaks[b];
+            auto value = [&](int i) { return b ? (actual[i] + b) * scale[i] : 0.0; };
+            double best = 0;
+            for(int i = 0; i < int(count); ++i) best = std::max(best, value(i));
+            // The compact search visits one period of each row and skips
+            // points that stand for the same rotation on a real correlation grid.
+            auto listed = [&](int i) { return i % n < period && !emsphinx::accelerator::repeatsRotation(i, n); };
+            int least = 0, most = 0;
+            if(b) for(int i = 0; i < int(count); ++i) if(listed(i)) {
+                least += value(i) >= best * (1 - margin + rounding);
+                most += value(i) >= best * (1 - margin - rounding);
+            }
+            bool pass = std::abs(peak.maximum.value - best) <= best * rounding &&
+                        value(peak.maximum.key) >= best * (1 - rounding) &&
+                        (b || !peak.maximum.key) && peak.candidates >= least && peak.candidates <= most;
+            std::vector<int> keys(peak.keys, peak.keys + std::min(peak.candidates, emsphinx::accelerator::peakCandidates));
+            std::sort(keys.begin(), keys.end());
+            pass = pass && std::adjacent_find(keys.begin(), keys.end()) == keys.end() &&
+                   std::all_of(keys.begin(), keys.end(), [&](int i) {
+                       return i >= 0 && i < int(count) && listed(i) && value(i) >= best * (1 - margin - rounding); });
+            if(!pass) {
+                std::cerr << "Incorrect single-precision peak for side " << n << " and stride " << step << '\n';
+                return false;
+            }
+        }
     }
     return true;
 }

@@ -34,9 +34,14 @@ template<class T> using Handle = std::unique_ptr<T, Destroy>;
 template<class Real, class T>
 using Storage = std::conditional_t<supported<Real>, Handle<T>, std::nullptr_t>;
 
+// A single-precision search also lists the grid points too close to the
+// maximum to rank reliably. The caller settles those in double precision.
+inline constexpr int peakCandidates = 16;
 struct Peak {
 	struct { int key; double value; } maximum;
 	double neighbors[27];
+	int candidates;           // Points in contention, including the maximum. May exceed the list.
+	int keys[peakCandidates]; // Their grid indices, in no particular order.
 };
 
 Handle<Plan> makePlan(int side, int half);
@@ -58,9 +63,11 @@ bool normalizedPeak(Plan*, const Normalization*, size_t& index, double* samples)
 
 // At most one batch may be outstanding per plan. Keep the input alive until
 // wait returns. The returned peaks remain valid until the next submission.
+// Request single precision only if refinement follows. Submission falls back
+// to double precision if the single-precision tables are unavailable.
 int batchWidth(const Plan*, const Master*, const Normalization*);
 bool submit(Plan*, const Wigner*, const Master*, const Normalization*,
-            const std::complex<double>* patterns, bool mirror, int count);
+            const std::complex<double>* patterns, bool mirror, int count, bool single = false);
 const Peak* wait(Plan*);
 void reportBatchFallback();
 

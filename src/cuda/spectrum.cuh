@@ -40,9 +40,10 @@ namespace emsphinx::accelerator {
 
 // Store each symmetry-related entry exactly once. The batched inverse
 // consumes [m/step][n][k], the standard inverse consumes [k][n][m].
-__device__ inline void storeSpectrum(cufftDoubleComplex* fxc, int side, int half, int step,
+template<class T, class Complex>
+__device__ inline void storeSpectrum(Complex* fxc, int side, int half, int step,
                                      bool packed, int k, int n, int m,
-                                     double re, double im, double ncRe, double ncIm) {
+                                     T re, T im, T ncRe, T ncIm) {
 	const size_t kStride = packed ? 1 : size_t(side) * half;
 	const size_t nStride = packed ? side : half;
 	const size_t offset = packed ? size_t(m / step) * side * side : size_t(m);
@@ -50,7 +51,7 @@ __device__ inline void storeSpectrum(cufftDoubleComplex* fxc, int side, int half
 	const size_t nk = offset + (side - k) * kStride;
 	const size_t pn = n * nStride;
 	const size_t nn = (side - n) * nStride;
-	const double sign = ((m + n) & 1) ? -1.0 : 1.0;
+	const T sign = ((m + n) & 1) ? T(-1) : T(1);
 	fxc[pk + pn] = {re, im};
 	if(k) fxc[nk + pn] = {sign * re, sign * im};
 	if(n) fxc[pk + nn] = {sign * ncRe, sign * ncIm};
@@ -267,19 +268,20 @@ __global__ inline void buildSpectrumFmPreKernel(
 
 //@brief : fused device spectrum build for fmPre using gn in shared memory
 //@note  : each thread row shares gn(j)=conj(gln)*d for one (k,n), then sweeps m
+template<class T, class Complex = typename FFTTypes<T>::Complex>
 __global__ inline void buildSpectrumFmPreGnSharedKernel(
-	const cufftDoubleComplex* __restrict__ fmPre,
-	const cufftDoubleComplex* __restrict__ gln,
-	const double* __restrict__ wigD,
-	cufftDoubleComplex* __restrict__ fxc,
+	const Complex* __restrict__ fmPre,
+	const Complex* __restrict__ gln,
+	const T* __restrict__ wigD,
+	Complex* __restrict__ fxc,
 	const int bw,
 	const int slP,
 	const int bwP,
 	const int mStep,
 	const bool fMir, const bool packed
 ) {
-	extern __shared__ cufftDoubleComplex tile[];
-	auto* gnShared = tile + threadIdx.y * bw;
+	extern __shared__ cufftDoubleComplex tile[]; // One declaration has to serve both precisions.
+	auto* gnShared = reinterpret_cast<Complex*>(tile) + threadIdx.y * bw;
 	const int orders = (bw + mStep - 1) / mStep;
 	gln += size_t(blockIdx.z) * bw * bw;
 	fxc += size_t(blockIdx.z) * orders * slP * slP;
@@ -290,8 +292,8 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 	const int wigKnBase = (k * bw + n) * bw;
 	const int glnBase = n * bw;
 	for(int j = maxKN + int(threadIdx.x); j < bw; j += int(blockDim.x)) {
-		const cufftDoubleComplex g = gln[glnBase + j];
-		const double dlnk = wigD[wigKnBase + j];
+		const Complex g = gln[glnBase + j];
+		const T dlnk = wigD[wigKnBase + j];
 		gnShared[j].x =  g.x * dlnk;
 		gnShared[j].y = -g.y * dlnk;
 	}
@@ -301,7 +303,7 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 	// entire packed spectrum before overwriting its active interior.
 	if(maxKN >= bw) {
 		for(int mi = int(threadIdx.x); mi < orders; mi += int(blockDim.x))
-			storeSpectrum(fxc, slP, bwP, mStep, packed, k, n, mi * mStep, 0, 0, 0, 0);
+			storeSpectrum(fxc, slP, bwP, mStep, packed, k, n, mi * mStep, T(0), T(0), T(0), T(0));
 		return;
 	}
 
@@ -310,17 +312,17 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 		if(m >= bw) continue;
 		const int start0 = max(m, maxKN);
 		const int fmBase = k * bw * orders + mi;
-		double vRe = 0;
-		double vIm = 0;
-		double vncRe = 0;
-		double vncIm = 0;
+		T vRe = 0;
+		T vIm = 0;
+		T vncRe = 0;
+		T vncIm = 0;
 		{
 			if(fMir) {
 				int start = start0;
 				if(((start + m) & 1) != 0) ++start;
 				// The mirror selects j+m even. Accumulate four dot
 				// products and form both complex sums just once.
-				double rr = 0, ii = 0, ri = 0, ir = 0;
+				T rr = 0, ii = 0, ri = 0, ir = 0;
 				for(int j = start; j < bw; j += 2) {
 					const auto f = fmPre[fmBase + j * orders];
 					const auto g = gnShared[j];
@@ -335,14 +337,14 @@ __global__ inline void buildSpectrumFmPreGnSharedKernel(
 				vncIm = ir - ri;
 			} else {
 				bool toggle = ((start0 + m) & 1) == 0;
-				const cufftDoubleComplex* pGn = gnShared + start0;
+				const Complex* pGn = gnShared + start0;
 				for(int j = start0; j < bw; ++j, ++pGn) {
-					const cufftDoubleComplex f = fmPre[fmBase + j * orders];
-					const cufftDoubleComplex g = *pGn;
-					const double rr = f.x * g.x;
-					const double ii = f.y * g.y;
-					const double ri = f.x * g.y;
-					const double ir = f.y * g.x;
+					const Complex f = fmPre[fmBase + j * orders];
+					const Complex g = *pGn;
+					const T rr = f.x * g.x;
+					const T ii = f.y * g.y;
+					const T ri = f.x * g.y;
+					const T ir = f.y * g.x;
 					vRe += rr - ii;
 					vIm += ir + ri;
 					if(toggle) {

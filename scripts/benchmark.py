@@ -86,7 +86,7 @@ def hardware():
 
 
 def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None, mixed_sht=False,
-              grid_side=0, refine_cpu="auto"):
+              grid_side=0, refine_cpu="auto", gpu_search="single"):
     binary = binary.resolve(strict=True)
     folder.mkdir()
     if wisdom:
@@ -108,6 +108,8 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
         env["EMSPHINX_REFINE_TABLE"] = "1"
     elif refine_cpu != "auto":
         env["EMSPHINX_REFINE_CPU"] = refine_cpu
+    if gpu_search == "double":
+        env["EMSPHINX_GPU_SINGLE"] = "0"
     report = dict(binary=str(binary), sha256=file_hash(binary),
                   environment={k: v for k, v in env.items() if k.startswith(
                       ("EMSPHINX_", "OMP_", "CUDA_VISIBLE_DEVICES", "KOKKOS_"))})
@@ -157,6 +159,10 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
     report["gpu_active"] = "GPU cross-correlation assembly path active" in text
     pipeline = re.search(r"GPU pattern pipeline active, patterns per launch = (\d+)", text)
     report["gpu_first_group"] = int(pipeline[1]) if pipeline else None
+    search = re.search(r"GPU pattern pipeline active.*, (\w+)-precision search", text)
+    report["gpu_search"] = search[1] if search else None
+    close = re.search(r"^\s*close calls +: (\d+)", text, re.MULTILINE)
+    report["close_calls"] = int(close[1]) if close else None
     report["warnings"] = [s for s in text.splitlines() if "warning" in s.lower()]
     (folder / "run.json").write_text(json.dumps(report, indent=2) + "\n")
     if run.returncode or not rate or not (folder / "result.h5").is_file():
@@ -185,6 +191,8 @@ def main():
     parser.add_argument("--grid-side", type=int, default=0, help="experimental candidate rotation grid side")
     parser.add_argument("--refine-cpu", choices=["auto", "portable", "avx2", "avx512", "table"],
                         default="auto", help="cap the candidate CPU kernels or use the original table algorithm")
+    parser.add_argument("--gpu-search", choices=["single", "double"], default="single",
+                        help="precision of the candidate GPU search; refinement always uses double")
     parser.add_argument("--compare", type=Path, help="defaults to test/compare_ebsd beside the first candidate")
     parser.add_argument("--roi", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     args = parser.parse_args()
@@ -219,7 +227,7 @@ def main():
             continue
         folder = root / name
         benchmark(binary, folder, nml, name == "cuda", mixed_sht=args.mixed_sht,
-                  grid_side=args.grid_side, refine_cpu=args.refine_cpu)
+                  grid_side=args.grid_side, refine_cpu=args.refine_cpu, gpu_search=args.gpu_search)
         result = subprocess.run([compare, reference, folder / "result.h5"],
                                 stdout=subprocess.PIPE, text=True)
         (folder / "comparison.json").write_text(result.stdout)

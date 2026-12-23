@@ -76,6 +76,8 @@ namespace emsphinx {
 			uint64_t harmCalls   = 0;
 			uint64_t corrCalls   = 0;
 			uint64_t refineCalls = 0;
+			uint64_t closeCalls  = 0;//searches that single precision could not settle
+			uint64_t repeatCalls = 0;//close calls that needed a complete double precision search
 			double   processSec  = 0;
 			double   unprojSec   = 0;
 			double   shtSec      = 0;
@@ -391,7 +393,7 @@ namespace emsphinx {
 			const auto start = stageStats.enabled ? Clock::now() : Clock::time_point{};
 			size_t pending = 0;
 			for(auto* phase : batchPhases) {
-				if(!phase->submitBatch(spectra[slot].data(), int(width))) break;
+				if(!phase->submitBatch(spectra[slot].data(), int(width), ref)) break;
 				++pending;
 			}
 			if(pending != batchPhases.size()) {
@@ -419,7 +421,9 @@ namespace emsphinx {
 				}
 				for(size_t j = 0; j < valid; ++j) {
 					auto& r = results[(base + j) * ranks + p];
-					r.corr = phase->interpolatePeak(peaks[j].maximum.key, peaks[j].neighbors, r.qu);
+					stageStats.closeCalls += peaks[j].candidates != 1;
+					stageStats.repeatCalls += peaks[j].candidates > accelerator::peakCandidates;
+					r.corr = phase->batchPeak(peaks[j], spectra[slot].data() + j * stride, r.qu);
 				}
 			}
 			if(pipelineFailed) {

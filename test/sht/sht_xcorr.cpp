@@ -345,17 +345,56 @@ namespace emsphinx {
 					std::transform(gln.begin(), gln.end(), spectra.begin() + i * gln.size(),
 					               [i](const auto& v) { return v * Real(1 << i); });
 				}
-				if(!s2.submitBatch(spectra.data(), count)) throw std::runtime_error("Batch submission failed");
-				const auto* peaks = s2.waitBatch();
-				if(!peaks) throw std::runtime_error("Batch readback failed");
-				for(int i = 0; i < count; ++i) {
-					Real angles[3];
-					s2.interpolatePeak(peaks[i].maximum.key, peaks[i].neighbors, angles);
-					const Real score = s2.refinePeak(spectra.data() + i * gln.size(), angles);
-					if(!(std::abs(score / (1 << i) - xc) <= Real(1e-8) * (1 + std::abs(xc))) ||
-					   !std::equal(angles, angles + 3, eu, [](Real a, Real b) { return std::abs(a - b) < Real(1e-8); }))
-						throw std::runtime_error("Batch refinement disagrees with individual indexing");
+				accelerator::Peak doubt{};
+				for(bool single : {true, false}) {
+					if(!s2.submitBatch(spectra.data(), count, single)) throw std::runtime_error("Batch submission failed");
+					const auto* peaks = s2.waitBatch();
+					if(!peaks) throw std::runtime_error("Batch readback failed");
+					doubt = peaks[0];
+					for(int i = 0; i < count; ++i) {
+						Real angles[3];
+						s2.batchPeak(peaks[i], spectra.data() + i * gln.size(), angles);
+						const Real score = s2.refinePeak(spectra.data() + i * gln.size(), angles);
+						if(!(std::abs(score / (1 << i) - xc) <= Real(1e-8) * (1 + std::abs(xc))) ||
+						   !std::equal(angles, angles + 3, eu, [](Real a, Real b) { return std::abs(a - b) < Real(1e-8); }))
+							throw std::runtime_error("Batch refinement disagrees with individual indexing");
+					}
 				}
+
+				// Pretend that single precision picked the wrong one of two close points,
+				// then that too many points were close. Both must restore the true peak.
+				Real expected[3], angles[3];
+				const int best = doubt.maximum.key;
+				const Real peak = s2.interpolatePeak(best, doubt.neighbors, expected);
+				doubt.maximum = {best ? best - 1 : best + 1, doubt.maximum.value};
+				std::fill(doubt.neighbors, doubt.neighbors + 27, 0.0);
+				doubt.keys[0] = doubt.maximum.key;
+				doubt.keys[1] = best;
+				for(int candidates : {2, accelerator::peakCandidates + 1}) {
+					doubt.candidates = candidates;
+					const Real settled = s2.batchPeak(doubt, gln.data(), angles);
+					if(!(std::abs(settled - peak) <= Real(1e-10) * (1 + std::abs(peak))) ||
+					   !std::equal(angles, angles + 3, expected, [](Real a, Real b) { return std::abs(a - b) < Real(1e-8); }))
+						throw std::runtime_error("Close call was not settled in double precision");
+				}
+
+				// The grid repeats each rotation many times at beta = pi. Those copies
+				// always tie, so they must not count as separate close calls.
+				const Real pole[3] = {Real(0.3), emsphinx::Constants<Real>::pi, Real(0.1)};
+				wigner::rotateHarmonics(bw, flm.data(), spectra.data(), pole);
+				for(int i = 1; i < count; ++i) std::copy_n(spectra.begin(), gln.size(), spectra.begin() + i * gln.size());
+				if(!s2.submitBatch(spectra.data(), count, true)) throw std::runtime_error("Polar batch submission failed");
+				const auto* polar = s2.waitBatch();
+				if(!polar || polar[0].candidates < 1 || polar[0].candidates > accelerator::peakCandidates)
+					throw std::runtime_error("Repeated polar rotations were treated as close calls");
+
+				// Blank patterns have no peak to settle.
+				std::fill(spectra.begin(), spectra.end(), std::complex<Real>(0));
+				if(!s2.submitBatch(spectra.data(), count, true)) throw std::runtime_error("Blank batch submission failed");
+				const auto* blank = s2.waitBatch();
+				if(!blank || blank[0].candidates != 0 || blank[0].maximum.key != 0 ||
+				   s2.batchPeak(blank[0], spectra.data(), angles) != Real(0))
+					throw std::runtime_error("Incorrect peak for a blank pattern");
 			}
 #endif
 			xtal::zyz2qu(eu, r);//convert to a quaternion

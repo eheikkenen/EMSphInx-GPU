@@ -48,6 +48,8 @@
 #include <new>
 #include <numeric>
 #include <string>
+#include <type_traits>
+#include <vector>
 
 #include <cufft.h>
 #include <thrust/device_ptr.h>
@@ -230,16 +232,34 @@ private:
 	cufftHandle handle = 0;
 };
 
+// The grouped search runs in either precision. Everything else is double.
+template<class T> struct FFTTypes;
+template<> struct FFTTypes<double> {
+	using Complex = cufftDoubleComplex;
+	static constexpr cufftType complexType = CUFFT_Z2Z, realType = CUFFT_Z2D;
+	__device__ static constexpr double lowest() { return -DBL_MAX; }
+	static cufftResult inverse(cufftHandle plan, Complex* in, Complex* out) { return cufftExecZ2Z(plan, in, out, CUFFT_INVERSE); }
+	static cufftResult inverse(cufftHandle plan, Complex* in, double* out) { return cufftExecZ2D(plan, in, out); }
+};
+template<> struct FFTTypes<float> {
+	using Complex = cufftComplex;
+	static constexpr cufftType complexType = CUFFT_C2C, realType = CUFFT_C2R;
+	__device__ static constexpr float lowest() { return -FLT_MAX; }
+	static cufftResult inverse(cufftHandle plan, Complex* in, Complex* out) { return cufftExecC2C(plan, in, out, CUFFT_INVERSE); }
+	static cufftResult inverse(cufftHandle plan, Complex* in, float* out) { return cufftExecC2R(plan, in, out); }
+};
+
 // One pattern per grid row. Block partials carry the original linear
 // index, so ties select the same first maximum as the full-grid search.
-using PeakPair = cub::KeyValuePair<int, double>;
+template<class T> using PeakPair = cub::KeyValuePair<int, T>;
 constexpr int peakThreads = 256;
-using PeakReduce = cub::BlockReduce<PeakPair, peakThreads>;
+template<class T> using PeakReduce = cub::BlockReduce<PeakPair<T>, peakThreads>;
 
 // Two Hermitian rows A and B can share one complex inverse.
 // Form A+iB, including the conjugate half, while inserting gaps.
-__global__ inline void pairSpectrum(const cufftDoubleComplex* packed,
-                                   cufftDoubleComplex* spectrum, int n, int rows, int period, int step, int planes) {
+template<class Complex>
+__global__ inline void pairSpectrum(const Complex* packed,
+                                   Complex* spectrum, int n, int rows, int period, int step, int planes) {
 	const int r = 2 * blockIdx.x;
 	// The Y transform writes [y][k][pattern][order]. Adjacent threads
 	// can load adjacent orders, including across a pair of rows.
@@ -251,7 +271,7 @@ __global__ inline void pairSpectrum(const cufftDoubleComplex* packed,
 	auto* dst = spectrum + (size_t(blockIdx.y) * gridDim.x + blockIdx.x) * period;
 	for(int m = threadIdx.x; m <= period / 2; m += blockDim.x) {
 		const int plane = m / step;
-		cufftDoubleComplex x{0,0}, y{0,0};
+		Complex x{0,0}, y{0,0};
 		if(plane < planes && plane * step == m) {
 			x = a[plane];
 			if(b) y = b[plane];
@@ -264,18 +284,16 @@ __global__ inline void pairSpectrum(const cufftDoubleComplex* packed,
 	}
 }
 
-__global__ inline void peakPartials(const double* values, const double* scale,
-                                     PeakPair* partials, int side, int period, int count, bool paired) {
-	__shared__ PeakReduce::TempStorage temp;
-	const unsigned start = blockIdx.x * blockDim.x + threadIdx.x;
-	const unsigned stride = blockDim.x * gridDim.x;
-	PeakPair best{INT_MAX, -DBL_MAX};
+// Pass this thread's share of one pattern's normalized grid to visit(index, value).
+template<class T, class Visit>
+__device__ inline void visitGrid(const T* values, const T* scale,
+                                 int side, int period, int count, bool paired, Visit visit) {
 	if(paired) {
 		// The real and imaginary components are consecutive rows.
 		// Skip the unused imaginary row when the row count is odd.
 		const int rows = count / period;
 		const int pairs = (rows + 1) / 2;
-		const auto* data = reinterpret_cast<const cufftDoubleComplex*>(values) + size_t(blockIdx.y) * pairs * period;
+		const auto* data = reinterpret_cast<const typename FFTTypes<T>::Complex*>(values) + size_t(blockIdx.y) * pairs * period;
 		// Assign whole row pairs to a block. Compute the column once so
 		// index reconstruction needs no division inside the reduction.
 		const int tile = max(1, int(blockDim.x) / period);
@@ -285,38 +303,80 @@ __global__ inline void peakPartials(const double* values, const double* scale,
 				for(int p = blockIdx.x * tile + offset; p < pairs; p += gridDim.x * tile) {
 					const int idx = 2 * p * side + x;
 					const auto v = data[p * period + x];
-					best = cub::ArgMax()(best, PeakPair{idx, v.x * scale[idx]});
-					if(2*p + 1 < rows) best = cub::ArgMax()(best, PeakPair{idx + side, v.y * scale[idx + side]});
+					visit(idx, v.x * scale[idx]);
+					if(2*p + 1 < rows) visit(idx + side, v.y * scale[idx + side]);
 				}
 			}
 		}
 	} else {
 		values += size_t(blockIdx.y) * count;
-		for(unsigned i = start; i < unsigned(count); i += stride) {
+		const unsigned stride = blockDim.x * gridDim.x;
+		for(unsigned i = blockIdx.x * blockDim.x + threadIdx.x; i < unsigned(count); i += stride) {
 			const int idx = period == side ? i : i + (i / period) * (side - period);
-			best = cub::ArgMax()(best, PeakPair{idx, values[i] * scale[idx]});
+			visit(idx, values[i] * scale[idx]);
 		}
 	}
-	best = PeakReduce(temp).Reduce(best, cub::ArgMax());
+}
+
+template<class T>
+__global__ inline void peakPartials(const T* values, const T* scale,
+                                     PeakPair<T>* partials, int side, int period, int count, bool paired) {
+	__shared__ typename PeakReduce<T>::TempStorage temp;
+	PeakPair<T> best{INT_MAX, FFTTypes<T>::lowest()};
+	visitGrid(values, scale, side, period, count, paired, [&best](int idx, T value) {
+		best = cub::ArgMax()(best, PeakPair<T>{idx, value});
+	});
+	best = PeakReduce<T>(temp).Reduce(best, cub::ArgMax());
 	if(threadIdx.x == 0) partials[blockIdx.y * gridDim.x + blockIdx.x] = best;
 }
 
-__global__ inline void finishPeaks(const PeakPair* partials, int blocks,
-                                   const double* values, const double* scale, Peak* peaks,
+// At beta = 0 and pi only the sum or difference of alpha and gamma matters,
+// so every row of the slice repeats the rotations in its first row.
+__host__ __device__ inline bool repeatsRotation(int index, int side) {
+	const int plane = side * side;
+	const int k = index / plane;
+	return (k == 0 || 2 * k == side) && index % plane >= side;
+}
+
+// List every rotation that rounding could have ranked below the maximum.
+// Use the block layout of peakPartials: only blocks whose own maximum lies
+// within the margin read their share of the grid again.
+template<class T>
+__global__ inline void listCandidates(const T* values, const T* scale, const PeakPair<T>* partials, Peak* peaks,
+                                      int side, int period, int count, bool paired, T margin) {
+	Peak& peak = peaks[blockIdx.y];
+	const T best = T(peak.maximum.value);
+	const T limit = best - margin * best;
+	// Leave the list empty for blank or invalid patterns.
+	if(!(best > 0) || !(partials[blockIdx.y * gridDim.x + blockIdx.x].value >= limit)) return;
+	visitGrid(values, scale, side, period, count, paired, [&peak, limit, side](int idx, T value) {
+		if(value >= limit && !repeatsRotation(idx, side)) {
+			const int i = atomicAdd(&peak.candidates, 1);
+			if(i < peakCandidates) peak.keys[i] = idx;
+		}
+	});
+}
+
+template<class T>
+__global__ inline void finishPeaks(const PeakPair<T>* partials, int blocks,
+                                   const T* values, const T* scale, Peak* peaks,
                                    int side, int half, int period, bool paired) {
-	__shared__ PeakReduce::TempStorage temp;
+	__shared__ typename PeakReduce<T>::TempStorage temp;
 	__shared__ int center;
 	partials += blockIdx.x * blocks;
 	const int rows = side * half;
 	values += size_t(blockIdx.x) * (paired ? rows + (rows & 1) : rows) * period;
-	PeakPair best{INT_MAX, -DBL_MAX};
+	PeakPair<T> best{INT_MAX, FFTTypes<T>::lowest()};
 	for(int i = threadIdx.x; i < blocks; i += blockDim.x) best = cub::ArgMax()(best, partials[i]);
-	best = PeakReduce(temp).Reduce(best, cub::ArgMax());
+	best = PeakReduce<T>(temp).Reduce(best, cub::ArgMax());
 	if(threadIdx.x == 0) {
 		// No finite maximum (e.g. a blank input) must never address
 		// a sentinel location while gathering the neighborhood.
-		if(best.key == INT_MAX) best = PeakPair{0, values[0] * scale[0]};
+		if(best.key == INT_MAX) best = PeakPair<T>{0, values[0] * scale[0]};
 		peaks[blockIdx.x].maximum = {best.key, best.value};
+		// Double precision settles the maximum. listCandidates fills in the rest.
+		peaks[blockIdx.x].candidates = std::is_same_v<T, double>;
+		peaks[blockIdx.x].keys[0] = best.key;
 		center = best.key;
 	}
 	__syncthreads();
@@ -331,8 +391,9 @@ __global__ inline void finishPeaks(const PeakPair* partials, int blocks,
 
 // The two complex transforms only visit nonzero m planes. Reinsert
 // symmetry gaps when writing the half spectrum for the real transform.
-__global__ inline void expandSpectrum(const cufftDoubleComplex* packed,
-                                    cufftDoubleComplex* spectrum, int n, int h, int step, int planes) {
+template<class Complex>
+__global__ inline void expandSpectrum(const Complex* packed,
+                                    Complex* spectrum, int n, int h, int step, int planes) {
 	const int k = blockIdx.y;
 	const int y = blockIdx.x;
 	const size_t planeBase = (size_t(k) * gridDim.z + blockIdx.z) * planes;
@@ -341,7 +402,7 @@ __global__ inline void expandSpectrum(const cufftDoubleComplex* packed,
 		const int plane = m / step;
 		const bool active = plane < planes && plane * step == m;
 		spectrum[row * h + m] = active
-			? packed[(planeBase + plane) * n + y] : cufftDoubleComplex{0, 0};
+			? packed[(planeBase + plane) * n + y] : Complex{0, 0};
 	}
 }
 
@@ -362,7 +423,7 @@ struct Plan {
 	bool downloaded = false;
 	cuda::DeviceBuffer<double> dGatherVal;
 	cuda::DeviceBuffer<unsigned char> dReduceTmp;
-	cuda::DeviceBuffer<PeakPair> partials;
+	cuda::DeviceBuffer<PeakPair<double>> partials;
 	struct FreePinned {
 		void operator()(Peak* ptr) const { cudaFreeHost(ptr); }
 	};
@@ -379,6 +440,8 @@ struct Plan {
 	int packedStep = 0, xPeriod = 0;
 	int packedPlanes = 0, packedBatch = 0;
 	bool compactRows = false, paired = false;
+	bool packedSingle = false; // The buffers then hold float data.
+	std::vector<cufftComplex> singleGln;
 	bool enableFull3d = true;
 	std::atomic<bool> ready{false};
 	std::mutex mtx;
@@ -435,10 +498,13 @@ struct Plan {
 	// Called by the owning correlator before assembling its device spectrum.
 	// One plan per axis covers all active orders. Fall back to the standard
 	// layout if the device cannot create the plans or allocate scratch.
+	template<class T = double>
 	bool preparePacked(int planes, int step, int batch = 1, bool compact = false) {
+		using Types = FFTTypes<T>;
+		constexpr bool single = std::is_same_v<T, float>;
 		if(!ready || step < (compact ? 1 : 2) || step > vH || planes < 1 || planes > (vH + step - 1) / step) return false;
 		if(batch < 1 || batch > 65535 || (!compact && batch != 1) || vN * vH > INT_MAX / batch) return false;
-		if(planes == packedPlanes && step == packedStep && batch == packedBatch && compact == compactRows) return true;
+		if(planes == packedPlanes && step == packedStep && batch == packedBatch && compact == compactRows && single == packedSingle) return true;
 		packedX.reset();
 		packedZ.reset();
 		packedY.reset();
@@ -462,13 +528,15 @@ struct Plan {
 		// For paired rows cuFFT transposes the Y output back into the
 		// original spectrum buffer, then X runs in place in the real buffer.
 		const int yBatch = orders * vH;
+		// Both precisions share the buffers, which are sized in doubles.
+		const auto doubles = [](size_t values) { return (values * sizeof(T) + sizeof(double) - 1) / sizeof(double); };
 		const size_t spectrumSize = paired ? scratch : std::max(scratch, size_t(transforms) * input[0]);
-		if(packedZ.planMany(1, length, length, 1, vN, length, orders * vN, 1, CUFFT_Z2Z, orders * vN, true) != CUFFT_SUCCESS ||
-		   packedY.planMany(1, length, length, 1, vN, length, paired ? yBatch : 1, paired ? 1 : vN, CUFFT_Z2Z, yBatch, true) != CUFFT_SUCCESS ||
-		   packedX.planMany(1, x, input, 1, input[0], output, 1, output[0], paired ? CUFFT_Z2Z : CUFFT_Z2D, transforms, true) != CUFFT_SUCCESS ||
+		if(packedZ.planMany(1, length, length, 1, vN, length, orders * vN, 1, Types::complexType, orders * vN, true) != CUFFT_SUCCESS ||
+		   packedY.planMany(1, length, length, 1, vN, length, paired ? yBatch : 1, paired ? 1 : vN, Types::complexType, yBatch, true) != CUFFT_SUCCESS ||
+		   packedX.planMany(1, x, input, 1, input[0], output, 1, output[0], paired ? Types::complexType : Types::realType, transforms, true) != CUFFT_SUCCESS ||
 		   !bindPackedPlans() ||
-		   dSpec.reserve(spectrumSize) != cudaSuccess ||
-		   dReal.reserve(std::max(2 * scratch, size_t(transforms) * output[0] * (paired ? 2 : 1))) != cudaSuccess) {
+		   dSpec.reserve(doubles(spectrumSize)) != cudaSuccess ||
+		   dReal.reserve(doubles(std::max(2 * scratch, size_t(transforms) * output[0] * (paired ? 2 : 1)))) != cudaSuccess) {
 			packedX.reset();
 			packedZ.reset();
 			packedY.reset();
@@ -478,23 +546,34 @@ struct Plan {
 		packedPlanes = planes;
 		packedBatch = batch;
 		compactRows = compact;
+		packedSingle = single;
 		return true;
 	}
 
 	// Called only by the worker owning this stream. A group of patterns
 	// shares one set of transforms, one readback and one completion wait.
-	bool enqueuePeaks(const double* scale) {
-		if(!ready || !scale || !compactRows || !packedPlanes || realCount > INT_MAX) return false;
+	// A positive margin lists the grid points within that fraction of the maximum.
+	template<class T>
+	bool enqueuePeaks(const T* scale, T margin = 0) {
+		if(!ready || !scale || !compactRows || !packedPlanes || realCount > INT_MAX ||
+		   packedSingle != std::is_same_v<T, float>) return false;
 		const int count = vN * vH * xPeriod;
 		const int blocks = std::min(1024, 1 + (count - 1) / (peakThreads * 8));
 		if(!reservePeaks(packedBatch) || !hostPeak ||
 		   partials.reserve(size_t(blocks) * packedBatch) != cudaSuccess) return false;
-		if(!packedInverse()) return false;
-		peakPartials<<<dim3(blocks, packedBatch), peakThreads, 0, stream.get()>>>(
-			dReal.get(), scale, partials.get(), vN, xPeriod, count, paired);
+		if(!packedInverse<T>()) return false;
+		const auto* grid = reinterpret_cast<const T*>(dReal.get());
+		auto* best = reinterpret_cast<PeakPair<T>*>(partials.get());
+		peakPartials<T><<<dim3(blocks, packedBatch), peakThreads, 0, stream.get()>>>(
+			grid, scale, best, vN, xPeriod, count, paired);
 		if(cudaGetLastError() != cudaSuccess) return false;
-		finishPeaks<<<packedBatch, peakThreads, 0, stream.get()>>>(
-			partials.get(), blocks, dReal.get(), scale, dPeak.get(), vN, vH, xPeriod, paired);
+		finishPeaks<T><<<packedBatch, peakThreads, 0, stream.get()>>>(
+			best, blocks, grid, scale, dPeak.get(), vN, vH, xPeriod, paired);
+		if(margin > 0) {
+			if(cudaGetLastError() != cudaSuccess) return false;
+			listCandidates<T><<<dim3(blocks, packedBatch), peakThreads, 0, stream.get()>>>(
+				grid, scale, best, dPeak.get(), vN, xPeriod, count, paired, margin);
+		}
 		return cudaGetLastError() == cudaSuccess &&
 		       enqueueRead(hostPeak.get(), dPeak.get(), packedBatch * sizeof(Peak), "batch peaks");
 	}
@@ -571,20 +650,24 @@ private:
 		return true;
 	}
 
+	template<class T>
 	bool packedInverse() {
-		auto* tmp = reinterpret_cast<cufftDoubleComplex*>(dReal.get());
-		if(cufftExecZ2Z(packedZ.get(), dSpec.get(), tmp, CUFFT_INVERSE) != CUFFT_SUCCESS ||
-		   cufftExecZ2Z(packedY.get(), tmp, paired ? dSpec.get() : tmp, CUFFT_INVERSE) != CUFFT_SUCCESS) return false;
+		using Types = FFTTypes<T>;
+		using Complex = typename Types::Complex;
+		auto* spectrum = reinterpret_cast<Complex*>(dSpec.get());
+		auto* tmp = reinterpret_cast<Complex*>(dReal.get());
+		if(Types::inverse(packedZ.get(), spectrum, tmp) != CUFFT_SUCCESS ||
+		   Types::inverse(packedY.get(), tmp, paired ? spectrum : tmp) != CUFFT_SUCCESS) return false;
 		if(paired) {
-			pairSpectrum<<<dim3((vH * vN + 1) / 2, packedBatch), 64, 0, stream.get()>>>(
-				dSpec.get(), tmp, vN, vH * vN, xPeriod, packedStep / (vN / xPeriod), packedPlanes);
+			pairSpectrum<Complex><<<dim3((vH * vN + 1) / 2, packedBatch), 64, 0, stream.get()>>>(
+				spectrum, tmp, vN, vH * vN, xPeriod, packedStep / (vN / xPeriod), packedPlanes);
 			return cudaGetLastError() == cudaSuccess &&
-			       cufftExecZ2Z(packedX.get(), tmp, tmp, CUFFT_INVERSE) == CUFFT_SUCCESS;
+			       Types::inverse(packedX.get(), tmp, tmp) == CUFFT_SUCCESS;
 		}
-		expandSpectrum<<<dim3(vN, vH, packedBatch), 128, 0, stream.get()>>>(
-			tmp, dSpec.get(), vN, xPeriod / 2 + 1, packedStep / (vN / xPeriod), packedPlanes);
+		expandSpectrum<Complex><<<dim3(vN, vH, packedBatch), 128, 0, stream.get()>>>(
+			tmp, spectrum, vN, xPeriod / 2 + 1, packedStep / (vN / xPeriod), packedPlanes);
 		return cudaGetLastError() == cudaSuccess &&
-		       cufftExecZ2D(packedX.get(), dSpec.get(), dReal.get()) == CUFFT_SUCCESS;
+		       Types::inverse(packedX.get(), spectrum, reinterpret_cast<T*>(dReal.get())) == CUFFT_SUCCESS;
 	}
 
 	bool runInverseLocked(double* signal, const size_t dx, bool copyOut, bool packed = false) {
@@ -616,7 +699,7 @@ private:
 				return false;
 			}
 			if(packed) {
-				if(!packedInverse()) {
+				if(!packedInverse<double>()) {
 					warnCufftFallback("batched inverse failed");
 					cleanup();
 					return false;

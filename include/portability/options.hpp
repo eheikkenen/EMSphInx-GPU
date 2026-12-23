@@ -27,6 +27,7 @@ struct RuntimeOptions {
     const bool gpuGnShared;
     const bool precomputeFm;
     const bool gpuNormFast;
+    const bool gpuSingle;
     const bool gpuBackproject;
     const bool profileStages;
     const bool ompAffinityDefaults;
@@ -49,6 +50,7 @@ struct RuntimeOptions {
         gpuGnShared(!isZero(lookup("EMSPHINX_GPU_GN_PRE"))),
         precomputeFm(!isZero(lookup("EMSPHINX_PRECOMP_FM"))),
         gpuNormFast(!isZero(lookup("EMSPHINX_GPU_NORM_FAST"))),
+        gpuSingle(!isZero(lookup("EMSPHINX_GPU_SINGLE"))),
         gpuBackproject(isOne(lookup("EMSPHINX_GPU_BACKPROJECT"))),
         profileStages(isOne(lookup("EMSPHINX_PROFILE_STAGES"))),
         ompAffinityDefaults(!isZero(lookup("EMSPHINX_OMP_AFFINITY_DEFAULTS"))),

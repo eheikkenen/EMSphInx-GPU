@@ -330,9 +330,18 @@ namespace emsphinx {
 			// Each worker owns its stream. Only CPU refinement and harmonic
 			// analysis may run between submission and collection of the peaks.
 			int batchWidth() const;
-			bool submitBatch(const std::complex<Real>* gln, int batch);
+			bool submitBatch(const std::complex<Real>* gln, int batch, bool single = false);
 			const accelerator::Peak* waitBatch();
 			Real interpolatePeak(size_t index, const double* values, Real* eu) const;
+
+			//@brief     : get the interpolated maximum of one pattern in a finished batch
+			//@param peak: result from waitBatch
+			//@param gln : the submitted spectrum of the same pattern
+			//@param eu  : location to write rotation of maximum normalized cross correlation as ZYZ euler angle
+			//@return    : interpolated maximum
+			//@note      : ranks close calls from a single-precision search in double precision. This can
+			//             overwrite the first result of the batch, so handle the patterns in order.
+			Real batchPeak(const accelerator::Peak& peak, std::complex<Real> const * const gln, Real * const eu);
 
 			//@brief    : compute the rotation of the maximum normalized cross correlation between two spherical functions
 			//@param gln: spherical harmonic coefficients for the template function
@@ -366,6 +375,7 @@ namespace emsphinx {
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <numeric>
 
 #include "constants.hpp"
 #include "wigner.hpp"
@@ -1353,10 +1363,10 @@ namespace emsphinx {
 		}
 
 		template <typename Real>
-		bool NormalizedCorrelator<Real>::submitBatch(const std::complex<Real>* gln, int batch) {
+		bool NormalizedCorrelator<Real>::submitBatch(const std::complex<Real>* gln, int batch, bool single) {
 			if constexpr(accelerator::supported<Real>) {
 				return accelerator::submit(this->plan.gpuState.get(), this->xcLut->deviceWigD.get(),
-				                           ncLut->master.device.get(), ncLut->normalization.get(), gln, ncLut->mr, batch);
+				                           ncLut->master.device.get(), ncLut->normalization.get(), gln, ncLut->mr, batch, single);
 			}
 			return false;
 		}
@@ -1374,6 +1384,46 @@ namespace emsphinx {
 			size_t knm[3];
 			detail::extractInds(index, this->slP, knm);
 			return this->fitPeak(knm, samples, eu);
+		}
+
+		template <typename Real>
+		Real NormalizedCorrelator<Real>::batchPeak(const accelerator::Peak& peak, std::complex<Real> const * const gln, Real * const eu) {
+			if(1 == peak.candidates) return interpolatePeak(peak.maximum.key, peak.neighbors, eu);
+
+			if(peak.candidates < 1 || peak.candidates > accelerator::peakCandidates) {
+				// A blank or invalid pattern has no maximum in either precision.
+				const Real power = std::accumulate(gln, gln + this->bw * this->bw, Real(0),
+				                                   [](const Real sum, const std::complex<Real>& v) {return sum + std::norm(v);});
+				if(!(power > Real(0)) || !std::isfinite(power)) return interpolatePeak(peak.maximum.key, peak.neighbors, eu);
+				return correlate(gln, eu, false);//too many points to rank individually
+			}
+
+			//evaluate the listed grid points directly
+			auto value = [&](const size_t index) {
+				Real angles[3];
+				this->indexEuler(index, angles);
+				return this->derivatives(ncLut->flm.data(), gln, angles, NULL, NULL, this->bw, ncLut->mr, ncLut->nf, false) * ncLut->rDen[index];
+			};
+			std::array<int, accelerator::peakCandidates> keys;
+			const auto end = std::copy_n(peak.keys, peak.candidates, keys.begin());
+			std::sort(keys.begin(), end);//ties select the first maximum
+			int best = keys.front();
+			Real vMax = value(best);
+			for(auto it = keys.begin() + 1; it != end; ++it) {
+				const Real v = value(*it);
+				if(v > vMax) {
+					vMax = v;
+					best = *it;
+				}
+			}
+			if(best == peak.maximum.key) return interpolatePeak(best, peak.neighbors, eu);
+
+			//the batch only gathered neighbors of its own maximum
+			size_t knm[3];
+			detail::extractInds(best, this->slP, knm);
+			double neighbors[27];
+			for(size_t i = 0; i < 27; ++i) neighbors[i] = value(detail::neighborhoodIndex(knm, this->slP, 1, i / 9, (i / 3) % 3, i % 3));
+			return interpolatePeak(best, neighbors, eu);
 		}
 
 		//@brief    : compute the rotation of the maximum normalized cross correlation between two spherical functions

@@ -29,6 +29,14 @@ EMSPHINX_REFINE_CPU=avx2 build-validation/cpu/test/benchmark/BenchRefine 113 6 1
 This compares the new and table calculations on identical inputs. Use
 the full indexer to measure patterns per second.
 
+## Check GPU search precision
+
+The grouped GPU search uses single precision by default. Add
+`--gpu-search double` to run the candidate's search in double precision.
+Check `gpu_search` in `run.json` for the precision that ran, and
+`close_calls` for the number of searches that had to be settled in double
+precision. Both should pass against the same baseline.
+
 ## Build a reference
 
 From the repository root, use the original Git revision and a Release build

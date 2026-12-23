@@ -168,6 +168,7 @@ and explicit batch sizes still come from the namelist.
 - `EMSPHINX_GPU_PATTERNS` selects how many patterns share a GPU launch. Eligible normalized scans use one or two by default while CPU refinement overlaps the next group. Multiphase scans use the smallest group size supported by all phases. Set `1`, `2` or `4` to request a group size, or `0` to disable the pipeline. Larger groups can require more GPU memory.
 - `EMSPHINX_GPU_BACKPROJECT` (default: `0`): set `1` to enable GPU backprojection (requires CUDA-enabled Kokkos build).
 - `EMSPHINX_GPU_NORM_FAST` (default: `1`): set `0` to disable fast normalized-correlation GPU path.
+- `EMSPHINX_GPU_SINGLE` (default: `1`): the grouped GPU search runs in single precision when refinement is on. It only picks where refinement starts, and points too close to rank are compared again in double precision. Refinement and scores always use double precision. Set `0` to search in double precision.
 - `EMSPHINX_PROFILE_STAGES` (default: `0`): set `1` to print stage timing summary.
 
 ### Performance and debugging
