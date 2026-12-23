@@ -537,18 +537,17 @@ namespace emsphinx {
 		// climb, in steps of at most one grid cell in each direction.
 		template <typename Real>
 		bool testRefinementSteps(std::ostream& os) {
-			// Steps lead uphill from any kind of point. They are subtracted.
-			const Real nan = std::numeric_limits<Real>::quiet_NaN();
-			const Real curvature[5][3] = {{-300, -200, -100}, {300, 200, 100}, {-300, 200, -100}, {-300, nan, -300}, {300, nan, 300}};
+			// Steps lead uphill from any kind of point.
+			const Real curvature[4][3] = {{-300, -200, -100}, {300, 200, 100}, {-300, 200, -100}, {-300, -200, 100}};
 			for(const auto& d : curvature) {
-				const Real hes[9] = {d[0], 0, 0, 0, d[1], 0, 0, 0, d[2]}, jac[3] = {3, std::isnan(d[1]) ? nan : Real(-2), 1};
+				const Real hes[9] = {d[0], 0, 0, 0, d[1], 0, 0, 0, d[2]}, jac[3] = {3, -2, 1};
 				Real step[3];
-				const Real limit = Real(0.001);
-				const bool found = detail::newtonStep(hes, jac, Real(1), limit, step);
-				const Real climb = -step[0] * jac[0] - (std::isnan(d[1]) ? 0 : step[1] * jac[1]) - step[2] * jac[2];
-				const Real mag2 = step[0]*step[0] + step[1]*step[1] + step[2]*step[2] + step[0]*step[2]*std::cos(Real(1))*2;
-				if(!found || !(climb > 0) || !(mag2 <= limit)) {
-					os << "Refinement step for curvature " << d[0] << ' ' << d[1] << ' ' << d[2] << " climbs " << climb << " over " << std::sqrt(mag2) << " radians\n";
+				const Real limit = Real(0.03);
+				const bool found = detail::newtonStep(hes, jac, limit, step);
+				const Real climb = std::inner_product(step, step + 3, jac, Real(0));
+				const Real angle = std::sqrt(std::inner_product(step, step + 3, step, Real(0)));
+				if(!found || !(climb > 0) || !(angle <= limit)) {
+					os << "Refinement step for curvature " << d[0] << ' ' << d[1] << ' ' << d[2] << " climbs " << climb << " over " << angle << " radians\n";
 					return false;
 				}
 			}
@@ -563,8 +562,36 @@ namespace emsphinx {
 				return s2.derivatives(flm.data(), gln.data(), eu, nullptr, nullptr, bw, false, 1, false);
 			};
 
+			// Derivatives with respect to a small rotation, checked against differences.
+			auto close = [](Real a, Real b, Real scale, Real rel) {return std::fabs(a - b) <= scale * rel;};
+			for(const Real beta : {Real(1.1), Real(-0.4), Real(2.9), Real(-3.1), Real(0.02)}) {
+				const Real eu[3] = {Real(0.7), beta, Real(-1.9)}, h = Real(1e-4);
+				Real jac[3], hes[9];
+				s2.derivatives(flm.data(), gln.data(), eu, jac, hes, bw, false, 1);
+				detail::rotationDerivatives(beta, jac, hes);
+				auto shifted = [&](int i, Real a, int j, Real b) {
+					Real rot[3] = {0, 0, 0}, moved[3] = {eu[0], eu[1], eu[2]};
+					rot[i] += a;
+					rot[j] += b;
+					detail::rotateEuler(rot, moved);
+					return score(moved);
+				};
+				const Real center = score(eu);
+				const Real scale = std::max({std::fabs(hes[0]), std::fabs(hes[4]), std::fabs(hes[8])});
+				for(int i = 0; i < 3; ++i) for(int j = i; j < 3; ++j) {
+					const Real slope = (shifted(i, h, i, 0) - shifted(i, -h, i, 0)) / (h * 2);
+					const Real bend = i == j ? (shifted(i, h, i, 0) + shifted(i, -h, i, 0) - center * 2) / (h * h)
+					                         : (shifted(i, h, j, h) + shifted(i, -h, j, -h) - shifted(i, h, j, -h) - shifted(i, -h, j, h)) / (h * h * 4);
+					if(!close(jac[i], slope, scale, Real(1e-5)) || !close(hes[i * 3 + j], bend, scale, Real(1e-4)) || hes[i * 3 + j] != hes[j * 3 + i]) {
+						os << "Rotation derivatives " << i << ' ' << j << " at beta " << beta << " are " << jac[i] << ' ' << hes[i * 3 + j]
+						   << " instead of " << slope << ' ' << bend << '\n';
+						return false;
+					}
+				}
+			}
+
 			// Random starts land near maxima, minima and saddles alike. Include the
-			// degeneracies and their surroundings, which use reduced Newton steps.
+			// degeneracies, where alpha and gamma turn about the same axis.
 			std::mt19937_64 gen(0);
 			std::uniform_real_distribution<Real> dist(0, 1);
 			size_t moved = 0;
@@ -579,19 +606,44 @@ namespace emsphinx {
 					os << "Refinement lowered the correlation from " << before << " to " << after << " starting at beta " << start[1] << '\n';
 					return false;
 				}
-				// Near the degeneracies the euler angles do not resolve every direction.
-				if(i % 4 || std::equal(eu, eu + 3, start)) continue;
+				if(std::equal(eu, eu + 3, start)) continue;
 				++moved;
-				Real jac[3], hes[9];
-				s2.derivatives(flm.data(), gln.data(), eu, jac, hes, bw, false, 1);
-				if(!(hes[0] < 0) || hes[0] * hes[4] - hes[1] * hes[1] <= 0) {
-					os << "Refinement stopped at a point that is not a maximum starting at beta " << start[1] << '\n';
-					return false;
+				const Real away = Real(0.003);
+				for(int j = 0; j < 6; ++j) {
+					Real rot[3] = {0, 0, 0}, nearby[3] = {eu[0], eu[1], eu[2]};
+					rot[j / 2] = j % 2 ? away : -away;
+					detail::rotateEuler(rot, nearby);
+					if(!(score(nearby) < after)) {
+						os << "Refinement stopped at a point that is not a maximum starting at beta " << start[1] << '\n';
+						return false;
+					}
 				}
 			}
-			if(moved < 800) {//starts between maxima need shorter steps, not to be given up
-				os << "Refinement only moved " << moved << " of 1000 random starts\n";
+			if(moved < 3200) {//starts between maxima need shorter steps, not to be given up
+				os << "Refinement only moved " << moved << " of 4000 random starts\n";
 				return false;
+			}
+
+			// Only alpha + gamma matters at beta = 0, and alpha - gamma at beta = pi.
+			// Every way to write one rotation has to lead to the same result.
+			for(const Real beta : {Real(0), pi, -pi, Real(1e-7), pi - Real(1e-5)}) {
+				const Real turn = std::cos(beta) > 0 ? -1 : 1;
+				Real reference[4], best = 0;
+				for(int i = 0; i < 12; ++i) {
+					Real eu[3] = {Real(0.3) + i * Real(0.5), beta, Real(1.2) + turn * i * Real(0.5)}, qu[4];
+					const Real s = s2.refinePeak(flm.data(), gln.data(), false, 1, eu);
+					xtal::zyz2qu(eu, qu);
+					if(!i) {
+						std::copy(qu, qu + 4, reference);
+						best = s;
+					}
+					const Real dot = std::fabs(std::inner_product(qu, qu + 4, reference, Real(0)));
+					const Real angle = std::acos(std::min(dot, Real(1))) * 360 / pi;
+					if(angle > Real(0.001) || std::fabs(s - best) > std::fabs(best) * Real(1e-6)) {
+						os << "Copy " << i << " of a rotation at beta " << beta << " refined " << angle << " degrees away with score " << s << " instead of " << best << '\n';
+						return false;
+					}
+				}
 			}
 
 			// Low degrees give a broad peak, so a Newton step from nearby covers most

@@ -657,41 +657,71 @@ namespace emsphinx {
 		}
 
 		namespace detail {
+			//@brief     : convert derivatives from ZYZ euler angles to a small rotation
+			//@param beta: second ZYZ euler angle of the current rotation, must not be a multiple of pi
+			//@param jac : gradient, replaced by derivatives with respect to the rotation vector
+			//@param hes : hessian (row major), replaced by derivatives with respect to the rotation vector
+			//@note      : the small rotation is applied between the alpha and beta rotations, see rotateEuler. Unlike the
+			//             euler angles its components are independent and equally scaled for every beta.
+			template <typename Real>
+			void rotationDerivatives(const Real beta, Real jac[3], Real hes[9]) {
+				const Real csc = Real(1) / std::sin(beta), cot = std::cos(beta) * csc;
+				const Real gA = jac[0], gB = jac[1];
+				const Real hAA = hes[0], hAB = hes[1], hAG = hes[2], hBG = hes[5], hGG = hes[8];
+				jac[0] = jac[2] * csc - gA * cot;
+				jac[2] = gA;
+				hes[0] = (hAA * cot - hAG * csc * 2) * cot + hGG * csc * csc + gB * cot;
+				hes[1] = hes[3] = hBG * csc - (hAB + jac[0]) * cot + gA / 2;
+				hes[2] = hes[6] = hAG * csc - hAA * cot - gB / 2;
+				hes[5] = hes[7] = hAB + jac[0] / 2;
+				hes[8] = hAA;
+			}
+
+			//@brief    : apply a small rotation to ZYZ euler angles
+			//@param rot: rotation vector to insert between the alpha and beta rotations
+			//@param eu : ZYZ euler angles to update
+			template <typename Real>
+			void rotateEuler(const Real rot[3], Real eu[3]) {
+				const Real angle = std::sqrt(rot[0]*rot[0] + rot[1]*rot[1] + rot[2]*rot[2]);
+				const Real c = std::cos(angle / 2), s = angle > 0 ? std::sin(angle / 2) / angle : Real(0.5);
+				const Real x = rot[0] * s, y = rot[1] * s, z = rot[2] * s;
+				const Real beta = std::remainder(eu[1], emsphinx::Constants<Real>::pi2);//[-pi,pi]
+				const Real cb = std::cos(beta / 2), sb = std::sin(beta / 2);
+
+				//multiply quaternions and extract the euler angles without changing the sign of beta
+				const Real q[4] = {c * cb - y * sb, x * cb - z * sb, c * sb + y * cb, z * cb + x * sb};
+				const Real sign = std::signbit(sb) ? Real(-1) : Real(1);
+				const Real sum  = std::atan2(q[3], q[0]), diff = std::atan2(-q[1] * sign, q[2] * sign);
+				eu[0] += sum + diff;
+				eu[1]  = std::atan2(std::hypot(q[1], q[2]) * sign, std::hypot(q[0], q[3])) * 2;
+				eu[2] += sum - diff;
+			}
+
 			//@brief      : compute a Newton step towards a nearby maximum of the cross correlation
-			//@param hes  : hessian at the current rotation (row major, NAN beta terms on the degeneracies)
-			//@param jac  : gradient at the current rotation
-			//@param beta : second ZYZ euler angle of the current rotation
-			//@param limit: largest allowed rotation angle of the step in radians, squared
-			//@param step : location to write step (to subtract from the ZYZ euler angles)
+			//@param hes  : hessian with respect to a small rotation (row major)
+			//@param jac  : gradient with respect to a small rotation
+			//@param limit: largest allowed rotation angle of the step in radians
+			//@param step : location to write rotation vector
 			//@return     : false if there is no usable step
 			//@note       : a plain Newton step finds any stationary point. Subtracting a multiple of the identity from
 			//              the hessian turns the step uphill and shortens it (Levenberg-Marquardt damping).
 			template <typename Real>
-			bool newtonStep(const Real hes[9], const Real jac[3], const Real beta, const Real limit, Real step[3]) {
-				const Real cb = std::cos(beta);
-				const bool polar = std::isnan(hes[4]);//beta derivatives are undefined on the degeneracies, only rotate about z
-				const Real scale = polar ? std::fabs(hes[0]) : std::max({std::fabs(hes[0]), std::fabs(hes[4]), std::fabs(hes[8])});
+			bool newtonStep(const Real hes[9], const Real jac[3], const Real limit, Real step[3]) {
+				const Real scale = std::max({std::fabs(hes[0]), std::fabs(hes[4]), std::fabs(hes[8])});
 				Real damping = 0;//start with the plain step
-				for(int i = 0; i < 24; ++i) {
+				for(int i = 0; i < 16; ++i) {
 					Real h[9];
 					std::copy(hes, hes + 9, h);
 					for(int j = 0; j < 9; j += 4) h[j] -= damping;
-					damping = i ? damping * 3 : scale / 1000000;//for the next attempt, start small since the angles are badly scaled near the degeneracies
+					damping = i ? damping * 3 : scale / 1000;//for the next attempt
 					if(!(h[0] < Real(0))) continue;//a maximum curves down, cholesky would also accept a minimum
-					if(polar) {
-						step[0] = jac[0] / h[0];
-						step[1] = step[2] = 0;
-					} else {
-						try {
-							solve::cholesky(h, step, jac, 3);
-						} catch(...) {
-							continue;//the hessian is indefinite
-						}
+					try {
+						solve::cholesky(h, step, jac, 3);
+					} catch(...) {
+						continue;//the hessian is indefinite
 					}
-
-					//alpha and gamma can cancel near the degeneracies, so limit the rotation angle instead of the euler angles
-					const Real mag2 = step[0]*step[0] + step[1]*step[1] + step[2]*step[2] + step[0]*step[2]*cb*2;
-					if(mag2 <= limit) return true;
+					std::transform(step, step + 3, step, std::negate<Real>());
+					if(step[0]*step[0] + step[1]*step[1] + step[2]*step[2] <= limit * limit) return true;
 				}
 				return false;
 			}
@@ -712,20 +742,25 @@ namespace emsphinx {
 			const Real   absEps  = eps * emsphinx::Constants<Real>::pi2 / slP     ;//compute stopping criterion is factor of grid resolution
 			const Real   euEps   = std::sqrt(std::numeric_limits<Real>::epsilon());//relative rounding allowance for the final cross correlation
 			const size_t maxIter = 15;//in tests of perfect rotations convergence generally takes at most 3 iterations (some edge cases near degeneracies are slower)
-			Real hes[9], jac[3], step[3];//working space for hessian, jacobian, and euler update
-			const Real   grid    = emsphinx::Constants<Real>::pi2 / slP;
-			const Real   limit   = grid * grid * 3;//steps better not be more than 1 pixel in each direction
+			const Real   limit   = std::sqrt(Real(3)) * emsphinx::Constants<Real>::pi2 / slP;//steps better not be more than 1 pixel in each direction
+			const Real   polar   = std::min(std::sqrt(euEps), absEps / 2);//closest distance to beta = 0 and pi that resolves all derivatives
+			Real hes[9], jac[3], step[3];//working space for hessian, jacobian, and rotation update
 			Real start = 0;//cross correlation of the original orientation
 
 			//newton's method refinement
 			for(size_t iter = 1; iter <= maxIter; iter++) {
+				//alpha and gamma turn about the same axis at beta = 0 and pi, so the derivatives there miss a direction
+				const Real pole = std::round(eu[1] / emsphinx::Constants<Real>::pi) * emsphinx::Constants<Real>::pi;
+				if(std::fabs(eu[1] - pole) < polar) eu[1] = pole + std::copysign(polar, eu[1] - pole);
+
 				//build hessian and derivatives
 				const Real current = derivatives(flm, gln, eu, jac, hes, bw, fMr, fNf);
 				if(1 == iter) start = current;
 
 				//compute step, apply, and check for convergence
-				if(!detail::newtonStep(hes, jac, eu[1], limit, step)) break;
-				std::transform(eu, eu + 3, step, eu, std::minus<Real>());//apply step
+				detail::rotationDerivatives(eu[1], jac, hes);
+				if(!detail::newtonStep(hes, jac, limit, step)) break;
+				detail::rotateEuler(step, eu);//apply step
 				std::transform(step, step + 3, step, [](const Real& i){return std::fabs(i);});//convert steps to absolute value
 				if(*std::max_element(step, step + 3) < absEps) {//check for convergence
 					//the last step moved eu after the correlation was computed, so score the rotation that is returned
