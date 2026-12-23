@@ -592,7 +592,7 @@ struct Plan {
 		return true;
 	}
 
-	// The spectrum, real grid and stream used by packed transforms.
+	// Callers must hold queue->mtx when reading the grouped buffers.
 	struct Scratch {
 		cufftDoubleComplex* spectrum;
 		double* real;
@@ -691,8 +691,10 @@ private:
 	bool reservePacked(bool grouped, size_t spectrumCount, size_t realCount) {
 		const auto bytes = std::max({packedX.workspaceBytes(), packedY.workspaceBytes(), packedZ.workspaceBytes()});
 		if(packedWork.reserve(bytes) != cudaSuccess) return false;
+		// The stream is fixed, but another worker can still resize the buffers.
+		const auto targetStream = grouped ? queue->stream.get() : stream.get();
 		for(auto* plan : {&packedX, &packedY, &packedZ}) {
-			if(cufftSetStream(plan->get(), scratch(grouped).stream) != CUFFT_SUCCESS) return false;
+			if(cufftSetStream(plan->get(), targetStream) != CUFFT_SUCCESS) return false;
 			if(plan->workspaceBytes() && cufftSetWorkArea(plan->get(), packedWork.get()) != CUFFT_SUCCESS) return false;
 		}
 		if(grouped) {

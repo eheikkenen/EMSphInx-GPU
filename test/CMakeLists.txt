@@ -80,6 +80,13 @@ if(TARGET emsphinx_cuda)
     endif()
     target_include_directories(TestFFT PRIVATE ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(TestFFT PRIVATE CUDA::cufft CUDA::cudart)
+    # A CUDA build must still run the FFTW tests when no GPU is visible.
+    set(work "${CMAKE_CURRENT_BINARY_DIR}/work/TestFFTNoDevice")
+    file(MAKE_DIRECTORY "${work}")
+    add_test(NAME TestFFTNoDevice COMMAND TestFFT WORKING_DIRECTORY "${work}")
+    set_tests_properties(TestFFTNoDevice PROPERTIES ENVIRONMENT
+        "EMSPHINX_FFTW_CACHE_DIR=${work};EMSPHINX_USE_CUFFT=1;CUDA_VISIBLE_DEVICES=-1")
+
     # Exercise on-the-fly Wigner products and both cached CUDA kernels.
     function(add_gpu_xcorr_test name use_cufft precompute shared)
         set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${name}")

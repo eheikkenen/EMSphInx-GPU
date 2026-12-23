@@ -159,15 +159,16 @@ static bool testBatchedInverse(int n) {
 // result has to match the one found while no other worker was running.
 static bool testSharedQueue() {
     using emsphinx::accelerator::Peak;
+    using emsphinx::accelerator::Plan;
+    using emsphinx::accelerator::makePlan;
     constexpr int step = 3, batch = 2;
     struct Worker {
-        fft::SepRealFFT3D<double> plan;
         std::vector<std::complex<float>> spectra[2];
         std::vector<Peak> expected[2];
         emsphinx::cuda::DeviceBuffer<float> scales[2], scale;
-        int planes;
+        int side, planes;
 
-        Worker(int n, int seed) : plan(n, fft::flag::Plan::Estimate), planes(((n + 1) / 2 + step - 1) / step) {
+        Worker(int n, int seed) : side(n), planes(((n + 1) / 2 + step - 1) / step) {
             std::mt19937 gen(seed);
             std::uniform_real_distribution<float> dist(-1, 1);
             for(int i = 0; i < 2; ++i) {
@@ -181,8 +182,7 @@ static bool testSharedQueue() {
             }
         }
 
-        const Peak* run(int i) {
-            auto& state = *plan.gpuState;
+        const Peak* run(Plan& state, int i) {
             // Deliver part of the input late. The group has to wait for it.
             const auto late = [](void*) {
                 const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
@@ -203,27 +203,35 @@ static bool testSharedQueue() {
     };
 
     std::vector<std::unique_ptr<Worker>> workers;
-    for(int n : {12, 15, 25, 45, 32, 45, 15, 25}) {// larger plans replace the buffers of earlier ones
+    for(int n : {12, 15, 25, 45, 32, 45, 15, 25}) {
+        // Check availability before the worker uploads its scales.
+        auto reference = makePlan(n, n / 2 + 1);
+        if(!reference || !reference->ready) return workers.empty();
         workers.push_back(std::make_unique<Worker>(n, int(workers.size())));
         auto& worker = *workers.back();
-        if(!worker.plan.gpuState || !worker.plan.gpuState->ready) return true;
         for(int i = 0; i < 2; ++i) {
-            const auto* peaks = worker.run(i);
+            const auto* peaks = worker.run(*reference, i);
             if(!peaks) return false;
             worker.expected[i].assign(peaks, peaks + batch);
         }
     }
-    auto repeat = [&](Worker* worker) {
+    // Start with fresh plans so the workers also exercise concurrent buffer growth.
+    std::vector<std::future<bool>> results;
+    std::promise<void> start;
+    auto repeat = [go = start.get_future().share()](Worker* worker) {
+        auto plan = makePlan(worker->side, worker->side / 2 + 1);
+        if(!plan || !plan->ready) return false;
+        go.wait();
         for(int i = 0; i < 200; ++i) {
-            const auto* peaks = worker->run(i % 2);
+            const auto* peaks = worker->run(*plan, i % 2);
             if(!peaks || !std::equal(peaks, peaks + batch, worker->expected[i % 2].begin(), [](const Peak& a, const Peak& b) {
                 return a.maximum.key == b.maximum.key && a.maximum.value == b.maximum.value &&
                        std::equal(a.neighbors, a.neighbors + 27, b.neighbors); })) return false;
         }
         return true;
     };
-    std::vector<std::future<bool>> results;
     for(auto& worker : workers) results.push_back(std::async(std::launch::async, repeat, worker.get()));
+    start.set_value();
     bool pass = true;
     for(auto& result : results) pass = result.get() && pass;
     return pass;
