@@ -1,5 +1,6 @@
 #include "util/fft.hpp"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -7,6 +8,8 @@
 #include <limits>
 #include <memory>
 #include <random>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
@@ -159,16 +162,19 @@ static bool testBatchedInverse(int n) {
 // result has to match the one found while no other worker was running.
 static bool testSharedQueue() {
     using emsphinx::accelerator::Peak;
-    using emsphinx::accelerator::Plan;
-    using emsphinx::accelerator::makePlan;
     constexpr int step = 3, batch = 2;
     struct Worker {
+        emsphinx::accelerator::Handle<emsphinx::accelerator::Plan> plan;
         std::vector<std::complex<float>> spectra[2];
         std::vector<Peak> expected[2];
         emsphinx::cuda::DeviceBuffer<float> scales[2], scale;
-        int side, planes;
+        int planes;
 
-        Worker(int n, int seed) : side(n), planes(((n + 1) / 2 + step - 1) / step) {
+        explicit Worker(int n) : plan(emsphinx::accelerator::makePlan(n, n / 2 + 1)),
+                                 planes(((n + 1) / 2 + step - 1) / step) {}
+
+        void upload(int seed) {
+            const int n = plan->vN;
             std::mt19937 gen(seed);
             std::uniform_real_distribution<float> dist(-1, 1);
             for(int i = 0; i < 2; ++i) {
@@ -182,7 +188,8 @@ static bool testSharedQueue() {
             }
         }
 
-        const Peak* run(Plan& state, int i) {
+        const Peak* run(int i) {
+            auto& state = *plan;
             // Deliver part of the input late. The group has to wait for it.
             const auto late = [](void*) {
                 const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
@@ -203,27 +210,41 @@ static bool testSharedQueue() {
     };
 
     std::vector<std::unique_ptr<Worker>> workers;
+    // Only skip when CUDA is unavailable from the start, before any uploads.
     for(int n : {12, 15, 25, 45, 32, 45, 15, 25}) {
-        // Check availability before the worker uploads its scales.
-        auto reference = makePlan(n, n / 2 + 1);
-        if(!reference || !reference->ready) return workers.empty();
-        workers.push_back(std::make_unique<Worker>(n, int(workers.size())));
-        auto& worker = *workers.back();
+        auto worker = std::make_unique<Worker>(n);
+        if(!worker->plan || !worker->plan->ready) return workers.empty();
+        workers.push_back(std::move(worker));
+    }
+
+    // Start together so ThreadSanitizer can check concurrent buffer growth.
+    std::vector<std::thread> threads;
+    threads.reserve(workers.size());
+    std::atomic<size_t> ready{0}, done{0};
+    for(auto& worker : workers) {
+        threads.emplace_back([&, w = worker.get()] {
+            ++ready;
+            while(ready.load() != workers.size()) std::this_thread::yield();
+            if(w->plan->preparePacked<float>(w->planes, step, batch, true)) ++done;
+        });
+    }
+    for(auto& thread : threads) thread.join();
+    if(done != workers.size()) return false;
+
+    int seed = 0;
+    for(auto& worker : workers) {
+        if(worker->plan->queue != workers.front()->plan->queue) return false;
+        worker->upload(seed++);
         for(int i = 0; i < 2; ++i) {
-            const auto* peaks = worker.run(*reference, i);
+            const auto* peaks = worker->run(i);
             if(!peaks) return false;
-            worker.expected[i].assign(peaks, peaks + batch);
+            worker->expected[i].assign(peaks, peaks + batch);
         }
     }
-    // Start with fresh plans so the workers also exercise concurrent buffer growth.
     std::vector<std::future<bool>> results;
-    std::promise<void> start;
-    auto repeat = [go = start.get_future().share()](Worker* worker) {
-        auto plan = makePlan(worker->side, worker->side / 2 + 1);
-        if(!plan || !plan->ready) return false;
-        go.wait();
+    auto repeat = [](Worker* worker) {
         for(int i = 0; i < 200; ++i) {
-            const auto* peaks = worker->run(*plan, i % 2);
+            const auto* peaks = worker->run(i % 2);
             if(!peaks || !std::equal(peaks, peaks + batch, worker->expected[i % 2].begin(), [](const Peak& a, const Peak& b) {
                 return a.maximum.key == b.maximum.key && a.maximum.value == b.maximum.value &&
                        std::equal(a.neighbors, a.neighbors + 27, b.neighbors); })) return false;
@@ -231,7 +252,6 @@ static bool testSharedQueue() {
         return true;
     };
     for(auto& worker : workers) results.push_back(std::async(std::launch::async, repeat, worker.get()));
-    start.set_value();
     bool pass = true;
     for(auto& result : results) pass = result.get() && pass;
     return pass;
@@ -257,15 +277,15 @@ static bool testReadbackFallback() {
 
 int main() {
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+    if(!testSharedQueue()) {
+        std::cerr << "Shared FFT queue setup or peak comparison failed\n";
+        return 1;
+    }
     for(int n : {12, 15, 16, 25, 32, 45}) {
         if(!testBatchedInverse(n)) {
             std::cerr << "Batched inverse failed for side " << n << '\n';
             return 1;
         }
-    }
-    if(!testSharedQueue()) {
-        std::cerr << "Workers sharing a queue changed each other's results\n";
-        return 1;
     }
 #endif
     for(size_t n : {size_t(0), size_t(1), std::numeric_limits<size_t>::max()}) {
