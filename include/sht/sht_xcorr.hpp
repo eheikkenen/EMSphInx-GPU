@@ -653,7 +653,7 @@ namespace emsphinx {
 		//@param fNf : rotational symmetry about z axis in first function (1 for no rotational symmetry)
 		//@param eu  : location to write rotation of maximum cross correlation as ZYZ euler angle
 		//@param eps : convergence criterion for refinement (step size in fractional pixels where, absolute precision is ~eps * pi / bw radians)
-		//@return    : cross correlation of peak
+		//@return    : cross correlation at the returned rotation
 		template <typename Real>
 		Real Correlator<Real>::refinePeak(std::complex<Real> const * const flm, std::complex<Real> const * const gln, const bool fMr, const size_t fNf, Real * const eu, const Real eps) {
 			//initial setup
@@ -666,10 +666,9 @@ namespace emsphinx {
 
 			//newton's method refinement
 			try {
-				Real peak;
 				for(size_t iter = 1; iter <= maxIter; iter++) {
 					//build hessian and derivatives
-					peak = derivatives(flm, gln, eu, jac, hes, bw, fMr, fNf);
+					derivatives(flm, gln, eu, jac, hes, bw, fMr, fNf);
 
 					//the hessian may be (nearly) non positive definate 
 					try {//standard newton update computation
@@ -704,7 +703,8 @@ namespace emsphinx {
 					if(*std::max_element(step, step + 3) < absEps) break;//check for convergence
 					if(iter == maxIter) throw std::runtime_error("failed to converge during cross correlation refinement");
 				}
-				return peak;
+				//the last step moved eu after the correlation was computed, so score the rotation that is returned
+				return derivatives(flm, gln, eu, NULL, NULL, bw, fMr, fNf, false);
 
 			} catch(...) {
 				//there are still occasional failures due to the degeneracies behaving as saddle points

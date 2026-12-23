@@ -244,6 +244,8 @@ namespace emsphinx {
 			Real eu[3], r[4];
 			sphere::Correlator<Real> s2(bw);//spherical cross correlation calculator
 			Real xc = s2.correlate(flm.data(), gln.data(), mir, nFld, eu, true);
+			if(xc != s2.derivatives(flm.data(), gln.data(), eu, nullptr, nullptr, bw, mir, nFld, false))
+				throw std::runtime_error("Refined score does not belong to the refined rotation");
 			xtal::zyz2qu(eu, r);//convert to a quaternion
 
 			//save rotations if needed
@@ -327,6 +329,9 @@ namespace emsphinx {
 			//compute the rotation of the peak normalized cross correlation
 			Real r[4];
 			Real xc = s2.correlate(gln.data(), eu, true);
+			sphere::Correlator<Real> direct(bw);//evaluate the returned rotation independently
+			if(xc != direct.derivatives(s2.ncLut->flm.data(), gln.data(), eu, nullptr, nullptr, bw, mir, nFld, false) / s2.ncLut->denominator(direct, eu))
+				throw std::runtime_error("Normalized refined score does not belong to the refined rotation");
 			if(runtimeOptions().fftBackend == FFTBackend::FFTW &&
 			   (s2.batchWidth() != 0 || s2.submitBatch(gln.data(), 1)))
 				throw std::runtime_error("FFTW fallback accepted an accelerated batch");
