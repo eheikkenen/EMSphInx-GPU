@@ -656,6 +656,47 @@ namespace emsphinx {
 			return peak;
 		}
 
+		namespace detail {
+			//@brief      : compute a Newton step towards a nearby maximum of the cross correlation
+			//@param hes  : hessian at the current rotation (row major, NAN beta terms on the degeneracies)
+			//@param jac  : gradient at the current rotation
+			//@param beta : second ZYZ euler angle of the current rotation
+			//@param limit: largest allowed rotation angle of the step in radians, squared
+			//@param step : location to write step (to subtract from the ZYZ euler angles)
+			//@return     : false if there is no usable step
+			//@note       : a plain Newton step finds any stationary point. Subtracting a multiple of the identity from
+			//              the hessian turns the step uphill and shortens it (Levenberg-Marquardt damping).
+			template <typename Real>
+			bool newtonStep(const Real hes[9], const Real jac[3], const Real beta, const Real limit, Real step[3]) {
+				const Real cb = std::cos(beta);
+				const bool polar = std::isnan(hes[4]);//beta derivatives are undefined on the degeneracies, only rotate about z
+				const Real scale = polar ? std::fabs(hes[0]) : std::max({std::fabs(hes[0]), std::fabs(hes[4]), std::fabs(hes[8])});
+				Real damping = 0;//start with the plain step
+				for(int i = 0; i < 24; ++i) {
+					Real h[9];
+					std::copy(hes, hes + 9, h);
+					for(int j = 0; j < 9; j += 4) h[j] -= damping;
+					damping = i ? damping * 3 : scale / 1000000;//for the next attempt, start small since the angles are badly scaled near the degeneracies
+					if(!(h[0] < Real(0))) continue;//a maximum curves down, cholesky would also accept a minimum
+					if(polar) {
+						step[0] = jac[0] / h[0];
+						step[1] = step[2] = 0;
+					} else {
+						try {
+							solve::cholesky(h, step, jac, 3);
+						} catch(...) {
+							continue;//the hessian is indefinite
+						}
+					}
+
+					//alpha and gamma can cancel near the degeneracies, so limit the rotation angle instead of the euler angles
+					const Real mag2 = step[0]*step[0] + step[1]*step[1] + step[2]*step[2] + step[0]*step[2]*cb*2;
+					if(mag2 <= limit) return true;
+				}
+				return false;
+			}
+		}
+
 		//@brief     : compute a subpixel maxima in the cross correlation by either interpolation or refinement
 		//@param flm : spherical harmonic coefficients for the first function
 		//@param gln : spherical harmonic coefficients for the second function
@@ -669,58 +710,34 @@ namespace emsphinx {
 			//initial setup
 			Real eu0[3] = {eu[0], eu[1], eu[2]};//save a copy of the original orientation
 			const Real   absEps  = eps * emsphinx::Constants<Real>::pi2 / slP     ;//compute stopping criterion is factor of grid resolution
-			const Real   euEps   = std::sqrt(std::numeric_limits<Real>::epsilon());//epsilon for eu[1] being too close to 0 or pi
+			const Real   euEps   = std::sqrt(std::numeric_limits<Real>::epsilon());//relative rounding allowance for the final cross correlation
 			const size_t maxIter = 15;//in tests of perfect rotations convergence generally takes at most 3 iterations (some edge cases near degeneracies are slower)
 			Real hes[9], jac[3], step[3];//working space for hessian, jacobian, and euler update
-			Real prevMag2 = emsphinx::Constants<Real>::pi2 * 3 / slP;//first step better not be more than 1 pixel in each direction
+			const Real   grid    = emsphinx::Constants<Real>::pi2 / slP;
+			const Real   limit   = grid * grid * 3;//steps better not be more than 1 pixel in each direction
+			Real start = 0;//cross correlation of the original orientation
 
 			//newton's method refinement
-			try {
-				for(size_t iter = 1; iter <= maxIter; iter++) {
-					//build hessian and derivatives
-					derivatives(flm, gln, eu, jac, hes, bw, fMr, fNf);
+			for(size_t iter = 1; iter <= maxIter; iter++) {
+				//build hessian and derivatives
+				const Real current = derivatives(flm, gln, eu, jac, hes, bw, fMr, fNf);
+				if(1 == iter) start = current;
 
-					//the hessian may be (nearly) non positive definate 
-					try {//standard newton update computation
-						if(std::isnan(hes[4])) throw std::runtime_error("degenerate");
-						solve::cholesky(hes, step, jac, 3);//solve for step (this will fail for non definate matricies but thats good since we don't want a saddle point)
-						const Real mag2 = step[0]*step[0] + step[1]*step[1] + step[2]*step[2];//compute step size
-						if(mag2 > prevMag2) throw std::runtime_error("newton steps must always decrease in magnitude");//so far only a observed near degeneracies
-						prevMag2 = mag2;//update step size
-					} catch(...) {//there was a problem with the newton update
-						//handle degeneracy near eu[1] = 0 and +/-pi
-						if(std::isnan(hes[4])) {
-							//if we're actually on the degeneracy the beta^2 derivative is undefined, do the 1x1 sub problem
-							step[0] = jac[0] / hes[0];
-							step[1] = 0;
-							step[2] = 0;
-						} else {//not degenerate but probably close
-							//if we're just close to the degeneracy sovle 2x2 sub problem manually (3rd euler angle is false DoF)
-							const Real det = hes[0] * hes[4] - hes[1] * hes[1];
-							if(det < euEps) {
-								if(std::fabs(det) < euEps) throw std::runtime_error("singular matrix during newton iteration");//don't divide by 0 this should be extremely rare
-								if(det < euEps) throw std::runtime_error("converging to saddle during newton iteration");//it isn't clear how often this can happen (limiting the step size prevents occurance in all testing)
-							}
-							step[0] = (jac[0] * hes[4] - jac[1] * hes[1]) / det;
-							step[1] = (jac[1] * hes[0] - jac[0] * hes[1]) / det;
-							step[2] = 0;
-						}
-					}
-
-					//note that we've computed the step, apply and check for convergence
-					std::transform(eu, eu + 3, step, eu, std::minus<Real>());//apply step
-					std::transform(step, step + 3, step, [](const Real& i){return std::fabs(i);});//convert steps to absolute value
-					if(*std::max_element(step, step + 3) < absEps) break;//check for convergence
-					if(iter == maxIter) throw std::runtime_error("failed to converge during cross correlation refinement");
+				//compute step, apply, and check for convergence
+				if(!detail::newtonStep(hes, jac, eu[1], limit, step)) break;
+				std::transform(eu, eu + 3, step, eu, std::minus<Real>());//apply step
+				std::transform(step, step + 3, step, [](const Real& i){return std::fabs(i);});//convert steps to absolute value
+				if(*std::max_element(step, step + 3) < absEps) {//check for convergence
+					//the last step moved eu after the correlation was computed, so score the rotation that is returned
+					const Real peak = derivatives(flm, gln, eu, NULL, NULL, bw, fMr, fNf, false);
+					if(start - peak > euEps * std::fabs(start)) break;//we climbed down from the original orientation
+					return peak;
 				}
-				//the last step moved eu after the correlation was computed, so score the rotation that is returned
-				return derivatives(flm, gln, eu, NULL, NULL, bw, fMr, fNf, false);
-
-			} catch(...) {
-				//there are still occasional failures due to the degeneracies behaving as saddle points
-				std::copy(eu0, eu0 + 3, eu);//use original orientation
-				return derivatives(flm, gln, eu, NULL, NULL, bw, fMr, fNf, false);//compute cross correlation at eu
 			}
+
+			//refinement failed
+			std::copy(eu0, eu0 + 3, eu);//use original orientation
+			return derivatives(flm, gln, eu, NULL, NULL, bw, fMr, fNf, false);//compute cross correlation at eu
 		}
 
 		//@brief     : extract an (N+1)^3 neighborhood around a pixel using periodic boundary conditions
