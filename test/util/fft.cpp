@@ -1,8 +1,13 @@
 #include "util/fft.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <random>
+#include <vector>
 
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 #include "cuda/fft.cuh"
@@ -21,15 +26,16 @@ static bool testBatchedInverse(int n) {
     if(n % 2) {
         // Pairing on odd sides uses the real buffer for the last inverse.
         // The spectrum only needs to hold the active orders of two patterns.
+        // Groups use the queue's buffers instead of this worker's own.
         const int planes = (h + 3) / 4;
-        if(!state->preparePacked(planes, 4, 2, true) ||
-           state->dSpec.capacity() != size_t(2) * planes * n * n) return false;
+        if(!state->preparePacked(planes, 4, 2, true) || state->dSpec.capacity() || state->dReal.capacity() ||
+           state->queue->spectrum.capacity() != size_t(2) * planes * n * n) return false;
     }
     if(n >= 12 && n % 3 == 0) {
         const int planes = ((n + 1) / 2 + 2) / 3;
         const size_t previousWork = state->packedWork.capacity();
         if(!state->preparePacked(planes, 3, 1, true) || state->pX.get() ||
-           state->dSpec.capacity() >= count ||
+           state->dSpec.capacity() || state->queue->spectrum.capacity() >= count ||
            state->packedWork.capacity() != std::max({previousWork, state->packedX.workspaceBytes(),
                state->packedY.workspaceBytes(), state->packedZ.workspaceBytes()})) return false;
     }
@@ -71,9 +77,12 @@ static bool testBatchedInverse(int n) {
         const auto stream = state->stream.get();
         if(!state->preparePacked(planes, step, batch, true) ||
            deviceScale.reserve(count) != cudaSuccess ||
-           cudaMemcpyAsync(deviceScale.get(), scale.data(), count * sizeof(double), cudaMemcpyHostToDevice, stream) ||
-           cudaMemcpyAsync(state->dSpec.get(), group.data(), group.size() * sizeof(group[0]), cudaMemcpyHostToDevice, stream) ||
+           cudaMemcpyAsync(deviceScale.get(), scale.data(), count * sizeof(double), cudaMemcpyHostToDevice, stream)) return false;
+        auto turn = state->beginGroup();
+        if(!turn || cudaMemcpyAsync(state->queue->spectrum.get(), group.data(), group.size() * sizeof(group[0]),
+                                    cudaMemcpyHostToDevice, state->queue->stream.get()) ||
            !state->enqueuePeaks(deviceScale.get())) return false;
+        turn.unlock();
         const auto* peaks = state->waitPeaks();
         if(!peaks) return false;
         for(int b = 0; b < batch; ++b) {
@@ -109,9 +118,13 @@ static bool testBatchedInverse(int n) {
         emsphinx::cuda::DeviceBuffer<float> deviceScaleF;
         if(!state->preparePacked<float>(planes, step, batch, true) || state->enqueuePeaks(deviceScale.get()) ||
            deviceScaleF.reserve(count) != cudaSuccess ||
-           cudaMemcpyAsync(deviceScaleF.get(), scaleF.data(), count * sizeof(float), cudaMemcpyHostToDevice, stream) ||
-           cudaMemcpyAsync(state->dSpec.get(), groupF.data(), groupF.size() * sizeof(groupF[0]), cudaMemcpyHostToDevice, stream) ||
-           !state->enqueuePeaks(deviceScaleF.get(), margin) || !(peaks = state->waitPeaks())) return false;
+           cudaMemcpyAsync(deviceScaleF.get(), scaleF.data(), count * sizeof(float), cudaMemcpyHostToDevice, stream)) return false;
+        turn = state->beginGroup();
+        if(!turn || cudaMemcpyAsync(state->queue->spectrum.get(), groupF.data(), groupF.size() * sizeof(groupF[0]),
+                                    cudaMemcpyHostToDevice, state->queue->stream.get()) ||
+           !state->enqueuePeaks(deviceScaleF.get(), margin)) return false;
+        turn.unlock();
+        if(!(peaks = state->waitPeaks())) return false;
         for(int b = 0; b < batch; ++b) {
             const auto& peak = peaks[b];
             auto value = [&](int i) { return b ? (actual[i] + b) * scale[i] : 0.0; };
@@ -142,6 +155,80 @@ static bool testBatchedInverse(int n) {
     return true;
 }
 
+// Workers of different sizes submit back to back on the shared queue. Every
+// result has to match the one found while no other worker was running.
+static bool testSharedQueue() {
+    using emsphinx::accelerator::Peak;
+    constexpr int step = 3, batch = 2;
+    struct Worker {
+        fft::SepRealFFT3D<double> plan;
+        std::vector<std::complex<float>> spectra[2];
+        std::vector<Peak> expected[2];
+        emsphinx::cuda::DeviceBuffer<float> scales[2], scale;
+        int planes;
+
+        Worker(int n, int seed) : plan(n, fft::flag::Plan::Estimate), planes(((n + 1) / 2 + step - 1) / step) {
+            std::mt19937 gen(seed);
+            std::uniform_real_distribution<float> dist(-1, 1);
+            for(int i = 0; i < 2; ++i) {
+                spectra[i].resize(size_t(batch) * planes * n * n);
+                for(auto& v : spectra[i]) v = {dist(gen), dist(gen)};
+                std::vector<float> values(size_t(n) * n * (n / 2 + 1));
+                for(auto& v : values) v = 2 + dist(gen);
+                if(scale.reserve(values.size()) != cudaSuccess || scales[i].reserve(values.size()) != cudaSuccess ||
+                   cudaMemcpy(scales[i].get(), values.data(), values.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess)
+                    throw std::runtime_error("Failed to upload scales");
+            }
+        }
+
+        const Peak* run(int i) {
+            auto& state = *plan.gpuState;
+            // Deliver part of the input late. The group has to wait for it.
+            const auto late = [](void*) {
+                const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
+                while(std::chrono::steady_clock::now() < end);
+            };
+            if(!state.preparePacked<float>(planes, step, batch, true) ||
+               cudaLaunchHostFunc(state.stream.get(), late, nullptr) != cudaSuccess ||
+               cudaMemcpyAsync(scale.get(), scales[i].get(), scales[i].capacity() * sizeof(float),
+                               cudaMemcpyDeviceToDevice, state.stream.get()) != cudaSuccess) return nullptr;
+            auto turn = state.beginGroup();
+            if(!turn ||
+               cudaMemcpyAsync(state.queue->spectrum.get(), spectra[i].data(), spectra[i].size() * sizeof(spectra[i][0]),
+                               cudaMemcpyHostToDevice, state.queue->stream.get()) != cudaSuccess ||
+               !state.enqueuePeaks(scale.get())) return nullptr;
+            turn.unlock();
+            return state.waitPeaks();
+        }
+    };
+
+    std::vector<std::unique_ptr<Worker>> workers;
+    for(int n : {12, 15, 25, 45, 32, 45, 15, 25}) {// larger plans replace the buffers of earlier ones
+        workers.push_back(std::make_unique<Worker>(n, int(workers.size())));
+        auto& worker = *workers.back();
+        if(!worker.plan.gpuState || !worker.plan.gpuState->ready) return true;
+        for(int i = 0; i < 2; ++i) {
+            const auto* peaks = worker.run(i);
+            if(!peaks) return false;
+            worker.expected[i].assign(peaks, peaks + batch);
+        }
+    }
+    auto repeat = [&](Worker* worker) {
+        for(int i = 0; i < 200; ++i) {
+            const auto* peaks = worker->run(i % 2);
+            if(!peaks || !std::equal(peaks, peaks + batch, worker->expected[i % 2].begin(), [](const Peak& a, const Peak& b) {
+                return a.maximum.key == b.maximum.key && a.maximum.value == b.maximum.value &&
+                       std::equal(a.neighbors, a.neighbors + 27, b.neighbors); })) return false;
+        }
+        return true;
+    };
+    std::vector<std::future<bool>> results;
+    for(auto& worker : workers) results.push_back(std::async(std::launch::async, repeat, worker.get()));
+    bool pass = true;
+    for(auto& result : results) pass = result.get() && pass;
+    return pass;
+}
+
 static bool testReadbackFallback() {
     constexpr size_t n = 12, count = n * n * (n / 2 + 1);
     fft::SepRealFFT3D<double> plan(n, fft::flag::Plan::Estimate);
@@ -167,6 +254,10 @@ int main() {
             std::cerr << "Batched inverse failed for side " << n << '\n';
             return 1;
         }
+    }
+    if(!testSharedQueue()) {
+        std::cerr << "Workers sharing a queue changed each other's results\n";
+        return 1;
     }
 #endif
     for(size_t n : {size_t(0), size_t(1), std::numeric_limits<size_t>::max()}) {

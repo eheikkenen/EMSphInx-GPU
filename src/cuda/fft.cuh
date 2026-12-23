@@ -44,6 +44,7 @@
 #include <climits>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <numeric>
@@ -411,6 +412,39 @@ __global__ inline void repeatRows(double* signal, int n, int period) {
 	for(int x = period + threadIdx.x; x < n; x += blockDim.x) row[x] = row[x % period];
 }
 
+// Workers take turns launching pattern groups on one shared queue. Groups that
+// overlap on the device compete for its cache, which slows every step. Since
+// groups run one at a time, they also share scratch buffers.
+struct Queue {
+	std::mutex mtx; // Held while reserving buffers or launching a group.
+	cuda::Stream stream;
+	cuda::DeviceBuffer<cufftDoubleComplex> spectrum;
+	cuda::DeviceBuffer<double> real;
+
+	~Queue() { if(stream.get() != nullptr) cudaStreamSynchronize(stream.get()); }
+
+	bool reserve(size_t spectrumCount, size_t realCount) {
+		if(spectrumCount <= spectrum.capacity() && realCount <= real.capacity()) return true;
+		// Growing a buffer releases memory that queued groups may still use.
+		return cudaStreamSynchronize(stream.get()) == cudaSuccess && spectrum.reserve(spectrumCount) == cudaSuccess &&
+		       real.reserve(realCount) == cudaSuccess;
+	}
+};
+
+// The queue lasts as long as any worker uses it.
+inline std::shared_ptr<Queue> joinQueue() {
+	static std::mutex mtx;
+	static std::weak_ptr<Queue> shared;
+	std::lock_guard<std::mutex> lock(mtx);
+	auto queue = shared.lock();
+	if(!queue) {
+		queue = std::make_shared<Queue>();
+		if(queue->stream.create(cudaStreamNonBlocking) != cudaSuccess) return {};
+		shared = queue;
+	}
+	return queue;
+}
+
 struct Plan {
 	int vN = 0;
 	int vH = 0;
@@ -431,6 +465,11 @@ struct Plan {
 	std::unique_ptr<Peak, FreePinned> hostPeak;
 	size_t reduceTmpBytes = 0;
 	cuda::Stream stream;
+	// Groups upload on this worker's stream, then compute and read back on the
+	// shared one. Do not make the worker's stream wait for the shared one, for
+	// example to read back there. That delays the uploads of other workers.
+	std::shared_ptr<Queue> queue;
+	cuda::Event uploaded, finished;
 	CufftPlan pX;
 	CufftPlan pY;
 	CufftPlan pZ;
@@ -474,8 +513,12 @@ struct Plan {
 		return false;
 	}
 
-	~Plan() {
+	~Plan() { drain(); }
+
+	// Wait for all work that uses this worker's buffers.
+	void drain() noexcept {
 		if(stream.get() != nullptr) cudaStreamSynchronize(stream.get());
+		if(queue) cudaStreamSynchronize(queue->stream.get());
 	}
 
 	//@brief        : run inverse transform on cuFFT backend
@@ -509,6 +552,7 @@ struct Plan {
 		packedZ.reset();
 		packedY.reset();
 		packedPlanes = 0;
+		if(compact && !queue && !(queue = joinQueue())) return false;
 		const int orders = planes * batch;
 		int length[] = {vN};
 		// With g = gcd(step, N), all nonzero orders are multiples of g.
@@ -534,9 +578,7 @@ struct Plan {
 		if(packedZ.planMany(1, length, length, 1, vN, length, orders * vN, 1, Types::complexType, orders * vN, true) != CUFFT_SUCCESS ||
 		   packedY.planMany(1, length, length, 1, vN, length, paired ? yBatch : 1, paired ? 1 : vN, Types::complexType, yBatch, true) != CUFFT_SUCCESS ||
 		   packedX.planMany(1, x, input, 1, input[0], output, 1, output[0], paired ? Types::complexType : Types::realType, transforms, true) != CUFFT_SUCCESS ||
-		   !bindPackedPlans() ||
-		   dSpec.reserve(doubles(spectrumSize)) != cudaSuccess ||
-		   dReal.reserve(doubles(std::max(2 * scratch, size_t(transforms) * output[0] * (paired ? 2 : 1)))) != cudaSuccess) {
+		   !reservePacked(compact, doubles(spectrumSize), doubles(std::max(2 * scratch, size_t(transforms) * output[0] * (paired ? 2 : 1))))) {
 			packedX.reset();
 			packedZ.reset();
 			packedY.reset();
@@ -550,7 +592,28 @@ struct Plan {
 		return true;
 	}
 
-	// Called only by the worker owning this stream. A group of patterns
+	// The spectrum, real grid and stream used by packed transforms.
+	struct Scratch {
+		cufftDoubleComplex* spectrum;
+		double* real;
+		cudaStream_t stream;
+	};
+	Scratch scratch(bool grouped) const {
+		return grouped ? Scratch{queue->spectrum.get(), queue->real.get(), queue->stream.get()}
+		               : Scratch{dSpec.get(), dReal.get(), stream.get()};
+	}
+
+	// Wait for a turn on the shared queue, after copying a group's input on
+	// this worker's stream. Hold the lock until enqueuePeaks returns.
+	std::unique_lock<std::mutex> beginGroup() {
+		if(!ready || !compactRows || !packedPlanes) return {};
+		std::unique_lock<std::mutex> turn(queue->mtx);
+		if(uploaded.record(stream.get()) != cudaSuccess ||
+		   uploaded.block(queue->stream.get()) != cudaSuccess) turn.unlock();
+		return turn;
+	}
+
+	// Called only by the worker owning this plan. A group of patterns
 	// shares one set of transforms, one readback and one completion wait.
 	// A positive margin lists the grid points within that fraction of the maximum.
 	template<class T>
@@ -562,24 +625,27 @@ struct Plan {
 		if(!reservePeaks(packedBatch) || !hostPeak ||
 		   partials.reserve(size_t(blocks) * packedBatch) != cudaSuccess) return false;
 		if(!packedInverse<T>()) return false;
-		const auto* grid = reinterpret_cast<const T*>(dReal.get());
+		const auto target = scratch(true);
+		const auto* grid = reinterpret_cast<const T*>(target.real);
 		auto* best = reinterpret_cast<PeakPair<T>*>(partials.get());
-		peakPartials<T><<<dim3(blocks, packedBatch), peakThreads, 0, stream.get()>>>(
+		peakPartials<T><<<dim3(blocks, packedBatch), peakThreads, 0, target.stream>>>(
 			grid, scale, best, vN, xPeriod, count, paired);
 		if(cudaGetLastError() != cudaSuccess) return false;
-		finishPeaks<T><<<packedBatch, peakThreads, 0, stream.get()>>>(
+		finishPeaks<T><<<packedBatch, peakThreads, 0, target.stream>>>(
 			best, blocks, grid, scale, dPeak.get(), vN, vH, xPeriod, paired);
 		if(margin > 0) {
 			if(cudaGetLastError() != cudaSuccess) return false;
-			listCandidates<T><<<dim3(blocks, packedBatch), peakThreads, 0, stream.get()>>>(
+			listCandidates<T><<<dim3(blocks, packedBatch), peakThreads, 0, target.stream>>>(
 				grid, scale, best, dPeak.get(), vN, xPeriod, count, paired, margin);
 		}
 		return cudaGetLastError() == cudaSuccess &&
-		       enqueueRead(hostPeak.get(), dPeak.get(), packedBatch * sizeof(Peak), "batch peaks");
+		       enqueueRead(hostPeak.get(), dPeak.get(), packedBatch * sizeof(Peak), "batch peaks", target.stream) &&
+		       finished.record(target.stream) == cudaSuccess;
 	}
 
 	const Peak* waitPeaks() {
-		return ready && finishRead("batch peaks", packedBatch * sizeof(Peak)) ? hostPeak.get() : nullptr;
+		return ready && readStatus(finished.wait(), "cudaEventSynchronize", "batch peaks", packedBatch * sizeof(Peak)) ?
+		       hostPeak.get() : nullptr;
 	}
 
 	//@brief      : run inverse transform using spectra that is already present in dSpec
@@ -606,8 +672,8 @@ private:
 		return false;
 	}
 
-	bool enqueueRead(void* dst, const void* src, size_t bytes, const char* data) {
-		const auto error = dst && src ? cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToHost, stream.get())
+	bool enqueueRead(void* dst, const void* src, size_t bytes, const char* data, cudaStream_t from) {
+		const auto error = dst && src ? cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToHost, from)
 		                              : cudaErrorInvalidValue;
 		return readStatus(error, "cudaMemcpyAsync(D2H)", data, bytes);
 	}
@@ -617,19 +683,23 @@ private:
 	}
 
 	bool readResult(void* dst, const void* src, size_t bytes, const char* data) {
-		return enqueueRead(dst, src, bytes, data) && finishRead(data, bytes);
+		return enqueueRead(dst, src, bytes, data, stream.get()) && finishRead(data, bytes);
 	}
 
-	// All three transforms execute sequentially on this worker's
-	// stream, so only the largest work area needs to be reserved.
-	bool bindPackedPlans() {
+	// All three transforms execute sequentially on one stream,
+	// so only the largest work area needs to be reserved.
+	bool reservePacked(bool grouped, size_t spectrumCount, size_t realCount) {
 		const auto bytes = std::max({packedX.workspaceBytes(), packedY.workspaceBytes(), packedZ.workspaceBytes()});
 		if(packedWork.reserve(bytes) != cudaSuccess) return false;
 		for(auto* plan : {&packedX, &packedY, &packedZ}) {
-			if(cufftSetStream(plan->get(), stream.get()) != CUFFT_SUCCESS) return false;
+			if(cufftSetStream(plan->get(), scratch(grouped).stream) != CUFFT_SUCCESS) return false;
 			if(plan->workspaceBytes() && cufftSetWorkArea(plan->get(), packedWork.get()) != CUFFT_SUCCESS) return false;
 		}
-		return true;
+		if(grouped) {
+			std::lock_guard<std::mutex> lock(queue->mtx);
+			return queue->reserve(spectrumCount, realCount);
+		}
+		return dSpec.reserve(spectrumCount) == cudaSuccess && dReal.reserve(realCount) == cudaSuccess;
 	}
 
 	// Construct the strided plans only when this worker actually
@@ -654,20 +724,21 @@ private:
 	bool packedInverse() {
 		using Types = FFTTypes<T>;
 		using Complex = typename Types::Complex;
-		auto* spectrum = reinterpret_cast<Complex*>(dSpec.get());
-		auto* tmp = reinterpret_cast<Complex*>(dReal.get());
+		const auto target = scratch(compactRows);
+		auto* spectrum = reinterpret_cast<Complex*>(target.spectrum);
+		auto* tmp = reinterpret_cast<Complex*>(target.real);
 		if(Types::inverse(packedZ.get(), spectrum, tmp) != CUFFT_SUCCESS ||
 		   Types::inverse(packedY.get(), tmp, paired ? spectrum : tmp) != CUFFT_SUCCESS) return false;
 		if(paired) {
-			pairSpectrum<Complex><<<dim3((vH * vN + 1) / 2, packedBatch), 64, 0, stream.get()>>>(
+			pairSpectrum<Complex><<<dim3((vH * vN + 1) / 2, packedBatch), 64, 0, target.stream>>>(
 				spectrum, tmp, vN, vH * vN, xPeriod, packedStep / (vN / xPeriod), packedPlanes);
 			return cudaGetLastError() == cudaSuccess &&
 			       Types::inverse(packedX.get(), tmp, tmp) == CUFFT_SUCCESS;
 		}
-		expandSpectrum<Complex><<<dim3(vN, vH, packedBatch), 128, 0, stream.get()>>>(
+		expandSpectrum<Complex><<<dim3(vN, vH, packedBatch), 128, 0, target.stream>>>(
 			tmp, spectrum, vN, xPeriod / 2 + 1, packedStep / (vN / xPeriod), packedPlanes);
 		return cudaGetLastError() == cudaSuccess &&
-		       Types::inverse(packedX.get(), spectrum, reinterpret_cast<T*>(dReal.get())) == CUFFT_SUCCESS;
+		       Types::inverse(packedX.get(), spectrum, reinterpret_cast<T*>(target.real)) == CUFFT_SUCCESS;
 	}
 
 	bool runInverseLocked(double* signal, const size_t dx, bool copyOut, bool packed = false) {
@@ -903,7 +974,7 @@ private:
 
 	void cleanup() noexcept {
 		ready = false;
-		if(stream.get() != nullptr) cudaStreamSynchronize(stream.get());
+		drain();
 		pX.reset();
 		pY.reset();
 		pZ.reset();

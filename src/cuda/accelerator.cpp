@@ -179,32 +179,12 @@ bool normalizedPeak(Plan* plan, const Normalization* norm, size_t& index, double
 	       plan->maxScaledNeighborhood(norm->values.get(), index, value, samples);
 }
 
-// Single-pattern and grouped transforms share the upload and assembly logic.
-// Grouped transforms always use the packed, precomputed shared-memory kernel,
-// which is the only one available in single precision.
 template<class T>
-static cudaError_t assemble(Plan& plan, const Wigner& wigner, const Master& master,
-                            const std::complex<double>* patterns, int bw, int step, bool mirror,
-                            bool packed, int batch, bool grouped) {
+static cudaError_t uploadPatterns(Plan& plan, const std::complex<double>* patterns, size_t count) {
 	using Complex = typename FFTTypes<T>::Complex;
 	constexpr bool single = std::is_same_v<T, float>;
-	const int side = plan.vN, half = plan.vH;
-	const int orders = (bw + step - 1) / step;
-	const size_t count = size_t(batch) * bw * bw;
-	const auto stream = plan.stream.get();
-	if(!packed && !plan.prepareSpectrum()) return cudaErrorMemoryAllocation;
-	auto* spectrum = reinterpret_cast<Complex*>(plan.dSpec.get());
-	auto error = plan.dGln.reserve(single ? (count + 1) / 2 : count);
+	const auto error = plan.dGln.reserve(single ? (count + 1) / 2 : count);
 	if(error != cudaSuccess) return error;
-	const auto& options = runtimeOptions();
-	const bool shared = master.precomputed && options.gpuGnShared;
-	// The shared kernel also writes the padding of a packed spectrum.
-	// Other layouts can contain inactive planes that still need clearing.
-	if((side > 2 * bw - 1 && !(packed && shared)) || (!packed && step > 1)) {
-		const size_t cells = size_t(batch) * side * side * (packed ? orders : half);
-		error = cudaMemsetAsync(spectrum, 0, cells * sizeof(*spectrum), stream);
-		if(error != cudaSuccess) return error;
-	}
 	const void* input = patterns;
 	if constexpr(single) {
 		plan.singleGln.resize(count);
@@ -212,8 +192,33 @@ static cudaError_t assemble(Plan& plan, const Wigner& wigner, const Master& mast
 		               [](const std::complex<double>& v) { return Complex{float(v.real()), float(v.imag())}; });
 		input = plan.singleGln.data();
 	}
-	error = cudaMemcpyAsync(plan.dGln.get(), input, count * sizeof(Complex), cudaMemcpyHostToDevice, stream);
-	if(error != cudaSuccess) return error;
+	return cudaMemcpyAsync(plan.dGln.get(), input, count * sizeof(Complex), cudaMemcpyHostToDevice, plan.stream.get());
+}
+
+// Single-pattern and grouped transforms share the assembly logic.
+// Grouped transforms always use the packed, precomputed shared-memory kernel,
+// which is the only one available in single precision.
+template<class T>
+static cudaError_t assemble(Plan& plan, const Wigner& wigner, const Master& master,
+                            int bw, int step, bool mirror, bool packed, int batch, bool grouped) {
+	using Complex = typename FFTTypes<T>::Complex;
+	constexpr bool single = std::is_same_v<T, float>;
+	const int side = plan.vN, half = plan.vH;
+	const int orders = (bw + step - 1) / step;
+	const size_t count = size_t(batch) * bw * bw;
+	if(!packed && !plan.prepareSpectrum()) return cudaErrorMemoryAllocation;
+	const auto target = plan.scratch(grouped);
+	const auto stream = target.stream;
+	auto* spectrum = reinterpret_cast<Complex*>(target.spectrum);
+	const auto& options = runtimeOptions();
+	const bool shared = master.precomputed && options.gpuGnShared;
+	// The shared kernel also writes the padding of a packed spectrum.
+	// Other layouts can contain inactive planes that still need clearing.
+	if((side > 2 * bw - 1 && !(packed && shared)) || (!packed && step > 1)) {
+		const size_t cells = size_t(batch) * side * side * (packed ? orders : half);
+		const auto error = cudaMemsetAsync(spectrum, 0, cells * sizeof(*spectrum), stream);
+		if(error != cudaSuccess) return error;
+	}
 
 	const Complex* fm;
 	const T* wigD;
@@ -255,7 +260,8 @@ bool correlate(Plan* plan, const Wigner* wigner, const Master* master, const std
 	const int step = int(std::min(fold, bandwidth));
 	const int orders = (int(bandwidth) + step - 1) / step;
 	const bool packed = step > 1 && runtimeOptions().gpuBatchedFft && plan->preparePacked(orders, step);
-	const auto error = assemble<double>(*plan, *wigner, *master, pattern, int(bandwidth), step, mirror, packed, 1, false);
+	auto error = uploadPatterns<double>(*plan, pattern, bandwidth * bandwidth);
+	if(error == cudaSuccess) error = assemble<double>(*plan, *wigner, *master, int(bandwidth), step, mirror, packed, 1, false);
 	if(error == cudaSuccess && plan->inverseDevice(output, step, output != nullptr, packed)) {
 		static std::once_flag active;
 		std::call_once(active, [=]() {
@@ -291,15 +297,18 @@ static bool submitGroup(Plan* plan, const Wigner* wigner, const Master* master, 
 	const int bw = norm->bandwidth, step = norm->step;
 	plan->resident = false;
 	if(!plan->preparePacked<T>((bw + step - 1) / step, step, count, true)) return false;
-	if(assemble<T>(*plan, *wigner, *master, patterns, bw, step, mirror, true, count, true) != cudaSuccess ||
-	   !plan->enqueuePeaks(scale, std::is_same_v<T, float> ? T(singleMargin) : T(0))) {
-		if(plan->ready) cudaStreamSynchronize(plan->stream.get());
+	if(uploadPatterns<T>(*plan, patterns, size_t(count) * bw * bw) != cudaSuccess) return false;
+	constexpr bool single = std::is_same_v<T, float>;
+	if(const auto turn = plan->beginGroup(); !turn ||
+	   assemble<T>(*plan, *wigner, *master, bw, step, mirror, true, count, true) != cudaSuccess ||
+	   !plan->enqueuePeaks(scale, single ? T(singleMargin) : T(0))) {
+		plan->drain();
 		return false;
 	}
 	static std::once_flag active;
-	std::call_once(active, [count]() {
+	std::call_once(active, [=]() {
 		debug("GPU pattern pipeline active, patterns per launch = " + std::to_string(count) +
-		      (std::is_same_v<T, float> ? ", single-precision search" : ", double-precision search"));
+		      (single ? ", single-precision search" : ", double-precision search"));
 	});
 	return true;
 }

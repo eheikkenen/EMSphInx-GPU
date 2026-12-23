@@ -67,5 +67,34 @@ private:
 	cudaStream_t handle = nullptr;
 };
 
+// Marks a point in the work queued on a stream.
+class Event {
+public:
+	Event() = default;
+	Event(const Event&) = delete;
+	Event& operator=(const Event&) = delete;
+	~Event() { if(handle != nullptr) cudaEventDestroy(handle); }
+
+	cudaError_t record(cudaStream_t stream) noexcept {
+		if(handle == nullptr) {
+			const auto error = cudaEventCreateWithFlags(&handle, cudaEventDisableTiming);
+			if(error != cudaSuccess) return error;
+		}
+		return cudaEventRecord(handle, stream);
+	}
+
+	// Make later work on another stream wait for this point.
+	cudaError_t block(cudaStream_t stream) const noexcept {
+		return handle == nullptr ? cudaErrorInvalidResourceHandle : cudaStreamWaitEvent(stream, handle, 0);
+	}
+
+	cudaError_t wait() const noexcept {
+		return handle == nullptr ? cudaErrorInvalidResourceHandle : cudaEventSynchronize(handle);
+	}
+
+private:
+	cudaEvent_t handle = nullptr;
+};
+
 } // namespace cuda
 } // namespace emsphinx
