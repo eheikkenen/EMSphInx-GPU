@@ -567,11 +567,29 @@ namespace emsphinx {
 				const Real hes[9] = {d[0], 0, 0, 0, d[1], 0, 0, 0, d[2]}, jac[3] = {3, -2, 1};
 				Real step[3];
 				const Real limit = Real(0.03);
-				const bool found = detail::newtonStep(hes, jac, limit, step);
+				const auto kind = detail::newtonStep(hes, jac, limit, step);
+				if(kind == detail::StepKind::Failed) {
+					os << "No refinement step for curvature " << d[0] << ' ' << d[1] << ' ' << d[2] << '\n';
+					return false;
+				}
 				const Real climb = std::inner_product(step, step + 3, jac, Real(0));
 				const Real angle = std::sqrt(std::inner_product(step, step + 3, step, Real(0)));
-				if(!found || !(climb > 0) || !(angle <= limit)) {
+				if(!(climb > 0) || !(angle <= limit)) {
 					os << "Refinement step for curvature " << d[0] << ' ' << d[1] << ' ' << d[2] << " climbs " << climb << " over " << angle << " radians\n";
+					return false;
+				}
+			}
+
+			// The same tiny gradient is evidence of convergence only at a maximum.
+			// A positive curvature direction forces damping even when the step is short.
+			for(const Real curvature : {Real(-1), Real(1)}) {
+				const Real hes[9] = {-1, 0, 0, 0, -1, 0, 0, 0, curvature};
+				const Real jac[3] = {0, 0, Real(1e-6)};
+				Real step[3];
+				const auto kind = detail::newtonStep(hes, jac, Real(0.03), step);
+				const auto expected = curvature < 0 ? detail::StepKind::Newton : detail::StepKind::Damped;
+				if(kind != expected || !(step[2] > 0 && step[2] < Real(1e-4))) {
+					os << "Short refinement step misclassified for curvature " << curvature << '\n';
 					return false;
 				}
 			}

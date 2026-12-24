@@ -698,16 +698,18 @@ namespace emsphinx {
 				eu[2] += sum - diff;
 			}
 
+			enum class StepKind { Failed, Damped, Newton };
+
 			//@brief      : compute a Newton step towards a nearby maximum of the cross correlation
 			//@param hes  : hessian with respect to a small rotation (row major)
 			//@param jac  : gradient with respect to a small rotation
 			//@param limit: largest allowed rotation angle of the step in radians
 			//@param step : location to write rotation vector
-			//@return     : false if there is no usable step
+			//@return     : whether the step required damping, or Failed if no step was usable
 			//@note       : a plain Newton step finds any stationary point. Subtracting a multiple of the identity from
 			//              the hessian turns the step uphill and shortens it (Levenberg-Marquardt damping).
 			template <typename Real>
-			bool newtonStep(const Real hes[9], const Real jac[3], const Real limit, Real step[3]) {
+			StepKind newtonStep(const Real hes[9], const Real jac[3], const Real limit, Real step[3]) {
 				const Real scale = std::max({std::fabs(hes[0]), std::fabs(hes[4]), std::fabs(hes[8])});
 				Real damping = 0;//start with the plain step
 				for(int i = 0; i < 16; ++i) {
@@ -722,9 +724,10 @@ namespace emsphinx {
 						continue;//the hessian is indefinite
 					}
 					std::transform(step, step + 3, step, std::negate<Real>());
-					if(step[0]*step[0] + step[1]*step[1] + step[2]*step[2] <= limit * limit) return true;
+					if(step[0]*step[0] + step[1]*step[1] + step[2]*step[2] <= limit * limit)
+						return i == 0 ? StepKind::Newton : StepKind::Damped;
 				}
-				return false;
+				return StepKind::Failed;
 			}
 		}
 
@@ -752,7 +755,14 @@ namespace emsphinx {
 			for(size_t iter = 1; iter <= maxIter; iter++) {
 				//alpha and gamma turn about the same axis at beta = 0 and pi, so the derivatives there miss a direction
 				const Real pole = std::round(eu[1] / emsphinx::Constants<Real>::pi) * emsphinx::Constants<Real>::pi;
-				if(std::fabs(eu[1] - pole) < polar) eu[1] = pole + std::copysign(polar, eu[1] - pole);
+				if(std::fabs(eu[1] - pole) < polar) {
+					// Changing beta alone tilts equivalent polar rotations in different
+					// directions. Express a fixed Y tilt in the frame after alpha.
+					// Twice the radius clears the singular region even from its far edge.
+					const Real tilt = 2 * polar;
+					const Real offset[3] = {tilt * std::sin(eu[0]), tilt * std::cos(eu[0]), 0};
+					detail::rotateEuler(offset, eu);
+				}
 
 				//build hessian and derivatives
 				const Real current = derivatives(flm, gln, eu, jac, hes, bw, fMr, fNf);
@@ -763,8 +773,12 @@ namespace emsphinx {
 
 				//compute step, apply, and check for convergence
 				detail::rotationDerivatives(eu[1], jac, hes);
-				if(!detail::newtonStep(hes, jac, limit, step)) break;
+				const auto kind = detail::newtonStep(hes, jac, limit, step);
+				if(kind == detail::StepKind::Failed) break;
 				detail::rotateEuler(step, eu);//apply step
+				// Damping can produce a tiny step even near a minimum or saddle.
+				// Only accept one if the caller tolerates the entire step bound.
+				if(kind == detail::StepKind::Damped && absEps < limit) continue;
 				std::transform(step, step + 3, step, [](const Real& i){return std::fabs(i);});//convert steps to absolute value
 				if(*std::max_element(step, step + 3) < absEps) {//check for convergence
 					//the last step moved eu after the correlation was computed, so score the rotation that is returned
