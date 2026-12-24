@@ -115,9 +115,21 @@ class MasterPatternSelectPanel : public ValidityPanel {
 		//@return: full paths to known pattern files
 		std::vector<wxString> getLibrary() const;
 
-		//@brief    : set list of known master pattern files
-		//@param lib: full paths to known pattern files
-		void setLibrary(const std::vector<wxString>& lib) {AddPatternFiles(lib);}
+		// Preserve phase order. Adding the library afterwards skips paths already
+		// in the indexing list, including masters from a previous session.
+		void setLibrary(const std::vector<wxString>& lib, const std::vector<std::string>& selected) {
+			wxString errors;
+			for(const auto& file : selected) {
+				const wxString path = wxString::FromUTF8(file);
+				const auto error = AddPatternFile(path, true);
+				if(!error.empty()) errors += "\n" + path + ": " + wxString::FromUTF8(error);
+			}
+			AddPatternFiles(lib);
+			if(!errors.empty()) {
+				wxMessageBox("Review the master pattern selection. These files could not be restored:" + errors,
+				             "Master Patterns", wxOK | wxICON_WARNING, this);
+			}
+		}
 
 		std::vector<std::string> getSelected() const;
 

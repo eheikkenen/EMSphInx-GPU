@@ -66,16 +66,17 @@ class PatternCenterPanel : public ValidityPanel
 {
 	private:
 		size_t m_lstBin = 1;//last binning value
-		size_t m_binW, m_binH;//binned detector size (must be set from external knowledge)
+		bool m_vendorCenter = false;//use the side that supplied the coordinates, before conversion
+		size_t m_binW = 0, m_binH = 0;//binned detector size (must be set from external knowledge)
 
 		wxIntegerValidator      <int  > valBin;//bining
-		wxFloatingPointValidator<float> valDlt;//pixel size
-		wxFloatingPointValidator<float> valWdt;//detector width
-		wxFloatingPointValidator<float> valPc ;//pcx/pcy
-		wxFloatingPointValidator<float> valL  ;//L
-		wxFloatingPointValidator<float> xyStar;//x*/y*
-		wxFloatingPointValidator<float> zStar ;//z*
-		wxFloatingPointValidator<float> valTlt;//tilt
+		wxFloatingPointValidator<double> valDlt;//pixel size
+		wxFloatingPointValidator<double> valWdt;//detector width
+		wxFloatingPointValidator<double> valPc ;//pcx/pcy
+		wxFloatingPointValidator<double> valL  ;//L
+		wxFloatingPointValidator<double> xyStar;//x*/y*
+		wxFloatingPointValidator<double> zStar ;//z*
+		wxFloatingPointValidator<double> valTlt;//tilt
 
 	protected:
 		wxTextCtrl* m_txtBin   ;
@@ -150,7 +151,7 @@ class PatternCenterPanel : public ValidityPanel
 		//set numeric values of fields
 		void setBin (long   v) const {m_txtBin   ->Clear(); m_txtBin   ->operator<<(v);}
 		void setUbDW(long   v) const {m_txtUnDetW->Clear(); m_txtUnDetW->operator<<(v);}
-		void setPxSz(double v) const {m_txtPxSz  ->Clear(); m_txtPxSz  ->operator<<(v);}
+		void setPxSz(double v) const {m_txtPxSz->SetValue(formatDouble(v));}
 		void setDetW(double v) const {m_txtDetW  ->Clear(); m_txtDetW  ->operator<<(v);}
 		void setPcx (double v) const {m_txtPcx   ->Clear(); m_txtPcx   ->operator<<(v);}
 		void setPcy (double v) const {m_txtPcy   ->Clear(); m_txtPcy   ->operator<<(v);}
@@ -158,7 +159,7 @@ class PatternCenterPanel : public ValidityPanel
 		void setXst (double v) const {m_txtXstar ->Clear(); m_txtXstar ->operator<<(v);}
 		void setYst (double v) const {m_txtYstar ->Clear(); m_txtYstar ->operator<<(v);}
 		void setZst (double v) const {m_txtZstar ->Clear(); m_txtZstar ->operator<<(v);}
-		void setTlt (double v) const {m_txtTlt   ->Clear(); m_txtTlt   ->operator<<(v);}
+		void setTlt (double v) const {m_txtTlt->SetValue(formatDouble(v));}
 
 	public:
 		//@brief: sanity check the current state
@@ -181,7 +182,12 @@ class PatternCenterPanel : public ValidityPanel
 		//@brief  : set the binned detector width in pixels (hidden field)
 		//@param w: binned detector width in pixels
 		//@param w: binned detector height in pixels
-		void setBinnedPix(const size_t w, const size_t h) {m_binW = w; m_binH = h; setBin(1);}//should also call same function as BinningChanged
+		void setBinnedPix(const size_t w, const size_t h) {
+			if(hasBin() && w == m_binW && h == m_binH) return;
+			m_binW = w;
+			m_binH = h;
+			setBin(1);
+		}
 
 		//@brief : get the pixel size
 		//@return: pixel size in microns
@@ -202,11 +208,21 @@ class PatternCenterPanel : public ValidityPanel
 		//@brief: clear pattern center info
 		void clear();
 
-		//@brief  : get EMsoft pattern center
-		//@param x: location to write pcx
-		//@param y: location to write pcy
-		//@param z: location to write L
-		void getPatternCenter(double& x, double& y, double& z) {x = getPcx(); y = getPcy(); z = getL();}
+		// Keep the input convention when possible. The other three fields are
+		// derived for display and converting them back can perturb an unchanged fit.
+		void getPatternCenter(double& x, double& y, double& z, std::string& vendor) const {
+			if(m_vendorCenter && hasXst() && hasYst() && hasZst()) {
+				x = getXst();
+				y = getYst();
+				z = getZst();
+				vendor = m_chcVendor->GetStringSelection().ToStdString(wxConvUTF8);
+			} else {
+				x = getPcx();
+				y = getPcy();
+				z = getL();
+				vendor = "EMsoft";
+			}
+		}
 
 		//@brief  : set the detector tilt
 		//@param t: detector tilt in degrees
@@ -226,6 +242,7 @@ class PatternCenterPanel : public ValidityPanel
 ///////////////////////////////////////////////////////////////////////////
 
 void PatternCenterPanel::clear() {
+	m_vendorCenter = false;
 	EnablePatCen(false);
 	m_txtBin   ->Clear();
 	m_txtUnDetW->Clear();
@@ -285,9 +302,10 @@ void PatternCenterPanel::computeEMsoft() {
 
 			default: return;//nothing selected
 		}
-		m_txtPcx->ChangeValue(wxString::Format(wxT("%0.3f"), pctr[0]));
-		m_txtPcy->ChangeValue(wxString::Format(wxT("%0.3f"), pctr[1]));
-		m_txtL  ->ChangeValue(wxString::Format(wxT("%0.2f"), pctr[2]));
+		m_vendorCenter = true;
+		m_txtPcx->ChangeValue(formatDouble(pctr[0]));
+		m_txtPcy->ChangeValue(formatDouble(pctr[1]));
+		m_txtL  ->ChangeValue(formatDouble(pctr[2]));
 	}
 }
 
@@ -321,9 +339,10 @@ void PatternCenterPanel::computeVendor() {
 
 			default: return;//nothing selected
 		}
-		m_txtXstar->ChangeValue(wxString::Format(wxT("%0.6f"), pctr[0]));
-		m_txtYstar->ChangeValue(wxString::Format(wxT("%0.6f"), pctr[1]));
-		m_txtZstar->ChangeValue(wxString::Format(wxT("%0.6f"), pctr[2]));
+		m_vendorCenter = false;
+		m_txtXstar->ChangeValue(formatDouble(pctr[0]));
+		m_txtYstar->ChangeValue(formatDouble(pctr[1]));
+		m_txtZstar->ChangeValue(formatDouble(pctr[2]));
 	}
 }
 
@@ -343,7 +362,7 @@ void PatternCenterPanel::binChged() {
 void PatternCenterPanel::pixSzChged() {
 	if(hasPxSz()) {
 		EnablePatCen(true);
-		m_txtDetW->ChangeValue(wxString::Format(wxT("%0.4f"), getPxSz() * (m_binW * getBin()) / 1000));//change value so we dont' issue an event
+		m_txtDetW->ChangeValue(formatDouble(getPxSz() * (m_binW * getBin()) / 1000));//change value so we dont' issue an event
 		computeEMsoft();
 	} else {
 		EnablePatCen(false);
@@ -354,7 +373,7 @@ void PatternCenterPanel::pixSzChged() {
 void PatternCenterPanel::detWChged () {
 	if(hasDetW()) {
 		EnablePatCen(true);
-		m_txtPxSz->ChangeValue(wxString::Format(wxT("%0.2f"), getDetW() * 1000.0 / (m_binW * getBin())));
+		m_txtPxSz->ChangeValue(formatDouble(getDetW() * 1000.0 / (m_binW * getBin())));
 		computeEMsoft();
 	} else {
 		EnablePatCen(false);
@@ -378,18 +397,18 @@ void PatternCenterPanel::setPatternCenter(const double x, const double y, const 
 	} else if("oxford" == ven) {
 		m_chcVendor->SetSelection(2);
 	} else if("emsoft" == ven) {
-		m_txtPcx->ChangeValue(wxString::Format(wxT("%0.3f"), x));
-		m_txtPcy->ChangeValue(wxString::Format(wxT("%0.3f"), y));
-		m_txtL  ->ChangeValue(wxString::Format(wxT("%0.2f"), z));
+		m_txtPcx->ChangeValue(formatDouble(x));
+		m_txtPcy->ChangeValue(formatDouble(y));
+		m_txtL  ->ChangeValue(formatDouble(z));
 		vendor = false;
 		computeVendor();
 	} else {
 		throw std::runtime_error("unknown vendor " + ven);
 	}
 	if(vendor) {
-		m_txtXstar->ChangeValue(wxString::Format(wxT("%0.6f"), x));
-		m_txtYstar->ChangeValue(wxString::Format(wxT("%0.6f"), y));
-		m_txtZstar->ChangeValue(wxString::Format(wxT("%0.6f"), z));
+		m_txtXstar->ChangeValue(formatDouble(x));
+		m_txtYstar->ChangeValue(formatDouble(y));
+		m_txtZstar->ChangeValue(formatDouble(z));
 		computeEMsoft();
 	}
 }
@@ -449,17 +468,13 @@ PatternCenterPanel::PatternCenterPanel( wxWindow* parent, wxWindowID id, const w
 	valPc .SetRange(-1024 , 1024  );//this is x/y* from -1,1 for a 1k detector
 	valL  .SetRange( 1    , 50000 );//[1,50] mm (actualy 1um to 50mm to make text entry easier)
 	xyStar.SetRange(-1    , 1     );//should be ~0.5 and ~0.7 for pcx and pcy respectively
-	zStar .SetRange( 0.01f, 2     );//minimum is 1 mm for 100 mm detector
+	zStar .SetRange( 0.01 , 2     );//minimum is 1 mm for 100 mm detector
 	valTlt.SetRange(-90   , 90    );
 
-	//specify validator precisions, max 6 for float
-	valDlt.SetPrecision(2);
-	valWdt.SetPrecision(4);
-	valPc .SetPrecision(3);
-	valL  .SetPrecision(2);
-	xyStar.SetPrecision(6);
-	zStar .SetPrecision(6);
-	valTlt.SetPrecision(1);
+	for(auto* validator : {&valDlt, &valWdt, &valPc, &valL, &xyStar, &zStar, &valTlt}) {
+		validator->SetPrecision(std::numeric_limits<double>::max_digits10);
+		validator->SetStyle(wxNUM_VAL_NO_TRAILING_ZEROES);
+	}
 
 	//build elements for pixel size box
 	wxString m_chcVendorChoices[] = { wxT("Bruker"), wxT("EDAX"), wxT("Oxford") };

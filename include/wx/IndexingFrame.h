@@ -88,7 +88,7 @@ class IndexingFrame : public wxFrame {
 		std::thread                  idxThd ;//thread for indexing
 		std::atomic<bool> stopRequested{false};
 		bool closing = false;
-		enum class Activity { Load, Index, Citations };
+		enum class Activity { Load, Index, Citations, Wizard };
 		Activity activity = Activity::Index;
 		emsphinx::ebsd::Namelist loaded;
 		std::string warnings, references;
@@ -162,6 +162,7 @@ class IndexingFrame : public wxFrame {
 
 		//@brief: run the indexing wizard
 		void runWizard();
+		void showWizard(const emsphinx::ebsd::Namelist& settings);
 
 		//@brief: clear wisdom
 		void clearWisdom();
@@ -279,8 +280,31 @@ void IndexingFrame::saveNamelist() {
 
 //@brief: run the indexing wizard
 void IndexingFrame::runWizard() {
-	EbsdNamelistWizard* wizard = new EbsdNamelistWizard(this);
-	wizard->setNamelist(nml);
+#ifdef __WXMAC__
+	// Restoring the wizard reads the pattern and selected masters. Let the
+	// user stop a pending macOS access request before constructing any panels.
+	if(!nml.patFile.empty() || !nml.masterFiles.empty()) {
+		loaded = nml;
+		return startWorker(Activity::Wizard, [this] {
+			auto check = [this](const std::string& file) {
+				try {
+					checkAccess(file);
+				} catch(const std::system_error& error) {
+					// Allow the wizard to replace a missing input.
+					if(error.code() != std::errc::no_such_file_or_directory) throw;
+				}
+			};
+			check(loaded.patFile);
+			for(const auto& file : loaded.masterFiles) check(file);
+			return !stopRequested;
+		});
+	}
+#endif
+	showWizard(nml);
+}
+
+void IndexingFrame::showWizard(const emsphinx::ebsd::Namelist& settings) {
+	EbsdNamelistWizard* wizard = new EbsdNamelistWizard(this, settings);
 	wizard->Show();
 	wizard->Connect( wxEVT_CLOSE_WINDOW, wxCloseEventHandler( IndexingFrame::WizardClosed ), NULL, this );
 }
@@ -683,11 +707,12 @@ void IndexingFrame::startWorker(Activity next, std::function<bool()> work) {
 	activity = next;
 	setBusy(true);
 	previousStatus = m_statBar->GetStatusText();
-	if(activity != Activity::Citations) m_prog->SetValue(0);
+	if(activity == Activity::Load || activity == Activity::Index) m_prog->SetValue(0);
 	switch(activity) {
 		case Activity::Load: m_statBar->SetStatusText("Reading Namelist"); break;
 		case Activity::Index: m_statBar->SetStatusText("Initializing Indexers"); break;
 		case Activity::Citations: m_statBar->SetStatusText("Reading Citations"); break;
+		case Activity::Wizard: m_statBar->SetStatusText("Checking Wizard Inputs"); break;
 	}
 	stopRequested = false;
 	try {
@@ -756,9 +781,10 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 		m_imPan->paintNow();
 	}
 	if(!done) return;
-	if(activity == Activity::Citations) m_statBar->SetStatusText(previousStatus);
+	if(activity == Activity::Citations || activity == Activity::Wizard) m_statBar->SetStatusText(previousStatus);
 	if(status == IdxCmplt) {
 		if(activity == Activity::Citations) return displayRefs();
+		if(activity == Activity::Wizard) return showWizard(loaded);
 		if(activity == Activity::Index) {
 			m_statBar->SetStatusText("Indexing Complete");
 			return showRefs(false);
@@ -773,6 +799,7 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 	} else if(status == IdxError) {
 		if(activity != Activity::Citations) m_statBar->SetStatusText(event.GetString());
 		const wxString title = activity == Activity::Index ? "Error Indexing" :
+		                       activity == Activity::Wizard ? "Error Opening Wizard" :
 		                       activity == Activity::Load ? "Error Reading Namelist" : "Error Reading Citations";
 		wxMessageBox(event.GetString(), title, wxOK | wxICON_ERROR, this);
 #ifdef __WXMAC__

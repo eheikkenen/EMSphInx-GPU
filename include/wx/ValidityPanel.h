@@ -35,6 +35,7 @@
 #ifndef _VALIDITY_EVENT_H_
 #define _VALIDITY_EVENT_H_
 
+#include <limits>
 #include <string>
 
 #include <wx/event.h>
@@ -59,6 +60,16 @@ typedef void (wxEvtHandler::*ValidityChangedEventFunction)(ValidityChangedEvent&
 
 class ValidityPanel : public wxPanel {
 	protected:
+		// Text controls are also read back when the user just presses Next.
+		// Keep simple values short and use extra digits only for a lossless round trip.
+		static wxString formatDouble(double value) {
+			using Limits = std::numeric_limits<double>;
+			const wxString text = wxString::Format("%.*g", Limits::digits10, value);
+			double parsed;
+			if(text.ToDouble(&parsed) && parsed == value) return text;
+			return wxString::Format("%.*g", Limits::max_digits10, value);
+		}
+
 		bool        m_first ;//has at least one test been processed
 		bool        m_valid ;//is the panel currently valid
 		std::string m_lstMsg;//last message for validity

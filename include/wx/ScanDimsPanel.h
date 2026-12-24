@@ -76,7 +76,7 @@ class ScanDimsPanel : public ValidityPanel
 		std::vector<char> m_mask;//current roi mask
 
 		wxIntegerValidator      <int  > valPix;//scan size
-		wxFloatingPointValidator<float> valUm ;//pixel size
+		wxFloatingPointValidator<double> valUm ;//pixel size
 
 		void updateChoices();
 
@@ -129,11 +129,11 @@ class ScanDimsPanel : public ValidityPanel
 
 		//@brief  : set the pixel width
 		//@param y: pixel width in microns
-		void setX(const float x) {m_txtX->Clear(); m_txtX->operator<<(x);}
+		void setX(double x) {m_txtX->SetValue(formatDouble(x));}
 
 		//@brief  : set the pixel width
 		//@param z: pixel width in microns
-		void setY(const float y) {m_txtY->Clear(); m_txtY->operator<<(y);}
+		void setY(double y) {m_txtY->SetValue(formatDouble(y));}
 
 		//@brief    : set existing maps (for preview) and # patterns
 		//@param iq : iq map
@@ -307,8 +307,9 @@ ScanDimsPanel::ScanDimsPanel( wxWindow* parent, wxWindowID id, const wxPoint& po
 
 	//set text validator ranges/precisions
 	valPix.SetRange( 1    , 5000 );
-	valUm .SetRange( 0.01f, 100  );
-	valUm.SetPrecision(2);//max 6 for float
+	valUm.SetRange(0.01, 100);
+	valUm.SetPrecision(std::numeric_limits<double>::max_digits10);
+	valUm.SetStyle(wxNUM_VAL_NO_TRAILING_ZEROES);
 
 	//build elements for scan dimensions box
 	m_txtW     = new wxTextCtrl( sbScnDim->GetStaticBox(), wxID_ANY, wxT(""                     ), wxDefaultPosition, wxDefaultSize, wxTE_CENTER             , valPix         );

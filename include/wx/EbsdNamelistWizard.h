@@ -107,8 +107,7 @@ class EbsdNamelistWizard : public ValidityWizard
 				break;
 
 				case 2://pattern center
-					m_patCenPan->getPatternCenter(nml.pctr[0], nml.pctr[1], nml.pctr[2]);
-					nml.ven = "EMsoft";
+					m_patCenPan->getPatternCenter(nml.pctr[0], nml.pctr[1], nml.pctr[2], nml.ven);
 					nml.thetac = m_patCenPan->getDetTlt();
 					nml.delta = m_patCenPan->getDelta();
 				break;
@@ -161,13 +160,14 @@ class EbsdNamelistWizard : public ValidityWizard
 			m_scnDimPan->setMaps(iqMap, ciMap, m_patLoadPan->getNum());//set maps (empty or not) + pattern count
 		}
 
+		void setNamelist(const emsphinx::ebsd::Namelist& n);
+
 	public:
 
 		wxImage getMap() const {return m_scnDimPan->getMap();}
 		emsphinx::ebsd::Namelist const & getNamelist() const {return nml;}
-		void setNamelist(emsphinx::ebsd::Namelist& n);
 
-		EbsdNamelistWizard( wxWindow* parent, wxWindowID id = wxID_ANY, const wxString& title = wxT("EBSD Indexing Wizard"), const wxBitmap& bitmap = wxNullBitmap, const wxPoint& pos = wxDefaultPosition, long style = wxDEFAULT_DIALOG_STYLE );
+		EbsdNamelistWizard( wxWindow* parent, const emsphinx::ebsd::Namelist& initial, wxWindowID id = wxID_ANY, const wxString& title = wxT("EBSD Indexing Wizard"), const wxBitmap& bitmap = wxNullBitmap, const wxPoint& pos = wxDefaultPosition, long style = wxDEFAULT_DIALOG_STYLE );
 		~EbsdNamelistWizard();
 };
 
@@ -180,7 +180,7 @@ class EbsdNamelistWizard : public ValidityWizard
 
 ///////////////////////////////////////////////////////////////////////////
 
-EbsdNamelistWizard::EbsdNamelistWizard( wxWindow* parent, wxWindowID id, const wxString& title, const wxBitmap& bitmap, const wxPoint& pos, long style ) : 
+EbsdNamelistWizard::EbsdNamelistWizard( wxWindow* parent, const emsphinx::ebsd::Namelist& initial, wxWindowID id, const wxString& title, const wxBitmap& bitmap, const wxPoint& pos, long style ) :
 ValidityWizard( parent, id, title, pos )
 {
 	m_patLoadPan    = new PatternLoadPanel        (m_book);
@@ -211,9 +211,10 @@ ValidityWizard( parent, id, title, pos )
 		config.Read(ss.str(), &str);
 		masterLib.push_back(str);
 	}
-	m_mastPatSelPan->setLibrary(masterLib);
+	m_mastPatSelPan->setLibrary(masterLib, initial.masterFiles);
 
 	m_patLoadPan->Connect( wxEVT_COMMAND_FILEPICKER_CHANGED, wxFileDirPickerEventHandler( EbsdNamelistWizard::PatternFileChanged ), NULL, this );
+	setNamelist(initial);
 }
 
 EbsdNamelistWizard::~EbsdNamelistWizard() {
@@ -231,7 +232,7 @@ EbsdNamelistWizard::~EbsdNamelistWizard() {
 	config.Flush();
 }
 
-void EbsdNamelistWizard::setNamelist(emsphinx::ebsd::Namelist& n) {
+void EbsdNamelistWizard::setNamelist(const emsphinx::ebsd::Namelist& n) {
 	//set pattern file
 	wxFileName fn(wxString::FromUTF8(n.patFile));
 	m_patLoadPan->setAux(n.patName);
