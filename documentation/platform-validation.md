@@ -131,10 +131,21 @@ separate release tasks.
 
 The [Apple Silicon results](../test/benchmark/phase-9-macos.md) include
 the build fixes, interactive checks and both full titanium comparisons.
+The [desktop follow-up](../test/benchmark/phase-9-macos-desktop.md)
+covers the revised refinement algorithm, wizard round trips and
+[versioned disk image](packaging.md#apple-silicon-disk-image).
 For a Finder-style launch, copy the synthetic test namelist and its
 `input data` directory together into a fresh writable folder. Relative
 paths in the macOS GUI use the namelist's directory. The CLI still uses
 its working directory. Check the file paths after Save As.
+
+For a wizard round trip, load a namelist with two compatible masters in
+nonalphabetical order. Check both are selected in that order, including
+after a restart with the same files in the library. Click through without
+editing, finish and save a new namelist. Compare the vendor, numeric
+pattern center, detector pitch, tilt and scan steps at double precision.
+Run the same patterns through the CLI and GUI and compare all stored
+fits. Repeat with an intentional change to one coordinate or scan step.
 
 Run `ctest --preset gui-release -R 'TestMacFileAccess|TestIndexingRun'`
 to test a stalled file check and cancellation without changing system

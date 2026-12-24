@@ -9,7 +9,7 @@ See the [redistribution review](redistribution.md) before sharing binaries.
 |---|---|---|
 | Windows x64 | ZIP | Extract the whole folder to a short path and open `bin/EMSphInxEBSD.exe`. Keep the runtime DLLs beside the executables. |
 | Ubuntu 24.04 x86-64 | DEB | Install with APT and launch EMSphInx from the app menu. The resources are under `/usr/share/emsphinx`. |
-| Apple Silicon | DMG | Drag the app to Applications. Copy the example and any CLI tools you need from the disk image before ejecting it. Validate the new package on macOS. |
+| Apple Silicon | DMG | Copy the app, the example and any CLI tools you need to a writable location before ejecting the image. The database moves with the app. |
 
 Choose the CPU edition for systems without NVIDIA hardware. The Windows
 and Ubuntu CUDA editions enable GPU correlation by default. Windows stages
@@ -60,6 +60,34 @@ the toolkit. The Windows preview uses CUDA 13.1 and
 as one quoted CMake argument. Package names include the version, Git
 revision, platform, architecture and backend. CPack writes a SHA-256
 checksum alongside each package. Run `IndexEBSD --version` to identify it.
+
+## Apple Silicon disk image
+
+Use an arm64 terminal and add `-DCMAKE_OSX_ARCHITECTURES=arm64` to the
+configure command above. The versioned build stages the master library
+with the GUI and seals the complete app with an ad hoc signature for
+local testing. It verifies the signature before packaging. Distribution
+still requires a separate signing and notarization process.
+
+Run these checks on a trusted local build with one DMG in the output
+directory. The checker verifies the mounted app's signature, checks the
+database and runs the example from a temporary writable copy.
+
+```sh
+out="$PWD/build-validation/packages/cpu"
+(cd "$out" && shasum -a 256 -c *.dmg.sha256)
+hdiutil verify "$out"/*.dmg
+mountpoint=$(mktemp -d)
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" "$out"/*.dmg
+python3 scripts/check_desktop.py "$mountpoint" --backend CPU \
+  --compare build-validation/gui-release/test/compare_ebsd
+hdiutil detach "$mountpoint"
+```
+
+Also launch a copy after ejecting the image. Use **Load bundled** in the
+wizard and search for a phase. The library remembers external files.
+Bundled paths are excluded from the saved library so a moved app can
+load the masters from its new location.
 
 ## Ubuntu 24.04 desktop packages
 
