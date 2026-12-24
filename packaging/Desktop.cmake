@@ -48,14 +48,16 @@ if(EMSPHINX_BUNDLE_MASTERS)
 		URL_HASH SHA256=419bda878143d13dea93f47bbc06d8f96f8e3c838d8662d5d48773dfcee875a2)
 	FetchContent_MakeAvailable(SHTdatabase)
 	set(database "${resources}/SHTdatabase")
+	set(database_component "")
 	if(APPLE)
-		# The database should move with the app when dragged off the DMG.
+		# Stage all of the app's resources in the same component, before signing.
 		set(database EMSphInxEBSD.app/Contents/Resources/SHTdatabase)
+		set(database_component COMPONENT gui)
 	endif()
 	install(DIRECTORY "${shtdatabase_SOURCE_DIR}/EBSD" DESTINATION "${database}"
-		FILES_MATCHING PATTERN "*.sht")
+		${database_component} FILES_MATCHING PATTERN "*.sht")
 	install(FILES "${shtdatabase_SOURCE_DIR}/LICENSE" "${shtdatabase_SOURCE_DIR}/README.md"
-		"${shtdatabase_SOURCE_DIR}/DatabaseConventions.md" DESTINATION "${database}")
+		"${shtdatabase_SOURCE_DIR}/DatabaseConventions.md" DESTINATION "${database}" ${database_component})
 	target_compile_definitions(EMSphInxEBSD PRIVATE EMSPHINX_BUNDLE_MASTERS)
 	set(master_instructions "In File > Wizard, choose Load bundled on the Master Pattern Selection
 page. Search for a material and select the voltage used for your scan.
@@ -67,6 +69,31 @@ On macOS this folder is inside the app under Contents/Resources.
 Please cite the references identified by the masters you use.")
 else()
 	set(master_instructions "Add your own .sht files in the master pattern selection step of File > Wizard.")
+endif()
+
+if(APPLE)
+	# The arm64 linker signs only the executable. Seal the staged bundle for
+	# local use without replacing a developer's signing identity.
+	install(CODE [[
+		set(app "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/EMSphInxEBSD.app")
+		execute_process(COMMAND /usr/bin/codesign --display --verbose=2 "${app}"
+			ERROR_VARIABLE signature RESULT_VARIABLE status)
+		set(replace_adhoc "")
+		if(signature MATCHES "Signature=adhoc")
+			set(replace_adhoc --force)
+		endif()
+		if(NOT status EQUAL 0 OR replace_adhoc)
+			execute_process(COMMAND /usr/bin/codesign ${replace_adhoc} --sign - --timestamp=none "${app}"
+				RESULT_VARIABLE status)
+			if(NOT status EQUAL 0)
+				message(FATAL_ERROR "Could not sign the local app bundle at ${app}")
+			endif()
+		endif()
+		execute_process(COMMAND /usr/bin/codesign --verify --strict "${app}" RESULT_VARIABLE status)
+		if(NOT status EQUAL 0)
+			message(FATAL_ERROR "Invalid code signature for ${app}")
+		endif()
+	]] COMPONENT gui)
 endif()
 
 # Keep all test results, caches and user data outside the install tree.

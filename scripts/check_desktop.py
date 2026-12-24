@@ -43,6 +43,7 @@ def check(args, work):
         app = root / "EMSphInxEBSD.app/Contents"
         gui = app / "MacOS/EMSphInxEBSD"
         database = app / "Resources/SHTdatabase"
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", app.parent], check=True)
     require(gui.is_file(), f"Missing {gui}")
     for name in ("IndexEBSD", "MasterXcorr", "PatternRepack", "EBSPDims", "ShtWisdom", "mp2sht", "sht2png"):
         require((binaries / (name + ext)).is_file(), f"Missing {name}")
