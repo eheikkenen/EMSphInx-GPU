@@ -103,6 +103,13 @@ class PatternCenterPanel : public ValidityPanel
 		//@brief: compute the vendor pattern center from emsoft pattern center if possible
 		void computeVendor();
 
+		// Geometry can arrive after the coordinates when loading a namelist.
+		// Recompute only the derived side once the pixel size is known.
+		void updateDerivedCenter() {
+			if(m_vendorCenter) computeEMsoft();
+			else computeVendor();
+		}
+
 		// Virtual event handlers, overide them in your derived class
 		void BinningChanged( wxCommandEvent& event ) { binChged  ();    testValid();}
 		void PixSzChanged  ( wxCommandEvent& event ) { pixSzChged();    testValid();}
@@ -363,7 +370,7 @@ void PatternCenterPanel::pixSzChged() {
 	if(hasPxSz()) {
 		EnablePatCen(true);
 		m_txtDetW->ChangeValue(formatDouble(getPxSz() * (m_binW * getBin()) / 1000));//change value so we dont' issue an event
-		computeEMsoft();
+		updateDerivedCenter();
 	} else {
 		EnablePatCen(false);
 	}
@@ -374,7 +381,7 @@ void PatternCenterPanel::detWChged () {
 	if(hasDetW()) {
 		EnablePatCen(true);
 		m_txtPxSz->ChangeValue(formatDouble(getDetW() * 1000.0 / (m_binW * getBin())));
-		computeEMsoft();
+		updateDerivedCenter();
 	} else {
 		EnablePatCen(false);
 	}
@@ -388,8 +395,8 @@ void PatternCenterPanel::detWChged () {
 //@note     : if ven == EMsoft the current x/y/z* will be updated, otherwise EMsoft will be updated
 void PatternCenterPanel::setPatternCenter(const double x, const double y, const double z, std::string ven) {
 	std::transform(ven.begin(), ven.end(), ven.begin(), [](unsigned char c){ return std::tolower(c); });
-	bool vendor = true;
 	clear();
+	m_vendorCenter = "emsoft" != ven;
 	if("bruker" == ven) {
 		m_chcVendor->SetSelection(0);
 	} else if("edax" == ven) {
@@ -400,17 +407,15 @@ void PatternCenterPanel::setPatternCenter(const double x, const double y, const 
 		m_txtPcx->ChangeValue(formatDouble(x));
 		m_txtPcy->ChangeValue(formatDouble(y));
 		m_txtL  ->ChangeValue(formatDouble(z));
-		vendor = false;
-		computeVendor();
 	} else {
 		throw std::runtime_error("unknown vendor " + ven);
 	}
-	if(vendor) {
+	if(m_vendorCenter) {
 		m_txtXstar->ChangeValue(formatDouble(x));
 		m_txtYstar->ChangeValue(formatDouble(y));
 		m_txtZstar->ChangeValue(formatDouble(z));
-		computeEMsoft();
 	}
+	updateDerivedCenter();
 }
 
 ///////////////////////////////////////////////////////////////////////////
