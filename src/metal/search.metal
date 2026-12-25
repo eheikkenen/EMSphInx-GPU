@@ -1,5 +1,5 @@
-// Single-precision search only. The host supplies SIDE, PERIOD, FOLD and
-// BANDWIDTH when compiling the shader for a normalized master pattern.
+// Single-precision search only. The host supplies SIDE, PERIOD, FOLD,
+// BANDWIDTH and GROUPS_PER_PAIR for a normalized master pattern.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -109,13 +109,9 @@ kernel void inverseYZ(device const float2* input [[buffer(0)]],
 
 // The nonzero frequencies are multiples of FOLD. Two real rows share
 // one complex transform by forming A + iB from their Hermitian spectra.
-kernel void inverseX(device const float2* input [[buffer(0)]],
-                     device float2* grid [[buffer(1)]],
-                     constant float2* roots [[buffer(2)]],
-                     uint t [[thread_index_in_threadgroup]],
-                     uint width [[threads_per_threadgroup]],
-                     uint pair [[threadgroup_position_in_grid]]) {
-    threadgroup float2 a[PERIOD], b[PERIOD];
+inline threadgroup float2* inverseX(device const float2* input, constant float2* roots,
+                                   uint pair, uint t, uint width,
+                                   threadgroup float2* a, threadgroup float2* b) {
     constexpr uint step = FOLD / (SIDE / PERIOD);
     for (uint m = t; m <= PERIOD / 2; m += width) {
         float2 f(0), g(0);
@@ -131,8 +127,7 @@ kernel void inverseX(device const float2* input [[buffer(0)]],
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    threadgroup float2* result = Inverse<PERIOD>::run(a, b, roots, t);
-    for (uint i = t; i < PERIOD; i += width) grid[pair * PERIOD + i] = result[i];
+    return Inverse<PERIOD>::run(a, b, roots, t);
 }
 
 struct Best {
@@ -157,62 +152,74 @@ inline Best reduceBest(Best top, uint lane) {
     return Best{best, second, key};
 }
 
-constant uint cells = 2 * pairs * PERIOD;
-constant uint tile = 512;
-kernel void partialPeaks(device const float* grid [[buffer(0)]],
-                         device const float* scale [[buffer(1)]],
-                         device Best* partials [[buffer(2)]],
-                         uint lane [[thread_index_in_simdgroup]],
-                         uint idx [[thread_position_in_grid]]) {
-    const uint group = idx / 32;
+// Normalize while both rows are still in threadgroup memory. Only the
+// two best samples per SIMD group need to reach the global reduction.
+kernel void searchPairs(device const float2* input [[buffer(0)]],
+                        device const float2* scale [[buffer(1)]],
+                        constant float2* roots [[buffer(2)]],
+                        device Best* partials [[buffer(3)]],
+                        uint t [[thread_index_in_threadgroup]],
+                        uint width [[threads_per_threadgroup]],
+                        uint pair [[threadgroup_position_in_grid]],
+                        uint lane [[thread_index_in_simdgroup]],
+                        uint group [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float2 a[PERIOD], b[PERIOD];
+    threadgroup float2* values = inverseX(input, roots, pair, t, width, a, b);
     Best top = {-INFINITY, -INFINITY, 0};
-    for (uint i = group * tile + lane; i < min((group + 1) * tile, cells); i += 32) {
-        // A final unpaired row leaves its imaginary component unused.
-        if ((rows & 1) && i >= cells - 2 * PERIOD && (i & 1)) continue;
-        consider(top, Best{grid[i] * scale[i], -INFINITY, i});
+    for (uint x = t; x < PERIOD; x += width) {
+        float2 v = values[x] * scale[pair * PERIOD + x];
+        // Exclude the padded component from both first and second place.
+        if (2 * pair + 1 >= rows) v.y = -INFINITY;
+        const uint row = 2 * pair + uint(v.y > v.x);
+        consider(top, Best{max(v.x, v.y), min(v.x, v.y), row * SIDE + x});
     }
     const Best result = reduceBest(top, lane);
-    if (!lane) partials[group] = result;
+    if (!lane) partials[pair * GROUPS_PER_PAIR + group] = result;
 }
 
 // Only a peak and its neighborhood leave the shared GPU workspace.
 struct Result {
-    float value, second;
-    uint key;
+    Best best;
     float neighbors[27];
 };
 
-kernel void finishPeak(device const float* grid [[buffer(0)]],
-                       device const float* scale [[buffer(1)]],
-                       device const Best* partials [[buffer(2)]],
-                       device Result* result [[buffer(3)]],
-                       uint t [[thread_index_in_threadgroup]],
-                       uint lane [[thread_index_in_simdgroup]],
-                       uint group [[simdgroup_index_in_threadgroup]]) {
+kernel void reducePeaks(device const Best* partials [[buffer(0)]],
+                        device Result* result [[buffer(1)]],
+                        uint t [[thread_index_in_threadgroup]],
+                        uint lane [[thread_index_in_simdgroup]],
+                        uint group [[simdgroup_index_in_threadgroup]]) {
     threadgroup Best winners[8];
     Best top = {-INFINITY, -INFINITY, 0};
-    for (uint i = t; i < (cells + tile - 1) / tile; i += 256) consider(top, partials[i]);
+    for (uint i = t; i < pairs * GROUPS_PER_PAIR; i += 256) consider(top, partials[i]);
     top = reduceBest(top, lane);
     if (!lane) winners[group] = top;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (group) return;
     top = reduceBest(lane < 8 ? winners[lane] : Best{-INFINITY, -INFINITY, 0}, lane);
-    const uint row = top.key / (2 * PERIOD) * 2 + top.key % 2;
-    const uint col = top.key / 2 % PERIOD;
-    if (!lane) {
-        result->value = top.value;
-        result->second = top.second;
-        result->key = row * SIDE + col;
-    }
+    if (!lane) result->best = top;
+}
+
+// Recompute the nine rows through the 3x3x3 neighborhood. Each threadgroup
+// repeats one paired transform and keeps three samples from the desired row.
+kernel void gatherNeighbors(device const float2* input [[buffer(0)]],
+                            device const float2* scale [[buffer(1)]],
+                            constant float2* roots [[buffer(2)]],
+                            device Result* result [[buffer(3)]],
+                            uint t [[thread_index_in_threadgroup]],
+                            uint width [[threads_per_threadgroup]],
+                            uint line [[threadgroup_position_in_grid]]) {
+    const uint row = result->best.key / SIDE, col = result->best.key % SIDE;
     // Reflect across the Euler pole on the original grid before reducing X.
-    if (lane < 27) {
-        uint z = (row / SIDE + SIDE - 1 + lane / 9) % SIDE;
-        const uint shift = z >= height ? SIDE / 2 : 0;
-        const uint y = (row % SIDE + SIDE - 1 + lane / 3 % 3 + shift) % SIDE;
-        const uint x = (col + SIDE - 1 + lane % 3 + shift) % SIDE;
-        if (z >= height) z = SIDE - z;
-        const uint r = z * SIDE + y;
-        const uint i = 2 * ((r / 2) * PERIOD + x % PERIOD) + r % 2;
-        result->neighbors[lane] = grid[i] * scale[i];
+    uint z = (row / SIDE + SIDE - 1 + line / 3) % SIDE;
+    const uint shift = z >= height ? SIDE / 2 : 0;
+    const uint y = (row % SIDE + SIDE - 1 + line % 3 + shift) % SIDE;
+    if (z >= height) z = SIDE - z;
+    const uint r = z * SIDE + y;
+    const uint pair = r / 2, component = r % 2;
+    threadgroup float2 a[PERIOD], b[PERIOD];
+    threadgroup float2* values = inverseX(input, roots, pair, t, width, a, b);
+    if (t < 3) {
+        const uint x = ((col + SIDE - 1 + t + shift) % SIDE) % PERIOD;
+        result->neighbors[3 * line + t] = values[x][component] * scale[pair * PERIOD + x][component];
     }
 }

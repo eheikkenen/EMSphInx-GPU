@@ -32,7 +32,6 @@ struct Result {
     float neighbors[27];
 };
 static_assert(sizeof(Complex) == 8 && sizeof(Partial) == 12 && sizeof(Result) == 120);
-constexpr size_t tile = 512;
 constexpr size_t lanes = 32;
 constexpr size_t maxSide = 512;
 
@@ -116,10 +115,10 @@ struct Plan {
 struct Wigner { Buffer values; size_t bandwidth; };
 struct Master { Buffer values; size_t bandwidth, fold; };
 struct Normalization {
-    size_t bandwidth, fold, orders, side, period, partials;
+    size_t bandwidth, fold, orders, side, xThreads;
     id<MTLCommandQueue> queue;
-    Pipeline assemble, yz, x, reduce, finish;
-    Buffer roots, scale, spectrum, intermediate, grid, maxima;
+    Pipeline assemble, yz, search, reduce, gather;
+    Buffer roots, scale, spectrum, intermediate, maxima;
 };
 
 void Destroy::operator()(Plan* p) const noexcept { delete p; }
@@ -197,8 +196,9 @@ Handle<Normalization> uploadNormalization(Plan* plan, const double* factors, siz
             }
         }
     }
-    const size_t cells = (rows + rows % 2) * period;
-    const size_t partials = (cells + tile - 1) / tile;
+    const size_t pairs = (rows + 1) / 2;
+    const size_t xThreads = fftThreads(period);
+    const size_t groupsPerPair = xThreads / lanes;
 
     @autoreleasepool {
         auto gpu = device();
@@ -206,11 +206,10 @@ Handle<Normalization> uploadNormalization(Plan* plan, const double* factors, siz
         n->bandwidth = bw;
         n->fold = fold;
         n->side = side;
-        n->period = period;
+        n->xThreads = xThreads;
         n->orders = orders;
-        n->partials = partials;
         n->queue = [gpu newCommandQueue];
-        n->scale = allocate(cells * sizeof(float));
+        n->scale = allocate(pairs * period * sizeof(Complex));
         n->roots = allocate(side * sizeof(Complex));
         if (!n->queue) {
             fallback("command queue allocation");
@@ -218,9 +217,11 @@ Handle<Normalization> uploadNormalization(Plan* plan, const double* factors, siz
         }
         if (!n->scale || !n->roots) return {};
         auto scale = static_cast<float*>(n->scale.contents);
-        for (size_t row = 0; row < rows; ++row) {
+        // The fused search reads both factors as a float2. Give the unused
+        // component of an unpaired row a finite value before masking it.
+        for (size_t row = 0; row < 2 * pairs; ++row) {
             for (size_t x = 0; x < period; ++x) {
-                const float factor = float(factors[row * side + x]);
+                const float factor = row < rows ? float(factors[row * side + x]) : 1.f;
                 if (!(factor > 0) || !std::isfinite(factor)) {
                     fallback("invalid normalization");
                     return {};
@@ -234,7 +235,8 @@ Handle<Normalization> uploadNormalization(Plan* plan, const double* factors, siz
 
         MTLCompileOptions* options = [MTLCompileOptions new];
         options.preprocessorMacros = @{@"SIDE": @(side), @"PERIOD": @(period),
-                                       @"BANDWIDTH": @(bw), @"FOLD": @(fold)};
+                                       @"BANDWIDTH": @(bw), @"FOLD": @(fold),
+                                       @"GROUPS_PER_PAIR": @(groupsPerPair)};
         NSError* error = nil;
         auto library = [gpu newLibraryWithSource:[NSString stringWithUTF8String:shaderSource]
                                          options:options error:&error];
@@ -244,16 +246,15 @@ Handle<Normalization> uploadNormalization(Plan* plan, const double* factors, siz
         }
         n->assemble = compile(library, @"assemble", 128);
         n->yz = compile(library, @"inverseYZ", fftThreads(side));
-        n->x = compile(library, @"inverseX", fftThreads(period));
-        n->reduce = compile(library, @"partialPeaks", 256);
-        n->finish = compile(library, @"finishPeak", 256);
-        if (!n->assemble || !n->yz || !n->x || !n->reduce || !n->finish) return {};
+        n->search = compile(library, @"searchPairs", xThreads);
+        n->reduce = compile(library, @"reducePeaks", 256);
+        n->gather = compile(library, @"gatherNeighbors", xThreads);
+        if (!n->assemble || !n->yz || !n->search || !n->reduce || !n->gather) return {};
 
         n->spectrum = allocate(orders * side * side * sizeof(Complex), MTLResourceStorageModePrivate);
         n->intermediate = allocate(orders * rows * sizeof(Complex), MTLResourceStorageModePrivate);
-        n->grid = allocate(cells * sizeof(float), MTLResourceStorageModePrivate);
-        n->maxima = allocate(alignLanes(partials) * sizeof(Partial), MTLResourceStorageModePrivate);
-        if (!n->spectrum || !n->intermediate || !n->grid || !n->maxima) return {};
+        n->maxima = allocate(pairs * groupsPerPair * sizeof(Partial), MTLResourceStorageModePrivate);
+        if (!n->spectrum || !n->intermediate || !n->maxima) return {};
         if (runtimeOptions().gpuDebug)
             std::fprintf(stderr, "gpu-debug: Metal %s, side %zu, period %zu, %zu active orders\n",
                          gpu.name.UTF8String, side, period, orders);
@@ -308,12 +309,11 @@ bool submit(Plan* plan, const Wigner* wigner, const Master* master, const Normal
                  fftThreads(side), MTLSizeMake(side * n->orders, 1, 1), &transpose);
         dispatch(n->yz, {n->intermediate, n->spectrum, n->roots},
                  fftThreads(side), MTLSizeMake(height * n->orders, 1, 1), &contiguous);
-        dispatch(n->x, {n->spectrum, n->grid, n->roots},
-                 fftThreads(n->period), MTLSizeMake((rows + 1) / 2, 1, 1));
-        dispatch(n->reduce, {n->grid, n->scale, n->maxima},
-                 256, MTLSizeMake((n->partials + 7) / 8, 1, 1));
-        dispatch(n->finish, {n->grid, n->scale, n->maxima, plan->result},
-                 256, MTLSizeMake(1, 1, 1));
+        dispatch(n->search, {n->spectrum, n->scale, n->roots, n->maxima},
+                 n->xThreads, MTLSizeMake((rows + 1) / 2, 1, 1));
+        dispatch(n->reduce, {n->maxima, plan->result}, 256, MTLSizeMake(1, 1, 1));
+        dispatch(n->gather, {n->spectrum, n->scale, n->roots, plan->result},
+                 n->xThreads, MTLSizeMake(9, 1, 1));
         [encoder endEncoding];
         plan->pending = command;
         [command commit];

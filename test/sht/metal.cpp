@@ -86,6 +86,54 @@ static void exercise(size_t bw, size_t side, size_t fold, bool mirror) {
           "ambiguous search did not restore the CPU result");
 }
 
+// A unit DC coefficient leaves the grid equal to the supplied normalization.
+// Distinct, exactly representable factors let us put a peak at either pole
+// and check every wrapped neighbor without relying on a random peak location.
+static void exerciseEdges(bool periodic) {
+    constexpr size_t side = 105, height = side / 2 + 1, rows = height * side;
+    constexpr size_t bw = 3, fold = 3;
+    auto plan = accelerator::makePlan(side, height);
+    std::vector<double> wigner(bw * bw * bw);
+    Coefficients master(wigner.size()), pattern(bw * bw);
+    wigner[0] = 1;
+    master[0] = pattern[0] = 1;
+    auto weights = accelerator::uploadWigner(wigner.data(), bw);
+    auto source = accelerator::uploadMaster(plan.get(), weights.get(), master.data(), bw, fold, true);
+
+    // Put the periodic peak in the unpaired last row. Nonperiodic factors
+    // force the full transform with the two best samples in one float2.
+    const size_t period = periodic ? side / fold : side;
+    const size_t row = periodic ? rows - 1 : 1, col = periodic ? 0 : side - 1;
+    std::vector<double> factors(rows * side);
+    for (size_t i = 0; i < factors.size(); ++i)
+        factors[i] = 1 + (i / side) * period + i % period;
+    constexpr double best = 1 << 20;
+    for (size_t x = col; x < side; x += period) factors[row * side + x] = best;
+    if (!periodic) factors[col] = best - 1;
+    auto norm = accelerator::uploadNormalization(plan.get(), factors.data(), factors.size(), bw, fold);
+    auto search = [&] {
+        check(accelerator::submit(plan.get(), weights.get(), source.get(), norm.get(),
+                                  pattern.data(), false, 1, true), "edge submission");
+        const auto* peak = accelerator::wait(plan.get());
+        check(peak != nullptr, "missing edge peak");
+        return peak;
+    };
+    const auto* peak = search();
+    check(peak->maximum.key == int(row * side + col) && peak->maximum.value == best, "wrong edge peak");
+    check(periodic ? peak->candidates == 1 : peak->candidates > accelerator::peakCandidates,
+          "wrong runner-up at the edge");
+    const size_t center[3] = {row / side, row % side, col};
+    for (size_t i = 0; i < 27; ++i) {
+        const size_t j = sphere::detail::neighborhoodIndex(center, side, 1, i / 9, i / 3 % 3, i % 3);
+        check(peak->neighbors[i] == factors[j], "wrong reflected neighbor");
+    }
+
+    // Zero padding in the final pair would beat every real sample here.
+    pattern[0] = -1;
+    peak = search();
+    check(peak->maximum.key == 0 && peak->maximum.value == -1, "padding won the search");
+}
+
 int main() {
     try {
         check(!accelerator::makePlan(17, 9), "unsupported factor did not select FFTW");
@@ -99,6 +147,8 @@ int main() {
         // Match the full titanium grids, including the unpaired last row.
         exercise(113, 225, 6, true);
         exercise(113, 225, 4, true);
+        exerciseEdges(true);
+        exerciseEdges(false);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
