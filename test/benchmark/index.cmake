@@ -19,7 +19,15 @@ if(NOT log MATCHES "CPU refinement *: (portable|AVX2|AVX-512)" OR
 endif()
 if(gpu AND (NOT "${log}${errors}" MATCHES "GPU cross-correlation assembly path active"
             OR "${log}${errors}" MATCHES "falling back to FFTW|assembly disabled|GPU pattern pipeline unavailable"))
-    message(FATAL_ERROR "CUDA correlation did not complete\n${log}\n${errors}")
+    message(FATAL_ERROR "GPU correlation did not complete\n${log}\n${errors}")
+endif()
+if(metal AND gpu AND (NOT errors MATCHES "assembly path active [(]Metal[)]" OR
+                      NOT log MATCHES "GPU batch searches *: 6[\r\n]"))
+    message(FATAL_ERROR "Expected six Metal searches\n${log}\n${errors}")
+endif()
+if(metal AND NOT gpu AND (errors MATCHES "assembly path active" OR
+                          NOT log MATCHES "GPU batch searches *: 0[\r\n]"))
+    message(FATAL_ERROR "Expected CPU indexing\n${log}\n${errors}")
 endif()
 foreach(output IN LISTS outputs)
     file(SIZE "${output}" bytes)

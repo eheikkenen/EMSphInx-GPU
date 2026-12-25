@@ -18,8 +18,8 @@ provides SHT files for indexing. File format 1.1 requires EMSphInx 0.2 or later.
 ## Build and test
 
 The command-line tools and desktop application run on Linux, Windows x64
-and Apple Silicon macOS. NVIDIA CUDA acceleration is optional on Linux
-and Windows. See the [platform guide](documentation/platform-validation.md)
+and Apple Silicon macOS. Optional GPU backends include Metal on macOS
+and NVIDIA CUDA on Linux and Windows. See the [platform guide](documentation/platform-validation.md)
 for native build commands, dependencies and validation results.
 
 With CMake 3.21 or newer, run these commands in the repository root.
@@ -75,6 +75,38 @@ runs can take longer while FFTW plans transforms.
   Building wxWidgets from source requires GTK3 development files on Linux.
 - `-DEMSPHINX_ENABLE_KOKKOS=ON` selects Kokkos Serial by default.
   `-DKokkos_ENABLE_OPENMP=ON` enables OpenMP independently of CUDA.
+
+### Metal indexing on macOS
+
+With the Apple command line tools and a Metal-capable Mac, build and test
+the CLI as follows. To include the desktop app, replace `metal-release`
+with `metal-gui-release` in the commands and executable path. Both programs
+embed the shader source.
+
+```sh
+cmake --preset metal-release
+cmake --build --preset metal-release --parallel
+ctest --preset metal-release
+EMSPHINX_GPU_DEBUG=1 EMSPHINX_PROFILE_STAGES=1 build-validation/metal-release/IndexEBSD input.nml
+```
+
+The Metal CLI and desktop app enable GPU search by default. Use a normalized
+scan with refinement enabled (`normed = .TRUE.` and `refine = .TRUE.`).
+Metal assembles the spectrum, runs inverse FFTs and finds the peak in single
+precision. The CPU computes pattern harmonics in double precision by default,
+repeats ambiguous searches in double precision and refines the orientation
+and score in double precision. The rotation grid stays unchanged.
+
+Look for `GPU cross-correlation assembly path active (Metal)` after the first
+successful search. The profile reports `GPU batch searches` across all phases
+and how many close calls needed a complete search. Metal submits one pattern
+per phase at a time, with multiple workers able to queue searches.
+
+Set `EMSPHINX_GPU_COMPUTE=0` to force CPU processing. The programs use the
+CPU if a device is unavailable or a grid is unsupported. They also use it
+for double-precision, unrefined, unnormalized or pseudo-symmetry searches.
+Library clients opt in with `EMSPHINX_GPU_COMPUTE=1` before runtime setup.
+See [Metal validation](test/benchmark/metal-macos.md) for limits and results.
 
 ### CUDA indexing
 
@@ -163,12 +195,12 @@ Library users get the same immutable settings on first use of
 and explicit batch sizes still come from the namelist.
 
 - `EMSPHINX_USE_CUFFT` (default: `1` when built with cuFFT support): set `0` to force FFTW fallback.
-- `EMSPHINX_GPU_COMPUTE` (default: `0`): set `1` to enable GPU cross-correlation assembly.
+- Set `EMSPHINX_GPU_COMPUTE=1` to enable GPU correlation. The Metal programs and packaged CUDA programs enable it by default.
 - `EMSPHINX_GPU_BATCHED_FFT` defaults to `1`. Set it to `0` to compare the original per-order inverse with the batched inverse on GPU-assembled spectra with rotational symmetry.
-- `EMSPHINX_GPU_PATTERNS` selects how many patterns share a GPU launch. By default, eligible normalized scans briefly time groups of one, two and four at startup and keep the fastest, because the best size depends on the GPU, the bandwidth and the crystal symmetry. Results do not depend on the group size. CPU refinement overlaps the next group. Multiphase scans use the smallest group size chosen for any phase. Set `1`, `2` or `4` to skip the timing and request a group size, or `0` to disable the pipeline. `EMSPHINX_GPU_DEBUG=1` prints the timings. Larger groups can require more GPU memory.
+- `EMSPHINX_GPU_PATTERNS=0` disables the GPU pipeline. On CUDA, positive values select how many patterns share a launch. By default, eligible CUDA scans briefly time groups of one, two and four at startup and keep the fastest, because the best size depends on the GPU, the bandwidth and the crystal symmetry. Results do not depend on the group size. CPU refinement overlaps the next group. Multiphase scans use the smallest group size chosen for any phase. Set `1`, `2` or `4` to skip the timing and request a group size. `EMSPHINX_GPU_DEBUG=1` prints the timings. Larger groups can require more GPU memory.
 - `EMSPHINX_GPU_BACKPROJECT` (default: `0`): set `1` to enable GPU backprojection (requires CUDA-enabled Kokkos build).
 - `EMSPHINX_GPU_NORM_FAST` (default: `1`): set `0` to disable fast normalized-correlation GPU path.
-- `EMSPHINX_GPU_SINGLE` (default: `1`): the grouped GPU search runs in single precision when refinement is on. It only picks where refinement starts, and points too close to rank are compared again in double precision. Refinement and scores always use double precision. Set `0` to search in double precision.
+- `EMSPHINX_GPU_SINGLE` (default: `1`): the grouped GPU search runs in single precision when refinement is on. It only picks where refinement starts, and points too close to rank are compared again in double precision. Refinement and scores always use double precision. Set `0` to search in double precision. Metal builds use FFTW for that search.
 - `EMSPHINX_PROFILE_STAGES` (default: `0`): set `1` to print stage timing summary.
 
 ### Performance and debugging

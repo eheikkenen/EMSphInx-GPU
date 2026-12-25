@@ -332,9 +332,11 @@ namespace emsphinx {
 			sphere::Correlator<Real> direct(bw);//evaluate the returned rotation independently
 			if(xc != direct.derivatives(s2.ncLut->flm.data(), gln.data(), eu, nullptr, nullptr, bw, mir, nFld, false) / s2.ncLut->denominator(direct, eu))
 				throw std::runtime_error("Normalized refined score does not belong to the refined rotation");
-			if(runtimeOptions().fftBackend == FFTBackend::FFTW &&
-			   (s2.batchWidth() != 0 || s2.submitBatch(gln.data(), 1)))
-				throw std::runtime_error("FFTW fallback accepted an accelerated batch");
+			// Metal uses FFTW for scalar operations even when batch search is active.
+			const bool cpu = runtimeOptions().computeBackend == ComputeBackend::CPU ||
+			                 (accelerator::supportsScalar<Real> && runtimeOptions().fftBackend == FFTBackend::FFTW);
+			if(cpu && (s2.batchWidth() != 0 || s2.submitBatch(gln.data(), 1)))
+				throw std::runtime_error("CPU fallback accepted an accelerated batch");
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
 			// Scaling each spectrum by a power of two preserves its rotation
 			// and distinguishes the scores of neighboring patterns in memory.

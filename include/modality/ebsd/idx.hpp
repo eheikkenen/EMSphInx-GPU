@@ -186,7 +186,7 @@ namespace emsphinx {
 
 			//determine threading / batch values
 			threadCount = nml.nThread == 0 ? ThreadPool::Concurrency() : nml.nThread;
-			if constexpr(accelerator::supported<Real>) {
+			if constexpr(accelerator::supportsScalar<Real>) {
 				if(!nml.nThread) {
 					threadCount = accelerator::workerCount(threadCount, numIdx, gridSide, phases.size());
 				}
@@ -307,6 +307,7 @@ namespace emsphinx {
 				total.enabled |= stage.enabled;
 				total.harmCalls += stage.harmCalls;
 				total.corrCalls += stage.corrCalls;
+				total.batchCalls += stage.batchCalls;
 				total.refineCalls += stage.refineCalls;
 				total.closeCalls += stage.closeCalls;
 				total.repeatCalls += stage.repeatCalls;

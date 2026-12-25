@@ -76,6 +76,7 @@ namespace emsphinx {
 			uint64_t harmCalls   = 0;
 			uint64_t corrCalls   = 0;
 			uint64_t refineCalls = 0;
+			uint64_t batchCalls  = 0;//patterns times phases completed through the GPU pipeline
 			uint64_t closeCalls  = 0;//searches that single precision could not settle
 			uint64_t repeatCalls = 0;//close calls that needed a complete double precision search
 			double   processSec  = 0;
@@ -343,6 +344,7 @@ namespace emsphinx {
 	template <typename Real>
 	template <typename Pix>
 	bool Indexer<Real>::tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, size_t ranks, bool ref) {
+		if(!ref && !accelerator::supportsScalar<Real>) return false;
 		if(pipelineFailed || xc.empty() || !count || ranks != xc.size() + (xc.size() > 1)) return false;
 		// All phases use the same spectra. Choose a width that fits every
 		// phase, and fall back as a group if any needs individual indexing.
@@ -432,6 +434,7 @@ namespace emsphinx {
 			}
 			if(stageStats.enabled) {
 				stageStats.corrCalls += valid * batchPhases.size();
+				stageStats.batchCalls += valid * batchPhases.size();
 				stageStats.corrSec += std::chrono::duration<double>((submitted - start) + (Clock::now() - wait)).count();
 			}
 			last = base;

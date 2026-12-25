@@ -82,7 +82,7 @@ bool MyApp::OnInit() {
 	char* runtimeArgs[] = {programName, nullptr};
 	char** runtimeArgv = runtimeArgs;
 	int runtimeArgc = 1;
-#if defined(EMSPHINX_DESKTOP_PACKAGE) && defined(EMSPHINX_USE_CUFFT)
+#if defined(EMSPHINX_USE_METAL) || (defined(EMSPHINX_DESKTOP_PACKAGE) && defined(EMSPHINX_USE_CUFFT))
 	ex_set_default_env("EMSPHINX_GPU_COMPUTE", "1");
 #endif
 	runtime.emplace(runtimeArgc, runtimeArgv);

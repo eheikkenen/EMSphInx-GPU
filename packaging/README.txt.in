@@ -36,6 +36,9 @@ NVIDIA GPU and a current driver. Set EMSPHINX_GPU_DEBUG=1 for CLI
 diagnostics and look for "GPU cross-correlation assembly path active".
 Use the separate CPU build on systems without NVIDIA hardware.
 
+The Metal edition uses the Mac GPU for supported normalized searches
+with refinement. Set EMSPHINX_GPU_COMPUTE=0 to force CPU indexing.
+
 This preview is for testing. See licenses for the included notices.
 EMSphInx is distributed under the GNU GPL without warranty. FFTW uses
 the GNU GPL. Other components retain their own licenses. Source and

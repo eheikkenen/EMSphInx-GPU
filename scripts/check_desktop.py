@@ -79,7 +79,7 @@ def check(args, work):
     print(version)
     require(version.endswith(" " + args.backend) and ":unknown" not in version, "Unexpected build")
     log = run(index, "index.nml")
-    if args.backend == "CUDA":
+    if args.backend in ("CUDA", "Metal"):
         require("GPU cross-correlation assembly path active" in log and
                 not any(s in log for s in ("falling back to FFTW", "assembly disabled",
                                             "GPU pattern pipeline unavailable")), log)
@@ -95,7 +95,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prefix", type=Path, help="directory containing bin, e.g. extracted/usr")
     parser.add_argument("--compare", type=Path, required=True, help="compare_ebsd test executable")
-    parser.add_argument("--backend", choices=("CPU", "CUDA"), required=True)
+    parser.add_argument("--backend", choices=("CPU", "CUDA", "Metal"), required=True)
     parser.add_argument("--without-masters", action="store_true", help="expect a build without SHTdatabase")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:

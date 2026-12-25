@@ -60,6 +60,13 @@ option(EMSPHINX_FFTW_F "Add single-precision FFTW for mixed transforms" OFF)
 option(EMSPHINX_FFTW_L "Add long double FFTW for library users" OFF)
 option(EMSPHINX_ENABLE_KOKKOS "Enable Kokkos for performance portability" OFF)
 option(EMSPHINX_USE_CUFFT "Enable CUDA acceleration with FFTW fallback" OFF)
+option(EMSPHINX_USE_METAL "Enable Metal acceleration for refined normalized indexing on macOS" OFF)
+if(EMSPHINX_USE_METAL)
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR EMSPHINX_USE_CUFFT)
+		message(FATAL_ERROR "Metal requires macOS and a separate build from CUDA")
+	endif()
+	enable_language(OBJCXX)
+endif()
 
 # Older caches and build scripts may explicitly select double precision.
 if(DEFINED EMSPHINX_FFTW_D AND NOT EMSPHINX_FFTW_D)
@@ -203,6 +210,21 @@ if(EMSPHINX_USE_CUFFT)
 	else()
 		message(FATAL_ERROR "EMSPHINX_USE_CUFFT=ON requires cuFFT and cudart. Set CUDAToolkit_ROOT to a CUDA Toolkit installation.")
 	endif()
+endif()
+
+if(EMSPHINX_USE_METAL)
+	# Embed the shader so both the CLI and a relocated application can
+	# specialize the FFT for the scan's grid without any external resources.
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/metal/search.metal)
+	file(READ src/metal/search.metal EMSPHINX_METAL_SOURCE)
+	configure_file(src/metal/shader.hpp.in metal_shader.hpp @ONLY)
+	add_library(emsphinx_metal STATIC src/metal/accelerator.mm)
+	set_target_properties(emsphinx_metal PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+	target_compile_options(emsphinx_metal PRIVATE -fobjc-arc)
+	target_include_directories(emsphinx_metal PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+	target_compile_definitions(emsphinx_metal PUBLIC EMSPHINX_USE_METAL)
+	target_link_libraries(emsphinx_metal PRIVATE emsphinx_runtime emsphinx_fftw "-framework Foundation" "-framework Metal")
+	target_link_libraries(emsphinx_fft INTERFACE emsphinx_metal)
 endif()
 
 # Compile miniz once, outside public headers and the CUDA translation unit.
