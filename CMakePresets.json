@@ -24,6 +24,19 @@
       "cacheVariables": { "EMSPHINX_BUILD_GUIS": "ON" }
     },
     {
+      "name": "metal-release",
+      "inherits": "cpu-release",
+      "displayName": "Apple Metal tools and tests",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": { "EMSPHINX_USE_METAL": "ON" }
+    },
+    {
+      "name": "metal-gui-release",
+      "inherits": "metal-release",
+      "displayName": "Apple Metal tools, tests and desktop application",
+      "cacheVariables": { "EMSPHINX_BUILD_GUIS": "ON" }
+    },
+    {
       "name": "cuda-release",
       "inherits": "cpu-release",
       "displayName": "NVIDIA CUDA tools and tests",
@@ -41,6 +54,8 @@
     { "name": "cpu-release", "configurePreset": "cpu-release", "configuration": "Release" },
     { "name": "cpu-debug", "configurePreset": "cpu-debug", "configuration": "Debug" },
     { "name": "gui-release", "configurePreset": "gui-release", "configuration": "Release" },
+    { "name": "metal-release", "configurePreset": "metal-release", "configuration": "Release" },
+    { "name": "metal-gui-release", "configurePreset": "metal-gui-release", "configuration": "Release" },
     { "name": "cuda-release", "configurePreset": "cuda-release", "configuration": "Release" },
     { "name": "cuda-gui-release", "configurePreset": "cuda-gui-release", "configuration": "Release" }
   ],
@@ -51,6 +66,8 @@
     },
     { "name": "cpu-debug", "inherits": "cpu-release", "configurePreset": "cpu-debug", "configuration": "Debug" },
     { "name": "gui-release", "inherits": "cpu-release", "configurePreset": "gui-release" },
+    { "name": "metal-release", "inherits": "cpu-release", "configurePreset": "metal-release" },
+    { "name": "metal-gui-release", "inherits": "cpu-release", "configurePreset": "metal-gui-release" },
     { "name": "cuda-release", "inherits": "cpu-release", "configurePreset": "cuda-release" },
     { "name": "cuda-gui-release", "inherits": "cpu-release", "configurePreset": "cuda-gui-release" }
   ]

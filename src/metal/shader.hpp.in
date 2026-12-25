@@ -1,0 +1,1 @@
+static constexpr char shaderSource[] = R"msl(@EMSPHINX_METAL_SOURCE@)msl";

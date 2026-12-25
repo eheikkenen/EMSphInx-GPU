@@ -86,7 +86,7 @@ def hardware():
 
 
 def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None, mixed_sht=False,
-              grid_side=0, refine_cpu="auto", gpu_search="single"):
+              grid_side=0, refine_cpu="auto", gpu_search="single", metal=False):
     binary = binary.resolve(strict=True)
     folder.mkdir()
     if wisdom:
@@ -98,7 +98,7 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
     env = {k: v for k, v in os.environ.items() if not k.startswith("EMSPHINX_")}
     env.update(XDG_DATA_HOME=str(folder.resolve()), EMSPHINX_FFTW_CACHE_DIR=str(folder.resolve()),
                EMSPHINX_PROFILE_STAGES="1",
-               EMSPHINX_USE_CUFFT=str(int(gpu)), EMSPHINX_GPU_COMPUTE=str(int(gpu)),
+               EMSPHINX_USE_CUFFT=str(int(gpu and not metal)), EMSPHINX_GPU_COMPUTE=str(int(gpu)),
                EMSPHINX_GPU_DEBUG=str(int(gpu)), EMSPHINX_GPU_BACKPROJECT="0")
     if mixed_sht:
         env["EMSPHINX_MIXED_SHT"] = "1"
@@ -156,7 +156,12 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
         r"^\s*(process|unproject|SHT|correlate|refine) sec +: ([\d.]+)", text, re.MULTILINE)}
     if monitor is not None and rate:
         report["gpu_samples"] = monitor.summary(report["index_seconds"])
-    report["gpu_active"] = "GPU cross-correlation assembly path active" in text
+    marker = "GPU cross-correlation assembly path active"
+    report["gpu_active"] = marker in text
+    if metal:
+        report["gpu_active"] = marker + " (Metal)" in text
+        batches = re.search(r"^\s*GPU batch searches +: (\d+)", text, re.MULTILINE)
+        report["gpu_searches"] = int(batches[1]) if batches else None
     pipeline = re.search(r"GPU pattern pipeline active, patterns per launch = (\d+)", text)
     report["gpu_first_group"] = int(pipeline[1]) if pipeline else None
     search = re.search(r"GPU pattern pipeline active.*, (\w+)-precision search", text)
@@ -173,7 +178,12 @@ def benchmark(binary, folder, nml, gpu, *, wisdom=None, prefix=(), monitor=None,
         raise SystemExit(f"Requested correlation grid could not be confirmed, see {log}")
     if gpu and (not report["gpu_active"] or "falling back to FFTW" in text
                 or "assembly disabled" in text or "GPU pattern pipeline unavailable" in text):
-        raise SystemExit(f"CUDA execution could not be confirmed, see {log}")
+        backend = "Metal" if metal else "CUDA"
+        raise SystemExit(f"{backend} execution could not be confirmed, see {log}")
+    if metal:
+        expected = int(report["indexer"]["Patterns Processed"]) * len(report["z_folds"])
+        if not expected or report["gpu_searches"] != expected or report["gpu_search"] != "single":
+            raise SystemExit(f"Incomplete Metal search coverage, see {log}")
     print(rate.group(), flush=True)
     return report
 
@@ -187,6 +197,7 @@ def main():
     baseline.add_argument("--baseline", type=Path, help="existing HDF5 result for the same scan and ROI")
     parser.add_argument("--cpu", type=Path, help="CPU IndexEBSD")
     parser.add_argument("--cuda", type=Path, help="CUDA IndexEBSD")
+    parser.add_argument("--metal", type=Path, help="Metal IndexEBSD with refined normalized search")
     parser.add_argument("--mixed-sht", action="store_true", help="use float pattern transforms in candidates only")
     parser.add_argument("--grid-side", type=int, default=0, help="experimental candidate rotation grid side")
     parser.add_argument("--refine-cpu", choices=["auto", "portable", "avx2", "avx512", "table"],
@@ -200,9 +211,11 @@ def main():
         parser.error("Grid side must be nonnegative")
     if args.roi and (min(args.roi[:2]) < 0 or min(args.roi[2:]) < 1):
         parser.error("ROI requires nonnegative coordinates and positive dimensions")
-    if not (args.cpu or args.cuda):
-        parser.error("Select at least one of --cpu or --cuda")
-    compare = comparator(args.cpu or args.cuda, args.compare)
+    if args.metal and args.gpu_search != "single":
+        parser.error("Metal requires a single-precision GPU search")
+    if not (args.cpu or args.cuda or args.metal):
+        parser.error("Select at least one of --cpu, --cuda or --metal")
+    compare = comparator(args.cpu or args.cuda or args.metal, args.compare)
     source = args.input.resolve(strict=True)
     root = args.output.resolve()
     try:
@@ -222,11 +235,11 @@ def main():
     host["reference_sha256"] = file_hash(reference)
     (root / "host.json").write_text(json.dumps(host, indent=2) + "\n")
     failed = False
-    for name, binary in [("cpu", args.cpu), ("cuda", args.cuda)]:
+    for name, binary in [("cpu", args.cpu), ("cuda", args.cuda), ("metal", args.metal)]:
         if not binary:
             continue
         folder = root / name
-        benchmark(binary, folder, nml, name == "cuda", mixed_sht=args.mixed_sht,
+        benchmark(binary, folder, nml, name != "cpu", metal=name == "metal", mixed_sht=args.mixed_sht,
                   grid_side=args.grid_side, refine_cpu=args.refine_cpu, gpu_search=args.gpu_search)
         result = subprocess.run([compare, reference, folder / "result.h5"],
                                 stdout=subprocess.PIPE, text=True)

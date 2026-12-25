@@ -666,7 +666,7 @@ namespace fft {
 			pX.adopt(fftw_plan_many_dft_c2r (rank, nn, howmany, in , inembed, 1      , idist, work1.data(), oenembed, ostride, odist  ,       flags));//3rd: transform down x for all y at a single z (into output array)
 			pY.adopt(fftw_plan_many_dft     (rank, nn, vH     , out, inembed, vN     , 1    , in          , oenembed, vH     , vN * vH, sign, flags));//2nd: transform down y for all z at a single x (into original 3d input from output)
 		}
-#ifdef EMSPHINX_USE_CUFFT
+#if defined(EMSPHINX_USE_CUFFT) || defined(EMSPHINX_USE_METAL)
 		gpuState = emsphinx::accelerator::makePlan(vN, vH);
 #endif
 	}

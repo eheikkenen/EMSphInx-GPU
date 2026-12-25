@@ -61,7 +61,9 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 #if defined(EMSPHINX_USE_KOKKOS)
 	std::cout << "\tKokkos Exec Space    : " << Kokkos::DefaultExecutionSpace::name() << '\n';
 #endif
-#if defined(EMSPHINX_USE_CUFFT)
+#if defined(EMSPHINX_USE_METAL)
+	std::cout << "\tFFT Backend          : FFTW + optional Metal search\n";
+#elif defined(EMSPHINX_USE_CUFFT)
 	std::cout << "\tFFT Backend          : FFTW + optional cuFFT (set `EMSPHINX_USE_CUFFT=0` to disable)\n";
 #else
 	std::cout << "\tFFT Backend          : FFTW\n";
@@ -131,6 +133,7 @@ void printProfile(const emsphinx::Indexer<double>::StageStats& st) {
 	std::cout << "\tcomputeHarmonics calls : " << st.harmCalls << '\n';
 	std::cout << "\tcorrelate calls        : " << st.corrCalls << '\n';
 	std::cout << "\trefine calls           : " << st.refineCalls << '\n';
+	std::cout << "\tGPU batch searches     : " << st.batchCalls << '\n';
 	std::cout << "\tclose calls            : " << st.closeCalls << " settled in double precision, " << st.repeatCalls << " by a complete search\n";
 	std::cout << "\tprocess sec            : " << st.processSec << '\n';
 	std::cout << "\tunproject sec          : " << st.unprojSec << '\n';
@@ -151,14 +154,16 @@ int main(int argc, char* argv[]) {
 	try {
 		if(argc == 2 && std::string(argv[1]) == "--version") {
 			std::cout << "IndexEBSD " << emsphinx::Version
-#ifdef EMSPHINX_USE_CUFFT
+#ifdef EMSPHINX_USE_METAL
+			          << " Metal\n";
+#elif defined(EMSPHINX_USE_CUFFT)
 			          << " CUDA\n";
 #else
 			          << " CPU\n";
 #endif
 			return EXIT_SUCCESS;
 		}
-#if defined(EMSPHINX_DESKTOP_PACKAGE) && defined(EMSPHINX_USE_CUFFT)
+#if defined(EMSPHINX_USE_METAL) || (defined(EMSPHINX_DESKTOP_PACKAGE) && defined(EMSPHINX_USE_CUFFT))
 		ex_set_default_env("EMSPHINX_GPU_COMPUTE", "1");
 #endif
 		emsphinx::Runtime runtime(argc, argv);

@@ -73,6 +73,11 @@ add_executable(TestDiag diagram.cpp)
 target_link_libraries(TestDict PRIVATE EMSphInx::indexing)
 target_link_libraries(TestDiag PRIVATE EMSphInx::indexing)
 
+if(TARGET emsphinx_metal)
+    emsphinx_test(TestMetal sht/metal.cpp EMSphInx::indexing)
+    set_property(TEST TestMetal APPEND PROPERTY ENVIRONMENT "EMSPHINX_GPU_COMPUTE=1;EMSPHINX_GPU_DEBUG=1")
+endif()
+
 if(TARGET emsphinx_cuda)
     # Only the FFT implementation tests inspect private device buffers.
     if(EMSPHINX_NATIVE_CUDA)

@@ -577,6 +577,9 @@ namespace emsphinx {
 				}
 			}
 			if constexpr(accelerator::supported<Real>) {
+				// The temporary master used to compute the denominator never
+				// participates in a batch. Only a scalar backend can use it.
+				if(!accelerator::supportsScalar<Real> && &master == &cache) return;
 				master.device = accelerator::uploadMaster(plan.gpuState.get(), xcLut->deviceWigD.get(),
 					precomputeFmEnabled ? fmPre.data() : flm, bw, fold, precomputeFmEnabled);
 			}
@@ -587,7 +590,7 @@ namespace emsphinx {
 		template <typename Real>
 		bool Correlator<Real>::syncXcHost() const {
 			Real* grid = localGrid();
-			if constexpr(accelerator::supported<Real>) return accelerator::download(plan.gpuState.get(), grid);
+			if constexpr(accelerator::supportsScalar<Real>) return accelerator::download(plan.gpuState.get(), grid);
 			return true;
 		}
 
@@ -629,7 +632,7 @@ namespace emsphinx {
 			Real samples[3][3][3];
 			double values[27];
 			bool gathered = false;
-			if constexpr(accelerator::supported<Real>) {
+			if constexpr(accelerator::supportsScalar<Real>) {
 				gathered = accelerator::neighborhood(plan.gpuState.get(), ind0, values);
 			}
 			if(!gathered && !syncXcHost()) throw std::runtime_error("failed to download correlation grid");
@@ -984,7 +987,7 @@ namespace emsphinx {
 			}
 			const auto& fmPre = master->fmPre;
 
-			if constexpr(accelerator::supported<Real>) {
+			if constexpr(accelerator::supportsScalar<Real>) {
 				if(accelerator::correlate(plan.gpuState.get(), xcLut->deviceWigD.get(), master->device.get(),
 				                          gln, mBw, flmFold, fMir, outIsLocalXc ? nullptr : pXc)) return;
 			}
@@ -1137,7 +1140,7 @@ namespace emsphinx {
 			if(mBw < bwP) std::fill(pK, nK + slP * bwP, cz);
 
 			//compute cross correlation via fft
-			if constexpr(accelerator::supported<Real>) {
+			if constexpr(accelerator::supportsScalar<Real>) {
 				if(outIsLocalXc && accelerator::inverse(plan.gpuState.get(), fxc.data(), nullptr, flmFold)) return;
 			}
 			plan.inverse(fxc.data(), pXc, flmFold);
@@ -1147,7 +1150,7 @@ namespace emsphinx {
 		//@return: index of maximum cross correlation from previous call to correlate
 		template <typename Real>
 		size_t Correlator<Real>::findPeak() {
-			if constexpr(accelerator::supported<Real>) {
+			if constexpr(accelerator::supportsScalar<Real>) {
 				size_t index;
 				if(accelerator::maximum(plan.gpuState.get(), index)) return index;
 			}
@@ -1434,7 +1437,7 @@ namespace emsphinx {
 
 		template <typename Real>
 		void NormalizedCorrelator<Real>::tuneBatchWidth(bool single) {
-			if constexpr(accelerator::supported<Real>) {
+			if constexpr(accelerator::supportsScalar<Real>) {
 				accelerator::tuneBatchWidth(this->plan.gpuState.get(), this->xcLut->deviceWigD.get(),
 				                            ncLut->master.device.get(), ncLut->normalization.get(), ncLut->mr, single);
 			}
@@ -1515,7 +1518,7 @@ namespace emsphinx {
 			//compute cross correlation on euler grid
 			Correlator<Real>::compute(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, this->localGrid(), &ncLut->master);
 
-			if constexpr(accelerator::supported<Real>) {
+			if constexpr(accelerator::supportsScalar<Real>) {
 				size_t index;
 				double samples[27];
 				if(accelerator::normalizedPeak(this->plan.gpuState.get(), ncLut->normalization.get(), index, samples)) {
@@ -1594,6 +1597,7 @@ namespace emsphinx {
 			});
 
 			if constexpr(accelerator::supported<Real>) {
+				if(!accelerator::supportsScalar<Real> && !master.device) return;
 				normalization = accelerator::uploadNormalization(cor->plan.gpuState.get(), rDen.data(),
 				                                                  rDen.size(), cor->bw, nf);
 			}
