@@ -195,6 +195,7 @@ def main():
     baseline = parser.add_mutually_exclusive_group(required=True)
     baseline.add_argument("--reference", type=Path, help="original IndexEBSD")
     baseline.add_argument("--baseline", type=Path, help="existing HDF5 result for the same scan and ROI")
+    parser.add_argument("--wisdom", type=Path, help="seed each isolated FFTW cache from this fftw.wisdom file")
     parser.add_argument("--cpu", type=Path, help="CPU IndexEBSD")
     parser.add_argument("--cuda", type=Path, help="CUDA IndexEBSD")
     parser.add_argument("--metal", type=Path, help="Metal IndexEBSD with refined normalized search")
@@ -211,6 +212,8 @@ def main():
         parser.error("Grid side must be nonnegative")
     if args.roi and (min(args.roi[:2]) < 0 or min(args.roi[2:]) < 1):
         parser.error("ROI requires nonnegative coordinates and positive dimensions")
+    if args.wisdom and not args.wisdom.is_file():
+        parser.error(f"Missing FFTW wisdom file: {args.wisdom}")
     if args.metal and args.gpu_search != "single":
         parser.error("Metal requires a single-precision GPU search")
     if not (args.cpu or args.cuda or args.metal):
@@ -226,10 +229,13 @@ def main():
         parser.error(f"Output directory already exists: {root}")
     root.mkdir(parents=True, exist_ok=False)
     host = hardware()
+    if args.wisdom:
+        host["wisdom"] = str(args.wisdom.resolve())
+        host["wisdom_sha256"] = file_hash(args.wisdom)
     if args.baseline:
         reference = args.baseline.resolve(strict=True)
     else:
-        benchmark(args.reference, root / "reference", nml, False)
+        benchmark(args.reference, root / "reference", nml, False, wisdom=args.wisdom)
         reference = root / "reference/result.h5"
     host["reference"] = str(reference)
     host["reference_sha256"] = file_hash(reference)
@@ -239,7 +245,8 @@ def main():
         if not binary:
             continue
         folder = root / name
-        benchmark(binary, folder, nml, name != "cpu", metal=name == "metal", mixed_sht=args.mixed_sht,
+        benchmark(binary, folder, nml, name != "cpu", metal=name == "metal",
+                  wisdom=args.wisdom, mixed_sht=args.mixed_sht,
                   grid_side=args.grid_side, refine_cpu=args.refine_cpu, gpu_search=args.gpu_search)
         result = subprocess.run([compare, reference, folder / "result.h5"],
                                 stdout=subprocess.PIPE, text=True)

@@ -26,7 +26,7 @@ if(metal AND gpu AND (NOT errors MATCHES "assembly path active [(]Metal[)]" OR
     message(FATAL_ERROR "Expected six Metal searches\n${log}\n${errors}")
 endif()
 if(metal AND NOT gpu AND (errors MATCHES "assembly path active" OR
-                          log MATCHES "GPU batch searches *: [1-9]"))
+                          NOT log MATCHES "GPU batch searches *: 0[\r\n]"))
     message(FATAL_ERROR "Expected CPU indexing\n${log}\n${errors}")
 endif()
 foreach(output IN LISTS outputs)

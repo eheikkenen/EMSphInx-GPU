@@ -96,6 +96,9 @@ int main() {
         exercise(21, 42, 6, true);
         exercise(32, 64, 4, true);
         exercise(32, 63, 3, false);
+        // Match the full titanium grids, including the unpaired last row.
+        exercise(113, 225, 6, true);
+        exercise(113, 225, 4, true);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

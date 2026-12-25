@@ -221,6 +221,32 @@ Path("fftw.wisdom").touch()
             with patch("builtins.print"), self.assertRaisesRegex(SystemExit, "CUDA execution"):
                 profile.benchmark.benchmark(exe, root / "retry", original, True)
 
+    def test_benchmark_shared_plans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "input.nml"
+            source.write_text("! scan\n patfile = 'scan.up2',\n")
+            seed = root / "fftw.wisdom"
+            seed.write_text("CPU plans")
+            exe = root / "IndexEBSD"
+            exe.touch()
+            output = root / "results"
+            argv = ["benchmark.py", source, output, "--reference", exe, "--metal", exe,
+                    "--compare", exe, "--wisdom", seed]
+
+            def run(binary, folder, nml, gpu, *, wisdom, **kwargs):
+                self.assertEqual(wisdom, seed)
+                folder.mkdir()
+                (folder / "result.h5").touch()
+
+            with patch.object(sys, "argv", list(map(str, argv))), \
+                    patch.object(profile.benchmark, "benchmark", run), \
+                    patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="")):
+                self.assertEqual(profile.benchmark.main(), 0)
+            info = json.loads((output / "host.json").read_text())
+            self.assertEqual(info["wisdom_sha256"], profile.benchmark.file_hash(seed))
+            self.assertEqual(seed.read_text(), "CPU plans")
+
     @patch("builtins.print")
     def test_metal_requires_all_searches(self, _print):
         with tempfile.TemporaryDirectory() as tmp:
