@@ -92,10 +92,12 @@ EMSPHINX_GPU_DEBUG=1 EMSPHINX_PROFILE_STAGES=1 build-validation/metal-release/In
 
 The Metal CLI and desktop app enable GPU search by default. Use a normalized
 scan with refinement enabled (`normed = .TRUE.` and `refine = .TRUE.`).
-Metal assembles the spectrum, runs inverse FFTs and finds the peak in single
-precision. The CPU computes pattern harmonics in double precision by default,
-repeats ambiguous searches in double precision and refines the orientation
-and score in double precision. The rotation grid stays unchanged.
+Metal assembles the spectrum and runs inverse FFTs in single precision.
+It combines the final FFT with peak selection, then recomputes the rows
+needed for the winning peak's 27 samples. The CPU computes pattern harmonics
+in double precision by default, repeats ambiguous searches in double
+precision and refines the orientation and score in double precision. The
+rotation grid stays unchanged.
 
 Look for `GPU cross-correlation assembly path active (Metal)` after the first
 successful search. The profile reports `GPU batch searches` across all phases

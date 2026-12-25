@@ -8,6 +8,39 @@ masters.
 
 ## Full-scan results
 
+The fused search in `e7e24e4` combines the last inverse FFT with peak
+selection. It uses the same mixed-radix transforms as `platform/macos`
+at `bebb960`. With the correlation grid removed and the partial results
+buffer resized, Metal uses 7.5 MB less buffer space for alpha and 22.6 MB
+less for beta.
+
+| Master | Before pat/s | Fused pat/s | Rate change | Before seconds | Fused seconds | FFTW rechecks |
+|---|---:|---:|---:|---:|---:|---:|
+| Alpha | 1,240.179 | 1,218.450 | −1.8% | 190.447 | 193.843 | 132 |
+| Beta | 546.637 | 628.138 | +14.9% | 432.075 | 376.013 | 212 |
+
+These are indexing times from one run per master and build on the M4
+described below. Both series ran alpha then beta on AC power with the
+same inputs, 12 workers, batch size 48 and copies of the same FFTW plans.
+The baseline came from an earlier profiling session. The two scans took
+52.7 seconds less in total with fusion. Alpha slowed from about 1,490
+pat/s in the first minute to 1,165 pat/s in the second. Its full-scan
+rate change is small compared with that variation.
+
+After the full runs, two trials per build on the first 4,384 beta
+patterns averaged 538 pat/s before fusion and 728 pat/s with fusion
+(+35.5%). The trials used the same worker and batch counts and reversed
+the build order on the second pass. The fused rates ranged from 673 to
+784 pat/s. Use the full-scan timings above to estimate sustained performance.
+
+Every pattern completed a Metal search. Both builds produced identical
+stored phase, Euler angle, score and image quality values at every pixel.
+They also made the same number of double-precision rechecks. The CPU
+comparison errors were unchanged. The fused CLI had SHA-256 prefix
+`825c0b2df90d` in both Release presets.
+
+### Original Metal validation under shared load
+
 | Master | CPU seconds | Metal seconds | CPU pat/s | Metal pat/s | Speedup | GPU searches | FFTW rechecks |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Alpha | 2,621.487 | 419.243 | 90.097 | 563.368 | 6.25× | 236,188 | 132 |
@@ -37,8 +70,8 @@ The test machine was an Apple M4 MacBook Air with 10 CPU cores, a 10-core
 GPU and 24 GiB of unified memory, running macOS 15.7.3. The arm64 Release
 build used Apple Clang 17, static double-precision FFTW 3.3.7, HDF5 1.8.23
 and the pinned SHTfile sources. The desktop build used wxWidgets 3.2.12.
-The Metal executable reported `platform/macos-metal:0b78ba8` with SHA-256
-prefix `311a72f506e5`.
+The original Metal executable reported `platform/macos-metal:0b78ba8`
+with SHA-256 prefix `311a72f506e5`.
 
 Both CPU results came from an existing `platform/macos:72951a3` CPU-only
 build with SHA-256 prefix `22aec10aaa8c`. The changes between that revision
@@ -69,10 +102,13 @@ These comparisons measure agreement with the current CPU solver.
 | Metal CLI | 26/26 |
 | Metal with desktop app | 26/26 |
 
-All 13 Python benchmark tests passed. The locally staged application
-passed strict code-signature verification. Its packaged CLI indexed the
-six-pattern example on Metal with default settings. The local staging
-test omitted the optional master database.
+Both Metal presets passed all 26 tests again with the fused search.
+`TestMetal` also passed with Metal API and GPU validation enabled.
+
+In the original validation, all 13 Python benchmark tests passed. The
+locally staged application passed strict code-signature verification.
+Its packaged CLI indexed the six-pattern example on Metal with default
+settings. The local staging test omitted the optional master database.
 
 The 12-pattern two-phase test completed 24 Metal searches and matched the
 CPU for every saved rank. Separate unrefined and unnormalized runs completed
@@ -112,12 +148,15 @@ disorientation and 10⁻⁵ for absolute score and image quality differences.
   with refinement and without pseudo-symmetry search is eligible. All
   phases must qualify. Each phase shares its tables and scratch space on
   an ordered Metal command queue. Each worker owns its inputs and results.
-- Metal assembles the active Fourier orders, runs mixed-radix inverse
-  transforms and returns a peak and 27 grid samples. It uses a shorter
-  transform along X only if the normalization repeats over the same
-  period. The CPU fits the peak and runs the existing double-precision
-  Newton refinement. A relative gap of 10⁻⁵ or less between the best two
-  samples triggers a complete double-precision FFTW search on nonblank input.
+- Metal assembles the active Fourier orders and runs mixed-radix inverse
+  transforms. It shortens the final X transform only if the normalization
+  repeats over the same period. Each SIMD group keeps the two largest
+  normalized samples from its part of a row pair. After reducing these
+  candidates, Metal repeats nine paired X transforms to gather the 27
+  samples around the winner. The CPU fits the peak and runs the existing
+  double-precision Newton refinement. A relative gap of 10⁻⁵ or less
+  between the best two samples triggers a complete double-precision FFTW
+  search on nonblank input.
 - Supported rotation grids have side lengths from 2 through 512 with
   prime factors drawn from 2, 3, 5, 7, 11 and 13. The kernels require
   32-lane SIMD groups. Unsupported inputs or devices, insufficient buffer
@@ -128,5 +167,8 @@ disorientation and 10⁻⁵ for absolute score and image quality differences.
   grid before refinement on eight configurations. These include padded
   transforms, both titanium grid shapes, and cases with and without a
   mirror plane. It also checks concurrent submissions, blanks and ties.
+  Two additional cases use a constant correlation and known normalization
+  factors to force peaks at the Euler poles. They check wrapping, the
+  unpaired last row, a close call within a row pair and negative maxima.
   The CLI tests check GPU use, explicit CPU selection and a request for
   double-precision search.
