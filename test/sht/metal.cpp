@@ -3,6 +3,7 @@
 #include <cmath>
 #include <complex>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -84,6 +85,24 @@ static void exercise(size_t bw, size_t side, size_t fold, bool mirror) {
     const double ref = first.correlate(a.data(), expected, false);
     check(first.batchPeak(*tied, a.data(), actual) == ref && std::equal(expected, expected + 3, actual),
           "ambiguous search did not restore the CPU result");
+
+    // A pattern that single precision cannot hold must not look like a
+    // device failure, which would disable Metal for the rest of the worker.
+    auto same = [](double x, double y) { return x == y || (std::isnan(x) && std::isnan(y)); };
+    const Coefficients invalid(bw * bw, std::numeric_limits<double>::quiet_NaN());
+    Coefficients large(b);
+    for (auto& v : large) v *= 0x1p200;
+    for (const auto& pattern : {invalid, large}) {
+        check(first.submitBatch(pattern.data(), 1, true), "unrepresentable pattern disabled Metal");
+        check(!first.submitBatch(b.data(), 1, true), "overwrote an unresolved pattern");
+        const auto* peak = first.waitBatch();
+        check(peak && !first.waitBatch(), "expected exactly one unresolved pattern");
+        const double score = first.correlate(pattern.data(), expected, false);
+        check(same(first.batchPeak(*peak, pattern.data(), actual), score) &&
+              std::equal(expected, expected + 3, actual, same), "unresolved pattern differs from the CPU");
+        check(first.submitBatch(b.data(), 1, true), "submission after an unresolved pattern");
+        compare(first, b, side);
+    }
 }
 
 // A unit DC coefficient leaves the grid equal to the supplied normalization.

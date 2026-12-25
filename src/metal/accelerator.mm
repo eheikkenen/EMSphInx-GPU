@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <limits>
 #include <mutex>
 #include <numeric>
 
@@ -109,6 +110,7 @@ struct Plan {
     size_t side;
     Buffer pattern, result;
     id<MTLCommandBuffer> pending;
+    bool unresolved; // The outstanding pattern never reached the GPU.
     Peak peak;
 };
 
@@ -274,7 +276,7 @@ void reportBatchFallback() {
 bool submit(Plan* plan, const Wigner* wigner, const Master* master, const Normalization* n,
             const std::complex<double>* patterns, bool mirror, int count, bool single) {
     if (!single || count != 1 || !patterns || !wigner || !batchWidth(plan, master, n) ||
-        wigner->bandwidth != n->bandwidth || plan->pending) return false;
+        wigner->bandwidth != n->bandwidth || plan->pending || plan->unresolved) return false;
     @autoreleasepool {
         const auto bw = n->bandwidth, side = n->side, height = side / 2 + 1;
         const auto rows = height * side;
@@ -285,7 +287,12 @@ bool submit(Plan* plan, const Wigner* wigner, const Master* master, const Normal
         auto dest = static_cast<Complex*>(plan->pattern.contents);
         for (size_t i = 0; i < bw * bw; ++i) {
             dest[i] = Complex(patterns[i]);
-            if (!std::isfinite(dest[i].real()) || !std::isfinite(dest[i].imag())) return false;
+            // Only this pattern is unusable. Failing here would stop the
+            // worker from using Metal for the rest of the scan.
+            if (!std::isfinite(dest[i].real()) || !std::isfinite(dest[i].imag())) {
+                plan->unresolved = true;
+                return true;
+            }
         }
 
         auto command = [n->queue commandBuffer];
@@ -322,7 +329,18 @@ bool submit(Plan* plan, const Wigner* wigner, const Master* master, const Normal
 }
 
 const Peak* wait(Plan* plan) {
-    if (!plan || !plan->pending) return nullptr;
+    if (!plan) return nullptr;
+    if (plan->unresolved) {
+        // No candidates makes batchPeak settle the pattern on the CPU. It
+        // keeps these samples if the double-precision input is invalid too.
+        constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+        plan->unresolved = false;
+        plan->peak.maximum = {0, nan};
+        plan->peak.candidates = 0;
+        std::fill_n(plan->peak.neighbors, 27, nan);
+        return &plan->peak;
+    }
+    if (!plan->pending) return nullptr;
     @autoreleasepool {
         auto command = plan->pending;
         [command waitUntilCompleted];
