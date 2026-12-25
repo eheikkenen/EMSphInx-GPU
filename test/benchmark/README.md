@@ -12,7 +12,7 @@ source scan, saved outputs and normal FFTW cache alone.
 
 Add `--refine-cpu portable`, `--refine-cpu avx2` or `--refine-cpu avx512`
 to cap the candidate instruction set. The default is `auto`. The same
-selection applies to CPU refinement during CUDA indexing. Check
+selection applies to CPU refinement during CUDA and Metal indexing. Check
 `indexer["CPU refinement"]` in each `run.json` for the actual selection.
 A machine without the required CPU features or OS register support
 automatically uses a lower instruction set. Use `--refine-cpu table`
@@ -29,9 +29,28 @@ EMSPHINX_REFINE_CPU=avx2 build-validation/cpu/test/benchmark/BenchRefine 113 6 1
 This compares the new and table calculations on identical inputs. Use
 the full indexer to measure patterns per second.
 
+## Check a Metal build
+
+On macOS, build the [Metal preset](../../ReadMe.md#metal-indexing-on-macos)
+and use a CPU result from the same solver revision, input and settings.
+For example, to compare an entire refined, normalized scan, run
+
+```sh
+python3 -B scripts/benchmark.py /path/to/scan.nml build-validation/metal-check \
+  --baseline /path/to/cpu/result.h5 --metal build-validation/metal-release/IndexEBSD
+```
+
+Use `--reference build-validation/cpu-release/IndexEBSD` in place of
+`--baseline` to create a reference if needed. If the CPU run used the same
+machine and FFTW build, add `--wisdom /path/to/cpu/fftw.wisdom` to start
+each run from a private copy of its plans. The runner checks the Metal
+completion message, precision and number of GPU searches. A CPU fallback or
+missing search fails the benchmark. Double-precision retries after close
+GPU results are allowed and counted. See the [full titanium comparisons](metal-macos.md).
+
 ## Check GPU search precision
 
-The grouped GPU search uses single precision by default. Add
+The grouped CUDA search uses single precision by default. Add
 `--gpu-search double` to run the candidate's search in double precision.
 Check `gpu_search` in `run.json` for the precision that ran, and
 `close_calls` for the number of searches that had to be settled in double
