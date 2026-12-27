@@ -37,6 +37,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 #include "util/timer.hpp"
@@ -46,6 +47,19 @@
 namespace {
 using emsphinx::ebsd::IndexingData;
 using emsphinx::ebsd::Namelist;
+
+std::string formatSearchMemory(double gigabytes) {
+	double amount = gigabytes;
+	const char* unit = "GB";
+	for(const char* smaller : {"MB", "kB", "B"}) {
+		if(amount >= 1) break;
+		amount *= 1000;
+		unit = smaller;
+	}
+	std::ostringstream text;
+	text << std::fixed << std::setprecision(1) << amount << ' ' << unit;
+	return text.str();
+}
 
 void printSettings(const char* program, const Namelist& nml, const IndexingData<double>& idxData) {
 	std::cout << '\n' << std::boolalpha;
@@ -110,11 +124,9 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
 	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
 	if(idxData.droppedThreads) {
-		const auto precision = std::cerr.precision();
 		std::cerr << "warning: using " << idxData.threadCount << " of " << idxData.threadCount + idxData.droppedThreads
-		          << " threads because each CPU search needs " << std::fixed << std::setprecision(1) << idxData.searchGigabytes
-		          << " GB. Set EMSPHINX_MEMORY_GB to change the memory limit.\n"
-		          << std::defaultfloat << std::setprecision(precision);
+		          << " threads because each CPU search needs " << formatSearchMemory(idxData.searchGigabytes)
+		          << ". Set EMSPHINX_MEMORY_GB to change the memory limit.\n";
 	}
 	if(idxData.workerMask)
 		std::cout << "\tWorker CPU mask      : 0x" << std::hex << idxData.workerMask << std::dec << '\n';

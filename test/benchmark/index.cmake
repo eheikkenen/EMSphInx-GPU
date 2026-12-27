@@ -28,6 +28,10 @@ if(limitMemory AND (NOT log MATCHES "Thread Count *: 1[\r\n]" OR log MATCHES "Wo
                     OR NOT errors MATCHES "using 1 of 2 threads"))
     message(FATAL_ERROR "Expected one worker without an affinity mask under the CPU memory limit\n${log}\n${errors}")
 endif()
+# The bandwidth-32 fixture needs 3,048,192 bytes per worker on its 63-point grid.
+if(limitMemory AND NOT errors MATCHES "each CPU search needs 3[.]0 MB")
+    message(FATAL_ERROR "Expected the per-worker estimate in megabytes\n${errors}")
+endif()
 if(NOT log MATCHES "CPU refinement *: (portable|AVX2|AVX-512)" OR
    ("$ENV{EMSPHINX_REFINE_CPU}" STREQUAL "portable" AND NOT log MATCHES "CPU refinement *: portable") OR
    ("$ENV{EMSPHINX_REFINE_CPU}" STREQUAL "avx2" AND log MATCHES "CPU refinement *: AVX-512"))
