@@ -36,6 +36,20 @@ int main() {
     } catch(const std::invalid_argument&) {}
     env.clear();
 
+    check(defaults.memoryLimit < 0, "automatic memory limit");
+    for(const auto& [text, limit] : std::map<std::string, double>{{"", -1}, {"0", 0}, {"12.5", 12.5}}) {
+        env["EMSPHINX_MEMORY_GB"] = text;
+        check(RuntimeOptions(lookup).memoryLimit == limit, "memory limit");
+    }
+    for(const char* text : {"-1", "8GB", "nan"}) {
+        env["EMSPHINX_MEMORY_GB"] = text;
+        try {
+            (void)RuntimeOptions(lookup);
+            check(false, "invalid memory limit accepted");
+        } catch(const std::invalid_argument&) {}
+    }
+    env.clear();
+
     // Exercise missing CPU and OS features even on a machine with full AVX-512 support.
     using CPU = sphere::detail::CpuFeatures;
     constexpr auto high = RefineISA::AVX512, mid = RefineISA::AVX2, low = RefineISA::Portable;

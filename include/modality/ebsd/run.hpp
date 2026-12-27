@@ -49,6 +49,25 @@ inline size_t alignBatchSize(size_t estimate, size_t group) {
 	return group > 1 && estimate >= group ? estimate - estimate % group : estimate;
 }
 
+// A CPU search holds a complex spectrum and a real grid for every phase.
+// The workers share the normalization and the tables for each degree.
+struct SearchMemory {
+	double worker, shared;
+
+	SearchMemory(size_t side, size_t bandwidth, size_t phases, size_t realSize) {
+		const double grid = double(side) * side * (side / 2 + 1) * realSize * phases;
+		worker = 3 * grid;
+		shared = grid + 3.0 * bandwidth * bandwidth * bandwidth * realSize * phases;
+	}
+
+	// Swapping is far slower than leaving some cores idle. Always keep one
+	// worker, and keep them all if the available memory is unknown.
+	size_t workers(size_t requested, double available) const {
+		if(!(available > 0) || requested * worker + shared <= available) return requested;
+		return std::max<size_t>(1, size_t(std::max(0.0, available - shared) / worker));
+	}
+};
+
 struct BatchSchedule {
 	size_t workers, patterns, batchSize, selected;
 };

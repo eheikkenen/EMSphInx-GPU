@@ -41,6 +41,7 @@
 #include <complex>
 #include <limits>
 #include <memory>
+#include <mutex>
 
 #include "portability/options.hpp"
 #include "util/fft.hpp"
@@ -238,6 +239,10 @@ namespace emsphinx {
 					if(xc.empty()) xc.resize(slP * slP * bwP);
 					return xc.data();
 				}
+				void releaseGrids() {
+					fft::vector<std::complex<Real>>().swap(fxc);
+					fft::vector<Real>().swap(xc);
+				}
 				struct BetaKey {
 					Real angle = 0;
 					size_t bandwidth = 0, fold = 0;
@@ -258,6 +263,15 @@ namespace emsphinx {
 			//@brief : get a copy of the stored spherical correlator
 			//@return: unique pointer to copy of current correlator
 			virtual std::unique_ptr<PhaseCorrelator> clone() const = 0;
+
+			//@brief        : check if each worker needs its own full grids in host memory
+			//@param batched: true if the patterns qualify for a grouped search
+			//@return       : false if searches stay on the device
+			bool searchesOnHost(bool batched) const {
+				if constexpr(accelerator::supported<Real>)
+					return !this->plan.gpuState || !(accelerator::supportsScalar<Real> || batched);
+				return true;
+			}
 
 			//@brief    : compute the rotation of the maximum (un)normalized cross correlation between two spherical functions
 			//@param gln: spherical harmonic coefficients for the template function
@@ -1476,7 +1490,19 @@ namespace emsphinx {
 				const Real power = std::accumulate(gln, gln + this->bw * this->bw, Real(0),
 				                                   [](const Real sum, const std::complex<Real>& v) {return sum + std::norm(v);});
 				if(!(power > Real(0)) || !std::isfinite(power)) return interpolatePeak(peak.maximum.key, peak.neighbors, eu);
-				return correlate(gln, eu, false);//too many points to rank individually
+
+				//too many points to rank individually
+				if constexpr(accelerator::supportsScalar<Real>) {
+					return correlate(gln, eu, false);
+				} else {
+					// The host grids take gigabytes at large bandwidths. These searches
+					// are rare, so let the workers take turns instead of keeping a copy each.
+					static std::mutex turn;
+					std::lock_guard<std::mutex> lock(turn);
+					const Real settled = correlate(gln, eu, false);
+					this->releaseGrids();
+					return settled;
+				}
 			}
 
 			//evaluate the listed grid points directly
@@ -1487,12 +1513,16 @@ namespace emsphinx {
 			};
 			std::array<int, accelerator::peakCandidates> keys;
 			const auto end = std::copy_n(peak.keys, peak.candidates, keys.begin());
-			std::sort(keys.begin(), end);//ties select the first maximum
+			std::sort(keys.begin(), end);
+			// On an even grid, a two fold axis normal to z puts an exact copy of every
+			// rotation on another grid point. Only rounding separates their values, so
+			// take the first one to report the same copy on every platform.
+			constexpr Real tie = Real(1e-10);
 			int best = keys.front();
 			Real vMax = value(best);
 			for(auto it = keys.begin() + 1; it != end; ++it) {
 				const Real v = value(*it);
-				if(v > vMax) {
+				if(v - vMax > tie * std::abs(vMax)) {
 					vMax = v;
 					best = *it;
 				}

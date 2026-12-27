@@ -35,6 +35,7 @@ struct RuntimeOptions {
     const RefineISA refineLimit;
     const int gpuThreadsPerBlock;
     const double batchScale;
+    const double memoryLimit; // Gigabytes for CPU searches. Zero is unlimited, negative is automatic.
 
     // A supplied lookup allows independent resolution without changing the process environment.
     template <typename Lookup>
@@ -57,7 +58,8 @@ struct RuntimeOptions {
         tableRefine(isOne(lookup("EMSPHINX_REFINE_TABLE"))),
         refineLimit(parseRefineLimit(lookup("EMSPHINX_REFINE_CPU"))),
         gpuThreadsPerBlock(threadsPerBlock(lookup("EMSPHINX_GPU_TPB"))),
-        batchScale(autoBatchScale(lookup("EMSPHINX_BATCH_SCALE"), computeBackend))
+        batchScale(autoBatchScale(lookup("EMSPHINX_BATCH_SCALE"), computeBackend)),
+        memoryLimit(parseMemoryLimit(lookup("EMSPHINX_MEMORY_GB")))
     {}
 
 private:
@@ -89,6 +91,14 @@ private:
         if(result.ec != std::errc() || result.ptr != end)
             throw std::invalid_argument("EMSPHINX_GRID_SIDE must be a nonnegative integer");
         return side;
+    }
+
+    static double parseMemoryLimit(const char* value) {
+        if(!value || !*value) return -1;
+        char* end = nullptr;
+        const double limit = std::strtod(value, &end);
+        if(*end || !(limit >= 0)) throw std::invalid_argument("EMSPHINX_MEMORY_GB must be a nonnegative number");
+        return limit;
     }
 
     static int patternsPerLaunch(const char* value) {

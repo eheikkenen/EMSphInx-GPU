@@ -48,6 +48,20 @@ void testSchedule() {
 	require(sample.rate() == 0.5 && sample.remaining() == 16, "wrong timing estimate");
 }
 
+void testSearchMemory() {
+	// One worker at bandwidth 384 needs 3 * 770 * 770 * 386 doubles.
+	const detail::SearchMemory large(770, 384, 1, sizeof(double));
+	require(large.worker == 24.0 * 770 * 770 * 386, "wrong search memory");
+	const double gb = 1e9;
+	require(large.workers(12, 100 * gb) == 12, "limited workers that fit");
+	require(large.workers(12, 20 * gb) == 3, "wrong worker limit");
+	require(large.workers(12, 1 * gb) == 1 && large.workers(1, 1 * gb) == 1, "left no workers");
+	require(large.workers(12, 0) == 12, "limited workers without a known limit");
+	const detail::SearchMemory phases(770, 384, 2, sizeof(double));
+	require(phases.worker == 2 * large.worker && phases.shared == 2 * large.shared, "ignored a phase");
+	require(detail::SearchMemory(225, 113, 1, sizeof(double)).workers(12, 8 * gb) == 12, "limited a small search");
+}
+
 void testStop() {
 	std::atomic<bool> stop{true};
 	RunOptions options;
@@ -131,6 +145,7 @@ void testFailure() {
 int main() {
 	try {
 		testSchedule();
+		testSearchMemory();
 		testStop();
 		testProgress();
 		testFailure();

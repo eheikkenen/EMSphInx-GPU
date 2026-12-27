@@ -102,6 +102,8 @@ namespace emsphinx {
 			std::vector<xtal::OrientationMap<Real>> om;
 			Geometry<Real> geom;
 			size_t numIdx, numPatWork, threadCount, batchSize, gridSide;
+			size_t droppedThreads = 0;//workers left out to fit the CPU searches in memory
+			double searchGigabytes = 0;//memory for each worker's CPU search
 
 		private:
 			const Namelist namelist;
@@ -221,6 +223,7 @@ namespace emsphinx {
 			//build cross correlators
 			checkStop();
 			std::vector< std::unique_ptr< sphere::PhaseCorrelator<Real> > > corrs;
+			int groupSize = 0;//patterns per GPU launch that suits every phase
 			if(nml.normed) {
 				//build a spherical harmonic transformer once
 				square::DiscreteSHT<Real> sht(gridDim, nml.bw, square::Layout::Legendre);
@@ -235,7 +238,7 @@ namespace emsphinx {
 
 				//now loop over the phases computing SHT(function^2) and building normalized correlators
 				std::vector< std::complex<Real> > flm2(nml.bw * nml.bw);
-				int groupSize = std::numeric_limits<int>::max();//patterns per GPU launch that suits every phase
+				groupSize = std::numeric_limits<int>::max();
 				for(const MasterSpectra<Real>& p : phases) {
 					checkStop();
 					sht.synthesize(p.data(), sph.data());//reconstruct function on legendre grid
@@ -262,6 +265,17 @@ namespace emsphinx {
 			// Each worker owns a transform workspace. Skip workers that cannot
 			// receive even one batch, including when a large batch was specified.
 			if(!nml.nThread && numPatWork) threadCount = std::min(threadCount, 1 + (numPatWork - 1) / batchSize);
+
+			// Full CPU searches can outgrow the installed memory at large bandwidths.
+			const bool batched = groupSize > 0 && nml.refine && om.size() == phases.size() + (phases.size() > 1);
+			if(std::any_of(corrs.begin(), corrs.end(), [batched](const auto& c) { return c->searchesOnHost(batched); })) {
+				const detail::SearchMemory memory(gridSide, nml.bw, phases.size(), sizeof(Real));
+				const double limit = runtimeOptions().memoryLimit;
+				const size_t fit = memory.workers(threadCount, limit < 0 ? 0.8 * physicalMemory() : limit * 1e9);
+				droppedThreads = threadCount - fit;
+				searchGigabytes = memory.worker / 1e9;
+				threadCount = fit;
+			}
 			indexers.reserve(threadCount);
 			checkStop();
 			indexers.push_back(std::make_unique<Indexer<Real>>(nml.bw, std::move(prc), std::move(prj), corrs));

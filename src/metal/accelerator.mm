@@ -31,10 +31,12 @@ struct Partial {
 struct Result {
     Partial best;
     float neighbors[27];
+    uint32_t pairCount, candidates;
+    uint32_t closePairs[peakCandidates], keys[peakCandidates];
 };
-static_assert(sizeof(Complex) == 8 && sizeof(Partial) == 12 && sizeof(Result) == 120);
+static_assert(sizeof(Complex) == 8 && sizeof(Partial) == 12 && sizeof(Result) == 256);
 constexpr size_t lanes = 32;
-constexpr size_t maxSide = 512;
+constexpr size_t maxSide = 770; // The default grid for bandwidth 384.
 
 bool requested() {
     const auto& options = runtimeOptions();
@@ -119,7 +121,7 @@ struct Master { Buffer values; size_t bandwidth, fold; };
 struct Normalization {
     size_t bandwidth, fold, orders, side, xThreads;
     id<MTLCommandQueue> queue;
-    Pipeline assemble, yz, search, reduce, gather;
+    Pipeline assemble, yz, search, reduce, list, gather;
     Buffer roots, scale, spectrum, intermediate, maxima;
 };
 
@@ -238,7 +240,8 @@ Handle<Normalization> uploadNormalization(Plan* plan, const double* factors, siz
         MTLCompileOptions* options = [MTLCompileOptions new];
         options.preprocessorMacros = @{@"SIDE": @(side), @"PERIOD": @(period),
                                        @"BANDWIDTH": @(bw), @"FOLD": @(fold),
-                                       @"GROUPS_PER_PAIR": @(groupsPerPair)};
+                                       @"GROUPS_PER_PAIR": @(groupsPerPair),
+                                       @"CANDIDATES": @(peakCandidates)};
         NSError* error = nil;
         auto library = [gpu newLibraryWithSource:[NSString stringWithUTF8String:shaderSource]
                                          options:options error:&error];
@@ -250,8 +253,9 @@ Handle<Normalization> uploadNormalization(Plan* plan, const double* factors, siz
         n->yz = compile(library, @"inverseYZ", fftThreads(side));
         n->search = compile(library, @"searchPairs", xThreads);
         n->reduce = compile(library, @"reducePeaks", 256);
+        n->list = compile(library, @"listCandidates", xThreads);
         n->gather = compile(library, @"gatherNeighbors", xThreads);
-        if (!n->assemble || !n->yz || !n->search || !n->reduce || !n->gather) return {};
+        if (!n->assemble || !n->yz || !n->search || !n->reduce || !n->list || !n->gather) return {};
 
         n->spectrum = allocate(orders * side * side * sizeof(Complex), MTLResourceStorageModePrivate);
         n->intermediate = allocate(orders * rows * sizeof(Complex), MTLResourceStorageModePrivate);
@@ -295,6 +299,9 @@ bool submit(Plan* plan, const Wigner* wigner, const Master* master, const Normal
             }
         }
 
+        auto& result = *static_cast<Result*>(plan->result.contents);
+        result.pairCount = result.candidates = 0;
+
         auto command = [n->queue commandBuffer];
         auto encoder = [command computeCommandEncoder];
         if (!encoder) return false;
@@ -319,6 +326,8 @@ bool submit(Plan* plan, const Wigner* wigner, const Master* master, const Normal
         dispatch(n->search, {n->spectrum, n->scale, n->roots, n->maxima},
                  n->xThreads, MTLSizeMake((rows + 1) / 2, 1, 1));
         dispatch(n->reduce, {n->maxima, plan->result}, 256, MTLSizeMake(1, 1, 1));
+        dispatch(n->list, {n->spectrum, n->scale, n->roots, plan->result},
+                 n->xThreads, MTLSizeMake(peakCandidates, 1, 1));
         dispatch(n->gather, {n->spectrum, n->scale, n->roots, plan->result},
                  n->xThreads, MTLSizeMake(9, 1, 1));
         [encoder endEncoding];
@@ -355,19 +364,22 @@ const Peak* wait(Plan* plan) {
             return nullptr;
         auto& peak = plan->peak;
         peak.maximum = {int(best.key), best.value};
+        // Leave the list empty for blank patterns. Too many close row pairs
+        // also mean too many candidates to rank individually.
+        if (!(best.value > 0)) peak.candidates = 0;
+        else if (!result.pairCount) peak.candidates = 1;
+        else if (result.pairCount > peakCandidates) peak.candidates = peakCandidates + 1;
+        else peak.candidates = int(std::min<uint32_t>(result.candidates, peakCandidates + 1));
+        if (peak.candidates > 1 && peak.candidates <= peakCandidates) {
+            std::copy_n(result.keys, peak.candidates, peak.keys);
+            const int first = *std::min_element(peak.keys, peak.keys + peak.candidates);
+            peak.maximum = {first, result.neighbors[13]}; // See gatherNeighbors.
+        }
         for (size_t i = 0; i < 27; ++i) {
             if (!std::isfinite(result.neighbors[i])) return nullptr;
             peak.neighbors[i] = result.neighbors[i];
         }
 
-        // The two largest samples suffice to detect a close call. Ask
-        // batchPeak for a complete FFTW search rather than risk dropping
-        // any contender from a truncated list. Flat inputs stay blank.
-        constexpr float margin = 1e-5f;
-        if (best.value == 0 && best.second == 0) peak.candidates = 0;
-        else if (best.value <= 0 || best.second >= best.value * (1 - margin))
-            peak.candidates = peakCandidates + 1;
-        else peak.candidates = 1;
         if (runtimeOptions().gpuDebug) {
             static std::once_flag once;
             std::call_once(once, [] {

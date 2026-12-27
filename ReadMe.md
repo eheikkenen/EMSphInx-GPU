@@ -94,10 +94,11 @@ The Metal CLI and desktop app enable GPU search by default. Use a normalized
 scan with refinement enabled (`normed = .TRUE.` and `refine = .TRUE.`).
 Metal assembles the spectrum and runs inverse FFTs in single precision.
 It combines the final FFT with peak selection, then recomputes the rows
-needed for the winning peak's 27 samples. The CPU computes pattern harmonics
-in double precision by default, repeats ambiguous searches in double
-precision and refines the orientation and score in double precision. The
-rotation grid stays unchanged.
+needed for the winning peak's 27 samples. As on CUDA, points too close to
+rank are listed and compared again in double precision. The CPU computes
+pattern harmonics in double precision by default, settles these close calls
+and refines the orientation and score in double precision. The rotation grid
+stays unchanged.
 
 Look for `GPU cross-correlation assembly path active (Metal)` after the first
 successful search. The profile reports `GPU batch searches` across all phases
@@ -204,6 +205,7 @@ and explicit batch sizes still come from the namelist.
 - `EMSPHINX_GPU_NORM_FAST` (default: `1`): set `0` to disable fast normalized-correlation GPU path.
 - `EMSPHINX_GPU_SINGLE` (default: `1`): the grouped GPU search runs in single precision when refinement is on. It only picks where refinement starts, and points too close to rank are compared again in double precision. Refinement and scores always use double precision. Set `0` to search in double precision. Metal builds use FFTW for that search.
 - `EMSPHINX_PROFILE_STAGES` (default: `0`): set `1` to print stage timing summary.
+- `EMSPHINX_MEMORY_GB`: memory that full CPU searches may use, by default 80% of the installed memory. Each thread needs its own rotation grid, about 5.5 GB per phase at bandwidth 384. If they do not all fit, the indexer uses fewer threads and prints a warning. Set `0` to remove the limit. Scans that search on the GPU keep all their threads, but a Metal scan at bandwidth 384 still peaked at 14.5 GiB.
 
 ### Performance and debugging
 

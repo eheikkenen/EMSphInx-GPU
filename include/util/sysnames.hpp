@@ -100,6 +100,13 @@ inline std::string getWindowsDataDir(int id) {
 	return buildFolder(path);
 }
 
+// Installed memory in bytes, or 0 if it is unknown.
+inline double physicalMemory() {
+	MEMORYSTATUSEX status{};
+	status.dwLength = sizeof(status);
+	return GlobalMemoryStatusEx(&status) ? double(status.ullTotalPhys) : 0;
+}
+
 inline std::string getSharedDataDir() { return getWindowsDataDir(CSIDL_COMMON_APPDATA); }
 inline std::string getUserDataDir() { return getWindowsDataDir(CSIDL_LOCAL_APPDATA); }
 
@@ -128,6 +135,12 @@ inline std::string getComputerName() {
 	char name[256]{};
 	if(gethostname(name, sizeof(name) - 1)) throw std::runtime_error("gethostname failed");
 	return name;
+}
+
+// Installed memory in bytes, or 0 if it is unknown.
+inline double physicalMemory() {
+	const double pages = double(sysconf(_SC_PHYS_PAGES)), size = double(sysconf(_SC_PAGESIZE));
+	return pages > 0 && size > 0 ? pages * size : 0;
 }
 
 inline std::string getUserDataDir() {

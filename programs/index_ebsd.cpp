@@ -109,6 +109,13 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 	std::cout << "\tSide Length          : " << idxData.gridSide << '\n';
 	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
 	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
+	if(idxData.droppedThreads) {
+		const auto precision = std::cerr.precision();
+		std::cerr << "warning: using " << idxData.threadCount << " of " << idxData.threadCount + idxData.droppedThreads
+		          << " threads because each CPU search needs " << std::fixed << std::setprecision(1) << idxData.searchGigabytes
+		          << " GB. Set EMSPHINX_MEMORY_GB to change the memory limit.\n"
+		          << std::defaultfloat << std::setprecision(precision);
+	}
 	std::cout << "\tBatch Size           : " << idxData.batchSize << '\n';
 	std::cout << std::endl;
 }

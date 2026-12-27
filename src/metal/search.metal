@@ -8,6 +8,9 @@ constant uint rows = height * SIDE;
 constant uint pairs = (rows + 1) / 2;
 constant uint pitch = (BANDWIDTH + 31) / 32 * 32;
 
+// Matches the CUDA search, which lists close calls in the same way.
+constant float margin = 1e-5f;
+
 // Assemble just the active orders. The table layout is [order][degree][k],
 // with zeroes for k > degree. Adjacent lanes write adjacent k frequencies.
 kernel void assemble(device const float2* master [[buffer(0)]],
@@ -177,12 +180,24 @@ kernel void searchPairs(device const float2* input [[buffer(0)]],
     if (!lane) partials[pair * GROUPS_PER_PAIR + group] = result;
 }
 
-// Only a peak and its neighborhood leave the shared GPU workspace.
+// Only a peak, its neighborhood and any close calls leave the shared GPU
+// workspace. The host clears both counters, which may exceed their lists.
 struct Result {
     Best best;
     float neighbors[27];
+    atomic_uint pairCount, candidates;
+    uint closePairs[CANDIDATES], keys[CANDIDATES];
 };
 
+// At beta = 0 and pi only the sum or difference of alpha and gamma matters,
+// so every row of the slice repeats the rotations in its first row.
+inline bool repeatsRotation(uint row) {
+    const uint k = row / SIDE;
+    return (k == 0 || 2 * k == SIDE) && row % SIDE;
+}
+
+// Find the maximum. If the runner-up is within the margin, also list the
+// row pairs that listCandidates has to transform again.
 kernel void reducePeaks(device const Best* partials [[buffer(0)]],
                         device Result* result [[buffer(1)]],
                         uint t [[thread_index_in_threadgroup]],
@@ -194,13 +209,54 @@ kernel void reducePeaks(device const Best* partials [[buffer(0)]],
     top = reduceBest(top, lane);
     if (!lane) winners[group] = top;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (group) return;
-    top = reduceBest(lane < 8 ? winners[lane] : Best{-INFINITY, -INFINITY, 0}, lane);
-    if (!lane) result->best = top;
+    if (!group) {
+        top = reduceBest(lane < 8 ? winners[lane] : Best{-INFINITY, -INFINITY, 0}, lane);
+        if (!lane) winners[0] = result->best = top;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    top = winners[0];
+    const float limit = top.value - margin * top.value;
+    if (top.value <= 0 || top.second < limit) return;
+    for (uint i = t; i < pairs * GROUPS_PER_PAIR; i += 256) {
+        if (partials[i].value < limit) continue;
+        const uint pair = i / GROUPS_PER_PAIR;
+        bool listed = repeatsRotation(2 * pair) && repeatsRotation(2 * pair + 1);
+        for (uint j = pair * GROUPS_PER_PAIR; j < i; ++j) listed |= partials[j].value >= limit;
+        if (listed) continue;
+        const uint slot = atomic_fetch_add_explicit(&result->pairCount, 1, memory_order_relaxed);
+        if (slot < CANDIDATES) result->closePairs[slot] = pair;
+    }
+}
+
+// List every rotation that rounding could have ranked below the maximum.
+// Each threadgroup handles one of the listed row pairs, if there are any.
+kernel void listCandidates(device const float2* input [[buffer(0)]],
+                           device const float2* scale [[buffer(1)]],
+                           constant float2* roots [[buffer(2)]],
+                           device Result* result [[buffer(3)]],
+                           uint t [[thread_index_in_threadgroup]],
+                           uint width [[threads_per_threadgroup]],
+                           uint slot [[threadgroup_position_in_grid]]) {
+    if (slot >= atomic_load_explicit(&result->pairCount, memory_order_relaxed)) return;
+    const uint pair = result->closePairs[slot];
+    const float limit = result->best.value - margin * result->best.value;
+    threadgroup float2 a[PERIOD], b[PERIOD];
+    threadgroup float2* values = inverseX(input, roots, pair, t, width, a, b);
+    for (uint x = t; x < PERIOD; x += width) {
+        const float2 v = values[x] * scale[pair * PERIOD + x];
+        for (uint i = 0; i < 2; ++i) {
+            const uint row = 2 * pair + i;
+            if (row >= rows || v[i] < limit || repeatsRotation(row)) continue;
+            const uint n = atomic_fetch_add_explicit(&result->candidates, 1, memory_order_relaxed);
+            if (n < CANDIDATES) result->keys[n] = row * SIDE + x;
+        }
+    }
 }
 
 // Recompute the nine rows through the 3x3x3 neighborhood. Each threadgroup
 // repeats one paired transform and keeps three samples from the desired row.
+// Exact ties go to the first candidate, so center close calls there.
 kernel void gatherNeighbors(device const float2* input [[buffer(0)]],
                             device const float2* scale [[buffer(1)]],
                             constant float2* roots [[buffer(2)]],
@@ -208,7 +264,15 @@ kernel void gatherNeighbors(device const float2* input [[buffer(0)]],
                             uint t [[thread_index_in_threadgroup]],
                             uint width [[threads_per_threadgroup]],
                             uint line [[threadgroup_position_in_grid]]) {
-    const uint row = result->best.key / SIDE, col = result->best.key % SIDE;
+    uint key = result->best.key;
+    const uint count = atomic_load_explicit(&result->candidates, memory_order_relaxed);
+    const bool complete = atomic_load_explicit(&result->pairCount, memory_order_relaxed) <= CANDIDATES &&
+                          count <= CANDIDATES;
+    if (complete && count > 1) {
+        key = result->keys[0];
+        for (uint i = 1; i < count; ++i) key = min(key, result->keys[i]);
+    }
+    const uint row = key / SIDE, col = key % SIDE;
     // Reflect across the Euler pole on the original grid before reducing X.
     uint z = (row / SIDE + SIDE - 1 + line / 3) % SIDE;
     const uint shift = z >= height ? SIDE / 2 : 0;

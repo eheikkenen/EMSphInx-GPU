@@ -456,6 +456,65 @@ namespace emsphinx {
 			return true;
 		}
 
+		// A single-precision search lists the points it cannot rank. Exact copies
+		// of a rotation must settle on the same one regardless of their order, the
+		// platform and which of them the search picked. This needs no device.
+		bool testSymmetricCopies(std::ostream& os) {
+			struct Probe : NormalizedCorrelator<double> {
+				using NormalizedCorrelator<double>::NormalizedCorrelator;
+				using Correlator<double>::getXC;
+			};
+			constexpr size_t bw = 16, side = 32, fold = 4;
+			std::mt19937_64 gen(11);
+			std::uniform_real_distribution<double> dist(-1, 1);
+			std::vector<std::complex<double>> flm(bw * bw), flm2(bw * bw), mlm(bw * bw), gln(bw * bw);
+			for(size_t m = 0; m < bw; m += fold) for(size_t j = m; j < bw; ++j)
+				if((m + j) % 2 == 0) flm[m * bw + j] = dist(gen);//two fold axes normal to z
+			flm2[0] = mlm[0] = std::sqrt(4 * emsphinx::Constants<double>::pi);
+			flm2[2] = mlm[2] = 0.15;
+			Probe phase(bw, flm.data(), flm2.data(), true, fold, mlm.data(), side);
+			for(int trial = 0; trial < 8; ++trial) {
+				for(size_t m = 0; m < bw; ++m) for(size_t j = m; j < bw; ++j)
+					gln[m * bw + j] = std::complex<double>(dist(gen), m ? dist(gen) : 0);
+				double reference[3], angles[3], expected[3];
+				phase.correlate(gln.data(), reference, false);
+				const auto& grid = phase.getXC();
+				const auto& scale = phase.ncLut->rDen;
+				double best = 0;
+				for(size_t i = 0; i < grid.size(); ++i) best = std::max(best, grid[i] * scale[i]);
+				std::vector<int> copies;
+				for(size_t i = 0; i < grid.size(); ++i)
+					if(i % side < side / fold && grid[i] * scale[i] > best * (1 - 1e-12)) copies.push_back(int(i));
+				if(copies.size() != 2) {
+					os << "Expected two copies of the best rotation, found " << copies.size() << '\n';
+					return false;
+				}
+				size_t center[3];
+				detail::extractInds(copies[0], side, center);
+				accelerator::Peak peak{};
+				for(size_t i = 0; i < 27; ++i) {
+					const size_t j = detail::neighborhoodIndex(center, side, 1, i / 9, i / 3 % 3, i % 3);
+					peak.neighbors[i] = grid[j] * scale[j];
+				}
+				peak.candidates = 2;
+				phase.interpolatePeak(copies[0], peak.neighbors, expected);
+				for(int order = 0; order < 4; ++order) {
+					peak.maximum = {copies[order / 2], best};
+					peak.keys[0] = copies[order % 2];
+					peak.keys[1] = copies[1 - order % 2];
+					// Only the samples around the reported peak are available.
+					auto input = peak;
+					if(order / 2) std::fill_n(input.neighbors, 27, 0.0);
+					phase.batchPeak(input, gln.data(), angles);
+					if(!std::equal(angles, angles + 3, expected, [](double a, double b) { return std::abs(a - b) < 1e-9; })) {
+						os << "Tied rotations did not settle on the first copy\n";
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+
 		// Mixed fourth-degree terms in the interpolation must retain their
 		// squared factor. Reflecting any axis must leave the peak score intact.
 		template <typename Real>
@@ -801,7 +860,7 @@ namespace emsphinx {
 		//@param os: location to write errors
 		//@return  : true / false if the tests pass/fail
 		template <typename Real> bool runTests(std::ostream& os) {
-			if(!testPolarNeighborhood(os) || !testInterpolatedScore<Real>(os) ||
+			if(!testPolarNeighborhood(os) || !testSymmetricCopies(os) || !testInterpolatedScore<Real>(os) ||
 			   !testGridSelection<Real>(os) || !testCorrelationDerivatives<Real>(os) ||
 			   !testRefinementKernels<Real>(os) || !testRefinementSteps<Real>(os)) return false;
 			//build tolerance and sizes
