@@ -102,6 +102,7 @@ namespace emsphinx {
 			std::vector<xtal::OrientationMap<Real>> om;
 			Geometry<Real> geom;
 			size_t numIdx, numPatWork, threadCount, batchSize, gridSide;
+			std::uintptr_t workerMask;
 
 		private:
 			const Namelist namelist;
@@ -185,10 +186,12 @@ namespace emsphinx {
 			geom.flipPattern(pat->flipY());
 
 			//determine threading / batch values
-			threadCount = nml.nThread == 0 ? ThreadPool::Concurrency() : nml.nThread;
-			if constexpr(accelerator::supported<Real>) {
-				if(!nml.nThread) {
-					threadCount = accelerator::workerCount(threadCount, numIdx, gridSide, phases.size());
+			const auto placement = WorkerPlacement::detect();
+			threadCount = nml.nThread;
+			if(!threadCount) {
+				threadCount = placement.cores ? placement.cores : ThreadPool::Concurrency();
+				if constexpr(accelerator::supported<Real>) {
+					threadCount = accelerator::workerCount(threadCount, numIdx, gridSide, phases.size(), placement.cores);
 				}
 			}
 			batchSize = nml.batchSize ? size_t(nml.batchSize) : Indexer<Real>::BatchEstimate(nml.bw, threadCount, numIdx);
@@ -262,6 +265,7 @@ namespace emsphinx {
 			// Each worker owns a transform workspace. Skip workers that cannot
 			// receive even one batch, including when a large batch was specified.
 			if(!nml.nThread && numPatWork) threadCount = std::min(threadCount, 1 + (numPatWork - 1) / batchSize);
+			workerMask = placement.maskFor(threadCount);
 			indexers.reserve(threadCount);
 			checkStop();
 			indexers.push_back(std::make_unique<Indexer<Real>>(nml.bw, std::move(prc), std::move(prj), corrs));
@@ -281,7 +285,7 @@ namespace emsphinx {
 			// PatternFile advances its read cursor. Restarting requires a fresh scan.
 			if(!pending) throw std::logic_error("indexing run already started");
 			auto output = std::move(pending); // Clean up on all exits, including cancellation.
-			const detail::BatchSchedule schedule{threadCount, numPatWork, batchSize, numIdx};
+			const detail::BatchSchedule schedule{threadCount, numPatWork, batchSize, numIdx, workerMask};
 			auto work = [this, &options](size_t id, size_t count) {
 				switch(pat->pixelType()) {
 					case PatternFile::Bits::U8:  return indexBatch<uint8_t>(id, count, options);

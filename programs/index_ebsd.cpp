@@ -107,6 +107,8 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 	std::cout << "\tSide Length          : " << idxData.gridSide << '\n';
 	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
 	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
+	if(idxData.workerMask)
+		std::cout << "\tWorker CPU mask      : 0x" << std::hex << idxData.workerMask << std::dec << '\n';
 	std::cout << "\tBatch Size           : " << idxData.batchSize << '\n';
 	std::cout << std::endl;
 }

@@ -335,7 +335,7 @@ EbsdSummaryPanel::EbsdSummaryPanel( wxWindow* parent, wxWindowID id, const wxPoi
 	m_propBw       = m_propGrid->AppendIn(m_propIdxPrm  , new wxUIntProperty       ( wxT("bw"                 ), wxPG_LABEL      ) );
 	m_propNrm      = m_propGrid->AppendIn(m_propIdxPrm  , new wxBoolProperty       ( wxT("normed"             ), wxPG_LABEL      ) );
 	m_propRef      = m_propGrid->AppendIn(m_propIdxPrm  , new wxBoolProperty       ( wxT("refine"             ), wxPG_LABEL      ) );
-	m_propThd      = m_propGrid->AppendIn(m_propIdxPrm  , new wxUIntProperty       ( wxT("nthread"            ), wxPG_LABEL      ) );
+	m_propThd      = m_propGrid->AppendIn(m_propIdxPrm  , new wxUIntProperty       ( wxT("nthread (0 = auto)" ), wxT("nthread")  ) );
 	m_propBatSz    = m_propGrid->AppendIn(m_propIdxPrm  , new wxUIntProperty       ( wxT("batchsize"          ), wxPG_LABEL      ) );
 
 	//build output data

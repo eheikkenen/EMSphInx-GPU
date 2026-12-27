@@ -45,7 +45,7 @@ struct Peak {
 };
 
 Handle<Plan> makePlan(int side, int half);
-size_t workerCount(size_t concurrency, size_t patterns, size_t side, size_t phases);
+size_t workerCount(size_t concurrency, size_t patterns, size_t side, size_t phases, size_t physicalCores = 0);
 Handle<Wigner> uploadWigner(const double* table, size_t bandwidth);
 Handle<Master> uploadMaster(Plan*, const Wigner*, const std::complex<double>* coefficients,
                             size_t bandwidth, size_t fold, bool precomputed);

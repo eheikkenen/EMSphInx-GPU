@@ -173,8 +173,21 @@ and explicit batch sizes still come from the namelist.
 
 ### Performance and debugging
 
-With double-precision CUDA correlation and cuFFT, `nthread=0` estimates
-a worker limit from CPU concurrency, scan size and available GPU memory.
+Set `nthread=0` for automatic worker selection in IndexEBSD and the desktop
+app. The scan size and available batches limit the worker count. CUDA
+correlation with cuFFT also accounts for available GPU memory. A positive
+`nthread` requests that exact number of workers.
+
+On Windows, automatic selection starts with the physical cores available
+to the process. When the workers fit on those cores, Windows can schedule
+the indexing threads across one logical processor per core. Other threads
+in the app retain their usual scheduling. A count above the physical core
+count leaves all allowed processors available. If topology information is
+unavailable, a process has a CPU Set policy, or the machine has multiple
+processor groups, the existing concurrency estimate and system scheduling
+apply. The CLI reports the worker count and any requested CPU mask. The
+desktop app shows the count during indexing.
+
 The namelist's `batchsize` controls how many patterns a worker receives.
 Each worker can issue multiple GPU launches per batch. Automatic batches
 on normalized single-phase scans are rounded down to whole GPU groups

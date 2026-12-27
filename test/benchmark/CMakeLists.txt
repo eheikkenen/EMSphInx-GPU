@@ -16,6 +16,7 @@ add_test(NAME TestCompareEBSD COMMAND ${CMAKE_COMMAND}
 # Run the real CLI in an isolated directory. Resolve all executables through
 # their targets so this also works with Visual Studio configuration folders.
 function(add_index_test name gpu limit)
+    set(autoThreads "${ARGV3}")
     set(work "${CMAKE_CURRENT_BINARY_DIR}/work/${name}")
     file(MAKE_DIRECTORY "${work}/input data")
     configure_file("${PROJECT_SOURCE_DIR}/data/Ni {20kV 75.7deg}.sht"
@@ -24,16 +25,18 @@ function(add_index_test name gpu limit)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND}
         "-Dfixtures=$<TARGET_FILE:ebsd_fixtures>" "-Dindexer=$<TARGET_FILE:IndexEBSD>"
         "-Dcompare=$<TARGET_FILE:compare_ebsd>" "-Dgpu=${gpu}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/index.cmake" WORKING_DIRECTORY "${work}")
+        "-DautoThreads=${autoThreads}" -P "${CMAKE_CURRENT_SOURCE_DIR}/index.cmake" WORKING_DIRECTORY "${work}")
     set_tests_properties(${name} PROPERTIES ENVIRONMENT
         "EMSPHINX_FFTW_CACHE_DIR=${work}/cache;EMSPHINX_USE_CUFFT=${gpu};EMSPHINX_GPU_COMPUTE=${gpu};EMSPHINX_GPU_DEBUG=${gpu};EMSPHINX_MIXED_SHT=0;EMSPHINX_GRID_SIDE=0;EMSPHINX_GPU_BACKPROJECT=0;EMSPHINX_REFINE_CPU=${limit};EMSPHINX_REFINE_TABLE=0")
 endfunction()
 
 add_index_test(TestIndexEBSD 0 auto)
+add_index_test(TestIndexEBSDAuto 0 auto ON)
 if(TARGET emsphinx_refine)
     add_index_test(TestIndexEBSDPortable 0 portable)
     add_index_test(TestIndexEBSDAVX2Limit 0 avx2)
 endif()
 if(TARGET emsphinx_cuda)
     add_index_test(TestIndexEBSDCUDA 1 auto)
+    add_index_test(TestIndexEBSDCUDAAuto 1 auto ON)
 endif()

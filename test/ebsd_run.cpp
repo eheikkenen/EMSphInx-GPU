@@ -1,6 +1,9 @@
 #include "modality/ebsd/run.hpp"
 #include <iostream>
 #include <string>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 using namespace emsphinx::ebsd;
 using namespace std::chrono_literals;
@@ -20,6 +23,38 @@ void expectFailure(const char* message, Function run) {
 		throw;
 	}
 	throw std::runtime_error("expected an exception");
+}
+
+void testWorkerPlacement() {
+	emsphinx::WorkerPlacement plan;
+	require(plan.maskFor(2) == 0, "unknown topology must leave scheduling alone");
+	// The permitted processors need not be consecutive, nor the first
+	// siblings on their cores. The last core is outside the process mask.
+	plan.addCore(0x11, 0x36);
+	plan.addCore(0x22, 0x36);
+	plan.addCore(0x44, 0x36);
+	plan.addCore(0x88, 0x36);
+	require(plan.cores == 3 && plan.maskFor(3) == 0x16, "wrong eligible core set");
+	require(plan.maskFor(2) == 0x16, "workers should be free to move between cores");
+	require(!plan.maskFor(1) && !plan.maskFor(4), "serial or oversubscribed run was restricted");
+
+#ifdef _WIN32
+	const auto actual = emsphinx::WorkerPlacement::detect();
+	const auto mask = actual.maskFor(2);
+	if(!mask) return; // No eligible SMT siblings on this system.
+	auto affinity = [] {
+		GROUP_AFFINITY group{};
+		require(GetThreadGroupAffinity(GetCurrentThread(), &group) != 0, "cannot query worker affinity");
+		return group.Mask;
+	};
+	const auto caller = affinity();
+	require((caller & mask) == mask, "placement includes an unavailable CPU");
+	detail::runBatches({2, 4, 1, 4, mask}, {}, [&](size_t, size_t count) {
+		require(affinity() == mask, "indexing worker did not use the selected cores");
+		return count;
+	}, [](auto...) {});
+	require(affinity() == caller, "worker placement leaked to the calling thread");
+#endif
 }
 
 void testSchedule() {
@@ -130,6 +165,7 @@ void testFailure() {
 
 int main() {
 	try {
+		testWorkerPlacement();
 		testSchedule();
 		testStop();
 		testProgress();

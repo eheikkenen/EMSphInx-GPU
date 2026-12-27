@@ -6,11 +6,23 @@ endif()
 # A previous success must never mask a missing output.
 set(outputs "indexed scan.h5" "indexed scan.ang" ipf.png quality.png)
 file(REMOVE ${outputs})
-execute_process(COMMAND "${indexer}" index.nml RESULT_VARIABLE status
+set(input index.nml)
+if(autoThreads)
+    # Force a single batch so the automatic worker limit is deterministic.
+    file(READ index.nml settings)
+    string(REGEX REPLACE "nthread *= *[0-9]+" "nthread = 0" settings "${settings}")
+    string(REGEX REPLACE "batchsize *= *[0-9]+" "batchsize = 6" settings "${settings}")
+    set(input auto.nml)
+    file(WRITE "${input}" "${settings}")
+endif()
+execute_process(COMMAND "${indexer}" "${input}" RESULT_VARIABLE status
                 OUTPUT_VARIABLE log ERROR_VARIABLE errors)
 file(WRITE index.log "${log}\n${errors}")
 if(NOT status STREQUAL "0" OR NOT log MATCHES "Pattern SHT precision *: double")
     message(FATAL_ERROR "Double-precision indexing failed (${status})\n${log}\n${errors}")
+endif()
+if(autoThreads AND NOT log MATCHES "Thread Count *: 1[\r\n]")
+    message(FATAL_ERROR "Expected a single worker for a single batch\n${log}")
 endif()
 if(NOT log MATCHES "CPU refinement *: (portable|AVX2|AVX-512)" OR
    ("$ENV{EMSPHINX_REFINE_CPU}" STREQUAL "portable" AND NOT log MATCHES "CPU refinement *: portable") OR
