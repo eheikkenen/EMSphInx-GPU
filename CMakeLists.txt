@@ -186,6 +186,11 @@ configure_file("${shtfile_SOURCE_DIR}/sht_file.in.hpp" "${shtfile_BINARY_DIR}/sh
 
 add_library(emsphinx_runtime INTERFACE)
 target_link_libraries(emsphinx_runtime INTERFACE emsphinx_headers)
+if(WIN32)
+	add_library(emsphinx_workers STATIC src/windows_workers.cpp)
+	target_link_libraries(emsphinx_workers PRIVATE emsphinx_headers)
+	target_link_libraries(emsphinx_runtime INTERFACE emsphinx_workers)
+endif()
 if(EMSPHINX_ENABLE_KOKKOS)
 	include(depends/Kokkos.cmake)
 endif()

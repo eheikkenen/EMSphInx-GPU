@@ -8,6 +8,7 @@
 #include <exception>
 #include <functional>
 #include <stdexcept>
+#include "portability/worker_placement.hpp"
 #include "util/threadpool.hpp"
 
 namespace emsphinx::ebsd {
@@ -70,6 +71,7 @@ struct SearchMemory {
 
 struct BatchSchedule {
 	size_t workers, patterns, batchSize, selected;
+	std::uintptr_t workerMask = 0;
 };
 
 // Each worker claims a batch only when ready. Keep the number of queued
@@ -91,6 +93,7 @@ RunResult runBatches(BatchSchedule schedule, const RunOptions& options, Work wor
 	std::exception_ptr failure;
 	auto worker = [&](size_t id) {
 		try {
+			WorkerPlacement::apply(schedule.workerMask);
 			while(!failed.load() && !options.cancelled()) {
 				const size_t batch = next.fetch_add(1);
 				if(batch >= batches) break;

@@ -47,7 +47,7 @@ Handle<Plan> makePlan(int side, int half) {
 	return Handle<Plan>(new Plan(side, half));
 }
 
-size_t workerCount(size_t concurrency, size_t patterns, size_t side, size_t phases) {
+size_t workerCount(size_t concurrency, size_t patterns, size_t side, size_t phases, size_t physicalCores) {
 	size_t freeBytes, totalBytes;
 	if(!useAssembly() || cudaMemGetInfo(&freeBytes, &totalBytes) != cudaSuccess) return concurrency;
 	// Budget a spectrum, real output and workspace per phase. Reserve a
@@ -55,7 +55,9 @@ size_t workerCount(size_t concurrency, size_t patterns, size_t side, size_t phas
 	const size_t cells = side * side * (side / 2 + 1);
 	const size_t perWorker = cells * sizeof(double) * 4 * phases;
 	const size_t memoryLimit = (freeBytes - freeBytes / 4) / perWorker;
-	return std::max<size_t>(1, std::min({patterns, (concurrency + 1) / 2, memoryLimit}));
+	// Only estimate two hardware threads per core when topology is unknown.
+	const size_t cpuLimit = physicalCores ? physicalCores : (concurrency + 1) / 2;
+	return std::max<size_t>(1, std::min({patterns, cpuLimit, memoryLimit}));
 }
 
 template<class T, class U>

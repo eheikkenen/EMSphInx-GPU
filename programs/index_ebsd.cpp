@@ -116,6 +116,8 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 		          << " GB. Set EMSPHINX_MEMORY_GB to change the memory limit.\n"
 		          << std::defaultfloat << std::setprecision(precision);
 	}
+	if(idxData.workerMask)
+		std::cout << "\tWorker CPU mask      : 0x" << std::hex << idxData.workerMask << std::dec << '\n';
 	std::cout << "\tBatch Size           : " << idxData.batchSize << '\n';
 	std::cout << std::endl;
 }

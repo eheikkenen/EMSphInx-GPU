@@ -104,6 +104,7 @@ namespace emsphinx {
 			size_t numIdx, numPatWork, threadCount, batchSize, gridSide;
 			size_t droppedThreads = 0;//workers left out to fit the CPU searches in memory
 			double searchGigabytes = 0;//memory for each worker's CPU search
+			std::uintptr_t workerMask;
 
 		private:
 			const Namelist namelist;
@@ -187,10 +188,12 @@ namespace emsphinx {
 			geom.flipPattern(pat->flipY());
 
 			//determine threading / batch values
-			threadCount = nml.nThread == 0 ? ThreadPool::Concurrency() : nml.nThread;
-			if constexpr(accelerator::supportsScalar<Real>) {
-				if(!nml.nThread) {
-					threadCount = accelerator::workerCount(threadCount, numIdx, gridSide, phases.size());
+			const auto placement = WorkerPlacement::detect();
+			threadCount = nml.nThread;
+			if(!threadCount) {
+				threadCount = placement.cores ? placement.cores : ThreadPool::Concurrency();
+				if constexpr(accelerator::supportsScalar<Real>) {
+					threadCount = accelerator::workerCount(threadCount, numIdx, gridSide, phases.size(), placement.cores);
 				}
 			}
 			batchSize = nml.batchSize ? size_t(nml.batchSize) : Indexer<Real>::BatchEstimate(nml.bw, threadCount, numIdx);
@@ -276,6 +279,7 @@ namespace emsphinx {
 				searchGigabytes = memory.worker / 1e9;
 				threadCount = fit;
 			}
+			workerMask = placement.maskFor(threadCount);
 			indexers.reserve(threadCount);
 			checkStop();
 			indexers.push_back(std::make_unique<Indexer<Real>>(nml.bw, std::move(prc), std::move(prj), corrs));
@@ -295,7 +299,7 @@ namespace emsphinx {
 			// PatternFile advances its read cursor. Restarting requires a fresh scan.
 			if(!pending) throw std::logic_error("indexing run already started");
 			auto output = std::move(pending); // Clean up on all exits, including cancellation.
-			const detail::BatchSchedule schedule{threadCount, numPatWork, batchSize, numIdx};
+			const detail::BatchSchedule schedule{threadCount, numPatWork, batchSize, numIdx, workerMask};
 			auto work = [this, &options](size_t id, size_t count) {
 				switch(pat->pixelType()) {
 					case PatternFile::Bits::U8:  return indexBatch<uint8_t>(id, count, options);

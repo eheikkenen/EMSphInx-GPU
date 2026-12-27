@@ -871,8 +871,9 @@ void IndexingFrame::startIdx() {
 			} else {
 				text << "estimating time remaining";
 			}
-			text << " (" << std::fixed << std::setprecision(2) << progress.rate() << " pat/s)";
-			if(scan.droppedThreads) text << ", limited to " << scan.threadCount << " threads by memory";
+			text << " (" << std::fixed << std::setprecision(2) << progress.rate() << " pat/s, "
+			     << scan.threadCount << (scan.threadCount == 1 ? " worker)" : " workers)");
+			if(scan.droppedThreads) text << ", limited by memory";
 			post(std::min(100, int(progress.fraction() * 100 + 0.5)), text.str());
 		};
 		return !scan.run(options).cancelled;

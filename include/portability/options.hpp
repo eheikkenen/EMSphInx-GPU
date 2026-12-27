@@ -97,7 +97,8 @@ private:
         if(!value || !*value) return -1;
         char* end = nullptr;
         const double limit = std::strtod(value, &end);
-        if(*end || !(limit >= 0)) throw std::invalid_argument("EMSPHINX_MEMORY_GB must be a nonnegative number");
+        if(*end || !std::isfinite(limit) || limit < 0)
+            throw std::invalid_argument("EMSPHINX_MEMORY_GB must be a finite nonnegative number");
         return limit;
     }
 

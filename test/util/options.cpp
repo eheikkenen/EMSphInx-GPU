@@ -41,7 +41,7 @@ int main() {
         env["EMSPHINX_MEMORY_GB"] = text;
         check(RuntimeOptions(lookup).memoryLimit == limit, "memory limit");
     }
-    for(const char* text : {"-1", "8GB", "nan"}) {
+    for(const char* text : {"-1", "8GB", "nan", "inf", "1e999"}) {
         env["EMSPHINX_MEMORY_GB"] = text;
         try {
             (void)RuntimeOptions(lookup);
