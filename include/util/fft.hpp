@@ -119,6 +119,11 @@ namespace fft {
 		                   T*     allocate (      size_t n     )          {return (T*) fftw_malloc(n * sizeof(T));}//allocate with fftw_malloc instead of new
 		                   void deallocate (T* p, size_t n     )          {            fftw_free  ((void*) p    );}//free with fftw_free instead of delete
 	};
+	// All instances use fftw_free, so storage may move between containers.
+	template<class T, class U>
+	constexpr bool operator==(const allocator<T>&, const allocator<U>&) noexcept { return true; }
+	template<class T, class U>
+	constexpr bool operator!=(const allocator<T>&, const allocator<U>&) noexcept { return false; }
 	template<class T> using vector = std::vector<T, allocator<T> >;//use fft::vector<T> instead of std::vector<T> to use fftw allocation
 
 	//templated helper to wrap a pair of forward/reverse transformations for real data

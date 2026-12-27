@@ -276,6 +276,10 @@ static bool testReadbackFallback() {
 #endif
 
 int main() {
+    // Metal retries discard large real and complex grids by swapping with an empty vector.
+    fft::vector<double> grid(8, 2.0);
+    fft::vector<double>().swap(grid);
+    if(grid.capacity() != 0) return 1;
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
     if(!testSharedQueue()) {
         std::cerr << "Shared FFT queue setup or peak comparison failed\n";
