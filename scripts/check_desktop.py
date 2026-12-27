@@ -16,19 +16,20 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def check_masters(database):
+def check_masters(database, corrected_titanium=False):
     for name in ("LICENSE", "README.md", "DatabaseConventions.md"):
         require((database / name).stat().st_size, f"Empty database notice {name}")
     # Hash paths and contents, sorted identically on Windows, Linux and macOS.
-    # This fingerprint corresponds to EMsoft-org/SHTdatabase at 7d41f76.
+    # Pin each complete set separately so a missing replacement fails validation.
     root = database / "EBSD"
     names = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.sht"))
     require(len(names) == 600, f"Expected 600 masters, found {len(names)}")
     digest = hashlib.sha256()
     for name in names:
         digest.update(name.encode() + b"\0" + hashlib.sha256((root / name).read_bytes()).digest())
-    require(digest.hexdigest() == "cf4f74cb484a5d01a99051cd87be2b2a97e300d6f91b7b3bca51b67b2ccecfbf",
-            "Bundled master files differ from the pinned database")
+    expected = ("f4cbfb86c4d98ced1b48b91dc3d5d2fa60a3fe8b680514405cee13ba99dafd00" if corrected_titanium else
+                "cf4f74cb484a5d01a99051cd87be2b2a97e300d6f91b7b3bca51b67b2ccecfbf")
+    require(digest.hexdigest() == expected, "Bundled master files differ from the selected database")
     print("Verified all 600 EBSD masters")
 
 
@@ -52,7 +53,7 @@ def check(args, work):
     if args.without_masters:
         require(not database.exists(), "Unexpected bundled database")
     else:
-        check_masters(database)
+        check_masters(database, args.corrected_titanium)
 
     # Run as an ordinary user with a fresh cache and no backend overrides.
     env = {k: v for k, v in os.environ.items()
@@ -96,7 +97,9 @@ if __name__ == "__main__":
     parser.add_argument("prefix", type=Path, help="directory containing bin, e.g. extracted/usr")
     parser.add_argument("--compare", type=Path, required=True, help="compare_ebsd test executable")
     parser.add_argument("--backend", choices=("CPU", "CUDA", "Metal"), required=True)
-    parser.add_argument("--without-masters", action="store_true", help="expect a build without SHTdatabase")
+    masters = parser.add_mutually_exclusive_group()
+    masters.add_argument("--without-masters", action="store_true", help="expect a build without SHTdatabase")
+    masters.add_argument("--corrected-titanium", action="store_true", help="expect both corrected 20 kV Ti masters")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         try:
