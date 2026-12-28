@@ -194,7 +194,7 @@ namespace emsphinx {
 			geom.cameraTilt(nml.thetac);
 			geom.cameraSize(nml.patDims[0], nml.patDims[1], nml.delta);
 			geom.setPatternCenter(nml.ven, nml.pctr);
-			geom.maskPattern(nml.circRad == 0);
+			geom.maskPattern(nml.circRad >= 0, nml.circRad);
 			geom.flipPattern(pat->flipY());
 
 			//determine threading / batch values

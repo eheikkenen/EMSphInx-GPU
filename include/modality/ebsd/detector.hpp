@@ -36,6 +36,7 @@
 #define _DETECTOR_H_
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <array>
 #include <string>
@@ -73,6 +74,7 @@ namespace emsphinx {
 			Real   cX  , cY  ;//x/y pattern center position relative to center of image (in pixels)
 			Real   sDst      ;//scintillator distance in microns
 			bool   circ      ;//true / false if a circular mask should/shouldn't be used
+			Real   maskRadius = Real(0.5);//fraction of the shorter side, preserved when rescaling
 			bool   flip      ;//true / false if the images are vertically flipped (image coordinate system / cartesian coordinat system) [origin top left/origin bottom left]
 
 			//@brief: construct an empty geometry
@@ -137,7 +139,11 @@ namespace emsphinx {
 
 			//@brief     : set if a circular mask should be used
 			//@param mask: true/false if a circular mask should/shouldn't be used
-			void maskPattern(const bool mask) {circ = mask;}
+			//@param radius: radius in detector pixels after cameraSize(), or zero for the inscribed circle
+			void maskPattern(const bool mask, const Real radius = 0) {
+				circ = mask;
+				maskRadius = radius > 0 ? radius / std::min(w, h) : Real(0.5);
+			}
 
 			//@brief         : set if detector images are vertically flipped
 			//@param flipVert: true/false detector images are/aren't vertically flipped
@@ -370,7 +376,7 @@ namespace emsphinx {
 			dTlt = -90;//detector directly above sample
 			dOmg = 0;//no detector rotation
 			cX = cY = 0;//no pattern center adjustment
-			circ = true ;//maximum procession angle -> circular patterns
+			maskPattern(true);//maximum procession angle -> circular patterns
 			flip = false;//we shouldn't need to flip the pattern
 			w = h = dim;//save effective detector size
 			sDst = 10000;//select an arbitrary detector distance (I've used a common working distance)
@@ -439,25 +445,48 @@ namespace emsphinx {
 			      Real Y = (cY + y / pY) / h + Real(0.5);
 
 			// check if we're inside the detector
-			if(std::signbit(X) || std::signbit(Y) || X > 1 || Y > 1) return false;//outside of frame
+			if(!(X >= 0 && X <= 1 && Y >= 0 && Y <= 1)) return false;//outside of frame
 			if(flp) Y = Real(1) - Y;
 
-			//check against circular mask if needed
+			// Allow for roundoff in the direction -> pixel conversion at exact pixel centers.
+			const Real tol = Real(8) * std::numeric_limits<Real>::epsilon() * std::max(w, h);
+			const Real radius = maskRadius * std::min(w, h);
 			if(circ) {
 				const Real dX = (X - Real(0.5)) * w;//horizontal distance from center in pixels
 				const Real dY = (Y - Real(0.5)) * h;//vertical distance from center in pixels
-				Real r = Real(std::min(w, h)) / 2;//radius of circular mask
-				if(pix != NULL) r -= Real(0.5);//the same border as below, pixels across the edge of the mask don't hold a pattern
-				if(r * r < dX * dX + dY * dY) return false;
+				const Real r = pix ? radius - Real(0.5) + tol : radius;
+				if(r < 0 || r * r < dX * dX + dY * dY) return false;
 			}
 
-			//if we made it this far we're in frame, compute relative contribution from neighboring pixels
-			//pixel centers are half a pixel inside the edges of the detector, so there is nothing to interpolate in the outer half pixel
-			if(pix != NULL) {
-				const Real i = X * w - Real(0.5);//position relative to the center of the first pixel
-				const Real j = Y * h - Real(0.5);
-				if(i < 0 || j < 0 || i > w - 1 || j > h - 1) return false;
-				pix->bilinearCoeff(i / std::max<size_t>(w - 1, 1), j / std::max<size_t>(h - 1, 1), w, h);
+			if(!pix) return true;
+			// Only interpolate between pixel centers. Clamp only the roundoff margin.
+			const Real i = X * w - Real(0.5), j = Y * h - Real(0.5);
+			if(i < -tol || j < -tol || i > w - 1 + tol || j > h - 1 + tol) return false;
+			pix->bilinearCoeff(std::clamp(i, Real(0), Real(w - 1)) / std::max<size_t>(w - 1, 1),
+			                   std::clamp(j, Real(0), Real(h - 1)) / std::max<size_t>(h - 1, 1), w, h);
+
+			// A diagonal neighbor can cross the circle even with a half-pixel inset.
+			// Redirect excluded reads too, since zero times a masked NaN is still NaN.
+			if(circ) {
+				Real sum = 0;
+				size_t valid = 0;
+				bool clipped = false;
+				for(size_t k = 0; k < 4; ++k) {
+					const Real dx = Real(pix->inds[k] % w) - Real(w - 1) / 2;
+					const Real dy = Real(pix->inds[k] / w) - Real(h - 1) / 2;
+					if(dx * dx + dy * dy > radius * radius) {
+						pix->wgts[k] = 0;
+						clipped = true;
+					} else {
+						valid = pix->inds[k];
+						sum += pix->wgts[k];
+					}
+				}
+				if(sum <= 0) return false;
+				if(clipped) for(size_t k = 0; k < 4; ++k) {
+					if(pix->wgts[k] == 0) pix->inds[k] = valid;
+					pix->wgts[k] /= sum;
+				}
 			}
 			return true;
 		}
@@ -645,6 +674,7 @@ namespace emsphinx {
 				}
 			}
 
+			if(iPts.empty()) throw std::runtime_error("no projection samples inside the detector window, check the mask and pattern center");
 			//accumulate solid angle sums
 			omgW = std::accumulate(omeg.cbegin(), omeg.cend(), Real(0));
 			omgS = 0;
