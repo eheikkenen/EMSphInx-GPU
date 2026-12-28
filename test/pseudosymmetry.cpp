@@ -2,6 +2,7 @@
 #include "portability/runtime.hpp"
 #include "idx/indexer.hpp"
 #include "idx/pseudosymmetry.hpp"
+#include "modality/ebsd/idx.hpp"
 #include "modality/ebsd/pseudosymmetry.hpp"
 
 #include <iostream>
@@ -166,6 +167,30 @@ struct Projection : BackProjector<double> {
 	std::unique_ptr<BackProjector<double>> clone() const override { return std::make_unique<Projection>(*this); }
 };
 
+// The input processor only accepts float patterns. An unexpected failure
+// on a worker must reach the caller, even during a grouped search.
+void testWorkerFailure(Indexer<double>& worker, bool gpu) {
+	using namespace emsphinx::ebsd::detail;
+	const size_t pixels[] = {7, 2}; // Deliberately out of scan order.
+	const PatternGroup group{pixels, 2, 5};
+	std::vector<uint8_t> invalid(2 * worker.wrk.size());
+	Result<double> results[2]{};
+	bool saved = false;
+	try {
+		runBatches({1, 2, 2, 2}, {}, [&](size_t, size_t count) {
+			group.index(worker, invalid.data(), results, 1, true, nullptr);
+			return count;
+		}, [&](auto...) { saved = true; });
+	} catch(const std::runtime_error& error) {
+		const std::string message = error.what();
+		require(!saved, "saved a failed search");
+		require(message.find("row 2, column 3. expected floats") != std::string::npos, "lost the scan position or cause");
+		require((message.find("group of 2") != std::string::npos) == gpu, "wrong failing search path");
+		return;
+	}
+	throw std::runtime_error("indexing failure was silently treated as a missing match");
+}
+
 // Index rotated copies of the distorted master, seen through a window that
 // covers part of the sphere, and compare them with the known orientations.
 void testIndexing(const std::string& file, bool gpu) {
@@ -185,6 +210,7 @@ void testIndexing(const std::string& file, bool gpu) {
 	phases.push_back(std::make_unique<sphere::NormalizedCorrelator<double>>(
 		bw, master.data(), squared.data(), master.mirror(), master.nFold(), mask.data()));
 	Indexer<double> plain(bw, std::make_unique<Input>(sphere.size()), std::make_unique<Projection>(sphere.size()), phases);
+	testWorkerFailure(plain, gpu);
 
 	constexpr size_t count = 200;
 	std::mt19937_64 random(7);

@@ -93,6 +93,11 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 	if(argc == 2 && std::string(argv[1]) == "--check-mixed") {
+		const H5::H5File file("mixed.h5", H5F_ACC_RDONLY);
+		uint64_t selected = 0, unmatched = 0;
+		file.openDataSet("EMheader/SelectedPatterns").read(&selected, H5::PredType::NATIVE_UINT64);
+		file.openDataSet("EMheader/UnmatchedPatterns").read(&unmatched, H5::PredType::NATIVE_UINT64);
+		if(selected != 4 || unmatched != 2) return 1;
 		// Check all pixels, including the ones deliberately ignored by compare_ebsd.
 		const xtal::OrientationMap<float> map("mixed.h5", "Scan 1");
 		if(map.width != 3 || map.height != 2) return 1;

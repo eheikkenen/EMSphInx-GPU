@@ -8,6 +8,7 @@
 #include <exception>
 #include <functional>
 #include <stdexcept>
+#include <string>
 #include "portability/worker_placement.hpp"
 #include "util/threadpool.hpp"
 
@@ -40,6 +41,13 @@ struct SetupCancelled : std::exception {
 struct RunResult {
 	IndexingProgress progress;
 	bool cancelled;
+	uint64_t unmatched = 0; // Selected pixels without a best match, on successful completion.
+
+	std::string matchSummary() const {
+		if(cancelled) return {};
+		return "Matched " + std::to_string(progress.total - unmatched) + " of " +
+		       std::to_string(progress.total) + " selected patterns (" + std::to_string(unmatched) + " unmatched)";
+	}
 };
 
 namespace detail {

@@ -246,6 +246,17 @@ ipfmap         file         optional location to write Z reference IPF map (.png
 qualmap        file         optional location to write (normalized) spherical cross correlation map (.png)
 ============== ============ ==============================================================================
 
+After a successful run, the desktop status bar and command line report how
+many selected patterns matched. A blank pattern counts as unmatched.
+Pixels outside the region of interest and missing runner-up orientations
+do not enter the count. The HDF5 file records the totals in
+``EMheader/SelectedPatterns`` and ``EMheader/UnmatchedPatterns``.
+
+An unexpected indexing error stops the run before it replaces any output.
+The message identifies the scan row and column, counting from one. For a
+grouped search the message gives the group size and its first position.
+An unavailable accelerator can still fall back to individual searches.
+
 Parameter Wizard
 ------------------------------------
 

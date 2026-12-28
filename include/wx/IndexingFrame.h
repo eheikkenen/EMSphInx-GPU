@@ -96,7 +96,7 @@ class IndexingFrame : public wxFrame {
 		enum class Activity { Load, Index, Citations, Wizard };
 		Activity activity = Activity::Index;
 		emsphinx::ebsd::Namelist loaded;
-		std::string warnings, references;
+		std::string warnings, references, indexSummary;
 		wxString previousStatus;
 		void displayRefs();
 		wxWeakRef<wxDialog> psymDialog;
@@ -836,7 +836,7 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 		if(activity == Activity::Citations) return displayRefs();
 		if(activity == Activity::Wizard) return showWizard(loaded);
 		if(activity == Activity::Index) {
-			m_statBar->SetStatusText("Indexing Complete");
+			m_statBar->SetStatusText("Indexing Complete. " + wxString::FromUTF8(indexSummary));
 			return showRefs(false);
 		}
 		if(psymDialog) psymDialog->Close();
@@ -927,7 +927,9 @@ void IndexingFrame::startIdx() {
 			if(scan.droppedThreads) text << ", limited by memory";
 			post(std::min(100, int(progress.fraction() * 100 + 0.5)), text.str());
 		};
-		return !scan.run(options).cancelled;
+		const auto result = scan.run(options);
+		indexSummary = result.matchSummary(); // Read by the UI after joining this worker.
+		return !result.cancelled;
 	});
 }
 

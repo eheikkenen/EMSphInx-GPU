@@ -259,7 +259,8 @@ int main(int argc, char* argv[]) {
 		options.progress = printProgress;
 		const auto result = scan.run(options);
 		std::cout << '\n' << std::fixed << std::setprecision(3) << result.progress.seconds
-		          << "s to index (" << result.progress.rate() << " pat/s)\n";
+		          << "s to index (" << result.progress.rate() << " pat/s)\n"
+		          << result.matchSummary() << '\n';
 		printProfile(scan.stageStats());
 		return EXIT_SUCCESS;
 	} catch(const H5::Exception& error) {
