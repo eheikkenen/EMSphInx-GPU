@@ -7,6 +7,7 @@
 #define _PSEUDOSYMMETRY_H_
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
@@ -73,14 +74,16 @@ namespace emsphinx {
 		return variants;
 	}
 
-	//@brief       : find the rotation that comes closest to being an extra symmetry of a master pattern
-	//@param master: harmonics of the master pattern
-	//@param limit : largest bandwidth to compare, higher values of the master are ignored
-	//@return      : strongest pseudosymmetry, with a similarity of 0 if there isn't a clear one
-	//@note        : rotations of the crystal's Laue class are skipped. They swap polar directions in
-	//               crystals without inversion symmetry, which EBSD patterns barely distinguish.
+	//@brief        : find the rotations that come close to being extra symmetries of a master pattern
+	//@param master : harmonics of the master pattern
+	//@param minimum: smallest similarity to report
+	//@param limit  : largest bandwidth to compare, higher values of the master are ignored
+	//@return       : distinct pseudosymmetric rotations, strongest first
+	//@note         : rotations of the crystal's Laue class are skipped. They swap polar directions in
+	//                crystals without inversion symmetry, which EBSD patterns barely distinguish.
+	//@note         : rotations that pseudosymmetryVariants adds for a stronger one are left out
 	template <typename Real>
-	Pseudosymmetry<Real> strongestPseudosymmetry(MasterSpectra<Real> master, size_t limit = 113) {
+	std::vector<Pseudosymmetry<Real>> findPseudosymmetry(MasterSpectra<Real> master, Real minimum = Real(pseudosymmetryThreshold), size_t limit = 113) {
 		using Quat = xtal::Quat<Real>;
 		const size_t bw = std::min(master.getBw(), limit);
 		master.resize(static_cast<uint16_t>(bw));
@@ -101,45 +104,56 @@ namespace emsphinx {
 		const Real full = refine(eu);
 		if(!(full > 0)) return {};
 
-		// Collect the local maxima. A peak between grid points can look
+		// Refine the local maxima. A peak between grid points can look
 		// up to a third lower than it is.
-		struct Peak { Real value; size_t index; };
-		std::vector<Peak> peaks;
-		const Real offGrid = Real(0.65), floor = Real(0.3) * offGrid * full;
+		std::vector<Pseudosymmetry<Real>> peaks;
+		const Real floor = minimum * Real(0.65) * full;
 		const auto& grid = correlator.getXC();
 		Real cube[3][3][3];
+		Quat q;
 		for(size_t i = 0; i < grid.size(); ++i) {
 			if(!(grid[i] > floor)) continue;
 			correlator.template extractNeighborhood<1>(i, cube);
 			const Real* first = &cube[0][0][0];
-			if(std::all_of(first, first + 27, [&](Real v) { return v <= cube[1][1][1]; })) peaks.push_back({grid[i], i});
-		}
-		std::sort(peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.value > b.value; });
-
-		Pseudosymmetry<Real> best;
-		Quat q;
-		for(const Peak& peak : peaks) {
-			if(peak.value < best.similarity * full * offGrid) break;//can't beat the best one
-			correlator.indexEuler(peak.index, eu);
+			if(!std::all_of(first, first + 27, [&](Real v) { return v <= cube[1][1][1]; })) continue;
+			correlator.indexEuler(i, eu);
 			xtal::zyz2qu(eu, q.data());
 			if(isSymmetry(q)) continue;
 			const Real similarity = refine(eu) / full;
 			xtal::zyz2qu(eu, q.data());
-			if(similarity > best.similarity && !isSymmetry(q)) best = {similarity, q};
+			if(similarity >= minimum && !isSymmetry(q)) peaks.push_back({similarity, q});
 		}
+		std::stable_sort(peaks.begin(), peaks.end(), [](const auto& a, const auto& b) { return a.similarity > b.similarity; });
 
-		// Describe it by the smallest of the equivalent turns.
-		Quat smallest = best.turn;
-		for(size_t i = 0; i < group.numRotOps(); ++i) {
-			const Quat v = ops[i] * best.turn;
-			if(std::abs(v.w) > std::abs(smallest.w) + Real(1e-6)) smallest = v;
+		std::vector<Pseudosymmetry<Real>> found;
+		std::vector<Quat> known;
+		for(const auto& peak : peaks) {
+			if(std::any_of(known.begin(), known.end(), [&](const Quat& k) { return isSymmetry(k.conj() * peak.turn); })) continue;
+			const auto variants = pseudosymmetryVariants(std::vector<Quat>{peak.turn}, group);
+			known.insert(known.end(), variants.begin(), variants.end());
+
+			// Describe it by the equivalent turn with the smallest angle. Prefer
+			// an axis along x, y or z, then one with positive components.
+			Quat best;
+			std::array<Real, 5> bestRank{-1};
+			for(const Quat& turn : {peak.turn, peak.turn.conj()}) {
+				for(size_t i = 0; i < group.numRotOps(); ++i) {
+					for(size_t j = 0; j < group.numRotOps(); ++j) {
+						const Quat v = ops[i] * turn * ops[j];
+						for(const Quat& w : {v, -v}) {
+							const std::array<Real, 5> rank{w.w, std::max({std::abs(w.x), std::abs(w.y), std::abs(w.z)}), w.x + w.y + w.z, w.z, w.x};
+							const auto change = std::mismatch(rank.begin(), rank.end(), bestRank.begin(),
+							                                  [](Real a, Real b) { return std::abs(a - b) < Real(1e-3); });
+							if(change.first == rank.end() || *change.first < *change.second) continue;
+							best = w;
+							bestRank = rank;
+						}
+					}
+				}
+			}
+			found.push_back({peak.similarity, best});
 		}
-		if(smallest.w < 0) smallest = -smallest;
-		// The opposite turn is just as similar, so point the axis along its longest component.
-		const Real axis[3] = {smallest.x, smallest.y, smallest.z};
-		if(*std::max_element(axis, axis + 3, [](Real a, Real b) { return std::abs(a) < std::abs(b) - Real(1e-3); }) < 0) smallest = smallest.conj();
-		best.turn = smallest;
-		return best;
+		return found;
 	}
 
 }//emsphinx

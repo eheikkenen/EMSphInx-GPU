@@ -14,8 +14,8 @@ using emsphinx::ImageProcessor;
 using emsphinx::Indexer;
 using emsphinx::MasterSpectra;
 using emsphinx::Result;
+using emsphinx::findPseudosymmetry;
 using emsphinx::pseudosymmetryVariants;
-using emsphinx::strongestPseudosymmetry;
 namespace sphere = emsphinx::sphere;
 namespace square = emsphinx::square;
 
@@ -37,22 +37,31 @@ void testWarning(const std::string& file) {
 	auto phase = phases.front().phase();
 	phase.name.clear();
 	phases.front().setPhase(phase);
-	const emsphinx::Pseudosymmetry<double> low{0.699, cube}, high{0.7, cube};
+	using Turns = std::vector<emsphinx::Pseudosymmetry<double>>;
+	const Turns none, one{{0.7, cube}}, several{{0.95, Quat(std::sqrt(0.75), 0, 0, 0.5)}, {0.7, Quat(0, 0, 1, 0)}};
 	require(pseudosymmetryWarning(nml, phases, {}).empty(), "warned with psymfile set");
-	require(pseudosymmetryWarning(nml, phases, {low}).empty(), "warned below the threshold");
+	require(pseudosymmetryWarning(nml, phases, {none}).empty(), "warned without a pseudosymmetry");
 	const std::string warning =
 		"pseudosymmetry warning: crystal.sht has a pseudosymmetric rotation of 120 degrees about [1, 1, 1] (Cartesian).\n"
 		"Normalized autocorrelation: 0.70 (warning threshold: 0.70). Patterns may be misindexed by this rotation.\n";
 	const std::string block = warning +
 		"\nTo test pseudosymmetric orientations during indexing, save the following as pseudosymmetry.txt:\n"
 		"qu\n1\n0.500000 0.500000 0.500000 0.500000\n\n";
-	require(pseudosymmetryWarning(nml, phases, {high}, "dir\\scan.nml") ==
+	require(pseudosymmetryWarning(nml, phases, {one}, "dir\\scan.nml") ==
 	        block + "and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "command line warning changed");
-	require(pseudosymmetryWarning(nml, phases, {high}) ==
+	require(pseudosymmetryWarning(nml, phases, {one}) ==
 	        block + "and select it as psymfile under Input Files.\n\n", "wrong desktop instructions");
+	require(pseudosymmetryWarning(nml, phases, {several}, "scan.nml") ==
+		"pseudosymmetry warning: crystal.sht has 2 pseudosymmetric rotations (Cartesian):\n"
+		"  60 degrees about [0, 0, 1], normalized autocorrelation: 0.95\n"
+		"  180 degrees about [0, 1, 0], normalized autocorrelation: 0.70\n"
+		"Warning threshold: 0.70. Patterns may be misindexed by these rotations.\n"
+		"\nTo test pseudosymmetric orientations during indexing, save the following as pseudosymmetry.txt:\n"
+		"qu\n2\n0.866025 0.000000 0.000000 0.500000\n0.000000 0.000000 1.000000 0.000000\n\n"
+		"and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "wrong warning for several rotations");
 	nml.masterFiles.push_back("second.sht");
 	phases.emplace_back(file);
-	require(pseudosymmetryWarning(nml, phases, {high, low}) ==
+	require(pseudosymmetryWarning(nml, phases, {one, none}) ==
 	        warning + "Pseudosymmetric orientations can only be tested in single-phase scans (psymfile).\n\n",
 	        "offered a rotation file in a multi-phase scan with one warning");
 }
@@ -113,13 +122,13 @@ void testVariants() {
 	require(failed, "accepted an empty rotation");
 }
 
-// Nickel with a slight tetragonal distortion. Its cubic rotations become pseudosymmetric.
-MasterSpectra<double> distortedNickel(const std::string& file, uint16_t bw, double strength) {
+// Nickel with a slight tetragonal or orthorhombic distortion. Its cubic rotations become pseudosymmetric.
+MasterSpectra<double> distortedNickel(const std::string& file, uint16_t bw, double strength, const char* group = "4/mmm") {
 	MasterSpectra<double> master(file);
 	master.resize(bw);
 	master.removeDC();
 	auto phase = master.phase();
-	phase.pg = xtal::PointGroup("4/mmm");
+	phase.pg = xtal::PointGroup(group);
 	master.setPhase(phase);
 	double power = 0;
 	for(size_t i = 0; i < size_t(bw) * bw; ++i) power += std::norm(master.data()[i]);
@@ -128,21 +137,40 @@ MasterSpectra<double> distortedNickel(const std::string& file, uint16_t bw, doub
 }
 
 void testSimilarity(const std::string& file) {
-	const auto cubic = strongestPseudosymmetry(MasterSpectra<double>(file));
-	require(cubic.similarity > 0 && cubic.similarity < 0.3, "nickel has no strong pseudosymmetry");
-	const auto exact = strongestPseudosymmetry(distortedNickel(file, 88, 0));
-	require(exact.similarity > 0.98 && exact.similarity <= 1.0001, "missed a cubic symmetry");
-	const auto distorted = strongestPseudosymmetry(distortedNickel(file, 88, 0.3));
-	require(distorted.similarity < exact.similarity - 0.02, "similarity ignored a distortion");
-	for(const auto& look : {exact, distorted}) {
-		require(nearest(look.turn, xtal::PointGroup("m3m")) < 1 && nearest(look.turn, xtal::PointGroup("4/mmm")) > 45, "wrong rotation");
+	require(findPseudosymmetry(MasterSpectra<double>(file), 0.3).empty(), "nickel has no strong pseudosymmetry");
+	const auto exact = findPseudosymmetry(distortedNickel(file, 88, 0));
+	const auto distorted = findPseudosymmetry(distortedNickel(file, 88, 0.3));
+	for(const auto& found : {exact, distorted}) {
+		require(found.size() == 1, "missed or repeated the cubic pseudosymmetry");
+		// 90 degrees about [100], equivalent to 120 degrees about [111].
+		require(nearest(found[0].turn * Quat(root, -root, 0, 0), xtal::PointGroup("1")) < 0.5, "didn't choose the simplest equivalent rotation");
 	}
+	require(exact[0].similarity > 0.98 && exact[0].similarity <= 1.0001, "wrong similarity for an exact symmetry");
+	require(distorted[0].similarity < exact[0].similarity - 0.02, "similarity ignored a distortion");
+	require(findPseudosymmetry(distortedNickel(file, 88, 0.3), distorted[0].similarity + 0.001).empty(), "reported a similarity below the minimum");
+
+	// An orthorhombic crystal has four: 90 degrees about each axis and 120 degrees about [111].
+	const xtal::PointGroup orthorhombic("mmm");
+	const auto several = findPseudosymmetry(distortedNickel(file, 88, 0.1, "mmm"));
+	require(several.size() == 4, "missed or repeated a pseudosymmetric rotation");
+	std::vector<Quat> turns;
+	for(size_t i = 0; i < several.size(); ++i) {
+		require(i == 0 || several[i].similarity <= several[i-1].similarity, "rotations are out of order");
+		turns.push_back(several[i].turn);
+	}
+	for(const Quat& q : {cube, Quat(root, root, 0, 0), Quat(root, 0, root, 0), Quat(root, 0, 0, root)}) {
+		require(std::any_of(turns.begin(), turns.end(), [&](const Quat& t) { return nearest(t * q.conj(), xtal::PointGroup("1")) < 1; }),
+		        "didn't find every cubic rotation");
+	}
+	require(pseudosymmetryVariants(turns, orthorhombic).size() == 5, "the rotations don't reach every pseudosymmetric orientation");
+
 	// Polar directions are swapped by the Laue class, which must not count.
 	auto master = distortedNickel(file, 88, 0.3);
 	auto phase = master.phase();
 	phase.pg = xtal::PointGroup("4mm");
 	master.setPhase(phase);
-	require(nearest(strongestPseudosymmetry(master).turn, xtal::PointGroup("4/mmm")) > 45, "reported a polar pseudosymmetry");
+	const auto polar = findPseudosymmetry(master);
+	require(polar.size() == 1 && nearest(polar[0].turn, xtal::PointGroup("4/mmm")) > 45, "reported a polar pseudosymmetry");
 }
 
 struct Input : ImageProcessor<double> {

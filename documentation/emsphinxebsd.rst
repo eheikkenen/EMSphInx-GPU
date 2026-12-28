@@ -515,7 +515,7 @@ pattern. They warn when the normalized autocorrelation for a
 pseudosymmetric rotation reaches 0.7 or more, where 1 is a true symmetry.
 Indexing continues while the warning is open.
 
-For a single phase, the warning includes the strongest rotation. In the
+For a single phase, the warning includes every such rotation. In the
 desktop app, **Copy to Clipboard** copies the whole warning. Save just the
 rotation block in a text file. The first line is ``qu``, the second is the
 number of rotations and each remaining line is a quaternion ``w x y z`` in
@@ -530,8 +530,10 @@ and start indexing again. Use **Save As** to keep the setting in a
 namelist. Clear the field to resume automatic warnings. On the command
 line, set ``psymfile`` in the namelist to the file name relative to ``ipath``.
 
-One rotation is enough for each pseudosymmetry. The program adds the
-opposite rotation and the variants that follow from the crystal's symmetry.
+Some crystals have several pseudosymmetric rotations. Keep all of them in the
+file, or patterns can still be indexed in the ones left out. One rotation is
+enough for each: the program adds the opposite rotation and the variants that
+follow from the crystal's symmetry.
 It ignores turns within 1° of a crystal symmetry, including the identity.
 If no usable rotations remain, indexing stops before writing any results.
 Supply a different rotation or clear ``psymfile`` to resume automatic warnings.
