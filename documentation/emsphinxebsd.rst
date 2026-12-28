@@ -550,6 +550,54 @@ over the next distinct match. Zero means a tie. A missing runner-up or
 an unindexed pixel gives ``NaN``. Pixels with a small margin are ambiguous.
 An inaccurate pattern center can make the wrong candidate score higher.
 
+Polarity
+************************************
+
+Crystals without inversion symmetry can have two polarities, such as the
+gallium and nitrogen faces of GaN. Their patterns look almost the same, and
+indexing doesn't test both unless you ask for it. Don't rely on the polarity
+of a normal scan. In simulated scans at a bandwidth of 113, more than 20% of
+the GaN patterns had the wrong one.
+
+The desktop app and ``IndexEBSD`` warn about this in the same way as for
+`Pseudosymmetry`_. To test both polarities, save the rotations from the
+warning as the ``psymfile``. For GaN (point group 6mm), that is 180° about x::
+
+    qu
+    1
+    0 1 0 0
+
+How well this works depends on how similar the two polarities are. These
+results are for simulated patterns with noise, at a bandwidth of 113. Real
+patterns can do worse.
+
+======================= ========================== ==============================
+**Crystal**             **Normalized**             **Correct polarity**
+                        **autocorrelation**        **when both are tested**
+GaN, ZnO, AlN, 4H-SiC   0.92 to 0.96               at least 99%
+GaSb, InAs, ZnTe        0.98                       94 to 96%
+Cubic BN                0.987                      90%
+ZnSe                    0.996                      76%
+GaAs, InSb              0.999 and higher           56 to 63%, 50% is chance
+======================= ========================== ==============================
+
+From 0.99, the warning doesn't suggest a file, because the result wouldn't be
+reliable.
+
+Some crystals also have pseudosymmetric rotations. Every combination with the
+opposite polarity must then be in the file, and the polarity warning lists
+them all. For chalcopyrite::
+
+    qu
+    4
+    0.5 0.5 0.5 0.5
+    0.707107 0 0 0.707107
+    0.707107 0 0.707107 0
+    0.707107 0.707107 0 0
+
+This doesn't apply to left- and right-handed crystals such as quartz. No
+rotation turns one into the other, so each needs its own master pattern.
+
 Normalization
 ************************************
 

@@ -37,8 +37,8 @@ void testWarning(const std::string& file) {
 	auto phase = phases.front().phase();
 	phase.name.clear();
 	phases.front().setPhase(phase);
-	using Turns = std::vector<emsphinx::Pseudosymmetry<double>>;
-	const Turns none, one{{0.7, cube}}, several{{0.95, Quat(std::sqrt(0.75), 0, 0, 0.5)}, {0.7, Quat(0, 0, 1, 0)}};
+	using Risks = emsphinx::SymmetryRisks<double>;
+	const Risks none, one{{{0.7, cube}}, {}}, several{{{0.95, Quat(std::sqrt(0.75), 0, 0, 0.5)}, {0.7, Quat(0, 0, 1, 0)}}, {}};
 	require(pseudosymmetryWarning(nml, phases, {}).empty(), "warned with psymfile set");
 	require(pseudosymmetryWarning(nml, phases, {none}).empty(), "warned without a pseudosymmetry");
 	const std::string warning =
@@ -59,11 +59,43 @@ void testWarning(const std::string& file) {
 		"\nTo test pseudosymmetric orientations during indexing, save the following as pseudosymmetry.txt:\n"
 		"qu\n2\n0.866025 0.000000 0.000000 0.500000\n0.000000 0.000000 1.000000 0.000000\n\n"
 		"and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "wrong warning for several rotations");
+
+	auto setGroup = [&](const char* group) {
+		phase.pg = xtal::PointGroup(group);
+		phases.front().setPhase(phase);
+	};
+	setGroup("6mm");
+	const Quat half(0, 1, 0, 0), quarter(root, 0, 0, root);
+	require(pseudosymmetryWarning(nml, phases, {Risks{{}, {0.699, half}}}).empty(), "warned about clearly different polarities");
+	const std::string polar =
+		"polarity warning: crystal.sht has two polarities, related by a rotation of 180 degrees about [1, 0, 0] (Cartesian).\n"
+		"Normalized autocorrelation: 0.93 (warning threshold: 0.70). Patterns may be indexed with the wrong polarity.\n";
+	const Risks reversed{{}, {0.93, half}};
+	require(pseudosymmetryWarning(nml, phases, {reversed}, "scan.nml") == polar +
+		"\nTo test both polarities during indexing, save the following as pseudosymmetry.txt:\n"
+		"qu\n1\n0.000000 1.000000 0.000000 0.000000\n\n"
+		"and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "wrong polarity warning");
+	require(pseudosymmetryWarning(nml, phases, {Risks{{}, {0.9991, half}}}, "scan.nml") ==
+		"polarity warning: crystal.sht has two polarities, related by a rotation of 180 degrees about [1, 0, 0] (Cartesian).\n"
+		"Normalized autocorrelation: 0.999 (warning threshold: 0.70). They are nearly indistinguishable, so don't rely on the indexed polarity.\n\n",
+		"offered to test polarities that can't be distinguished");
+	setGroup("-42m");
+	require(pseudosymmetryWarning(nml, phases, {Risks{{{0.7, cube}}, {0.96, quarter}}}, "scan.nml") ==
+		block + "and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n"
+		"polarity warning: crystal.sht has two polarities, related by a rotation of 90 degrees about [0, 0, 1] (Cartesian).\n"
+		"Normalized autocorrelation: 0.96 (warning threshold: 0.70). Patterns may be indexed with the wrong polarity.\n"
+		"\nTo test both polarities as well, save the following as pseudosymmetry.txt instead:\n"
+		"qu\n4\n0.500000 0.500000 0.500000 0.500000\n0.707107 0.000000 0.000000 0.707107\n"
+		"0.707107 0.000000 0.707107 0.000000\n0.707107 0.707107 0.000000 0.000000\n\n"
+		"and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "wrong warning for pseudosymmetry and polarity");
 	nml.masterFiles.push_back("second.sht");
 	phases.emplace_back(file);
 	require(pseudosymmetryWarning(nml, phases, {one, none}) ==
 	        warning + "Pseudosymmetric orientations can only be tested in single-phase scans (psymfile).\n\n",
 	        "offered a rotation file in a multi-phase scan with one warning");
+	require(pseudosymmetryWarning(nml, phases, {reversed, none}) ==
+	        polar + "Both polarities can only be tested in single-phase scans (psymfile).\n\n",
+	        "offered a polarity file in a multi-phase scan");
 }
 
 double nearest(const Quat& q, const xtal::PointGroup& group) {
@@ -171,6 +203,39 @@ void testSimilarity(const std::string& file) {
 	master.setPhase(phase);
 	const auto polar = findPseudosymmetry(master);
 	require(polar.size() == 1 && nearest(polar[0].turn, xtal::PointGroup("4/mmm")) > 45, "reported a polar pseudosymmetry");
+}
+
+void testPolarity(const std::string& file) {
+	// A cubic crystal without inversion symmetry can have this term (xyz). It changes sign with the polarity.
+	auto master = distortedNickel(file, 88, 0, "-43m");
+	double power = 0;
+	for(size_t i = 0; i < size_t(88) * 88; ++i) power += (i < 88 ? 1 : 2) * std::norm(master.data()[i]);
+	master.data()[2 * 88 + 3] += Complex(0, 0.2 * std::sqrt(power));
+	const double term = 2 * 0.2 * 0.2;
+	const auto found = emsphinx::findPolarity(master);
+	require(std::abs(found.similarity - (1 - term) / (1 + term)) < 1e-6, "wrong similarity of the polarities");
+	require(nearest(found.turn * Quat(root, 0, 0, -root), xtal::PointGroup("1")) < 0.01, "wrong polarity rotation");
+	require(findPseudosymmetry(master).empty(), "reported the polarity as a pseudosymmetry");
+
+	for(const char* name : {"1", "-1", "2", "m", "2/m", "222", "mm2", "mmm", "4", "-4", "4/m", "422", "4mm", "-42m", "-4m2", "4/mmm", "3", "-3", "32",
+	                        "3m", "-3m", "6", "-6", "6/m", "622", "6mm", "-6m2", "-62m", "6/mmm", "23", "m3", "432", "-43m", "m3m"}) {
+		const xtal::PointGroup group(name);
+		auto phase = master.phase();
+		phase.pg = group;
+		auto crystal = distortedNickel(file, 20, 0);
+		crystal.setPhase(phase);
+		const auto polarity = emsphinx::findPolarity(crystal);
+		const bool polar = group.numRotOps() != group.laueGroup().numRotOps();
+		require((nearest(polarity.turn, xtal::PointGroup("1")) > 1) == polar, "wrong set of crystals with two polarities");
+		if(!polar) continue;
+		require(nearest(polarity.turn, group) > 1 && nearest(polarity.turn, group.laueGroup()) < 1, "the rotation doesn't reverse the polarity");
+		require(pseudosymmetryVariants(emsphinx::addPolarity<double>({}, polarity.turn, group), group).size() == 1, "a crystal has two polarities");
+	}
+
+	// Chalcopyrite: three pseudosymmetric orientations with two polarities each.
+	const xtal::PointGroup group("-42m");
+	const auto turns = emsphinx::addPolarity<double>({cube}, Quat(root, 0, 0, root), group);
+	require(turns.size() == 4 && pseudosymmetryVariants(turns, group).size() == 5, "missed a combination with the opposite polarity");
 }
 
 struct Input : ImageProcessor<double> {
@@ -316,6 +381,7 @@ int main(int argc, char* argv[]) {
 		testDistinctRanks();
 		testWarning(nickel);
 		testSimilarity(nickel);
+		testPolarity(nickel);
 		testIndexing(nickel, argv[2] == std::string("1"));
 	} catch(const std::exception& error) {
 		std::cerr << error.what() << '\n';

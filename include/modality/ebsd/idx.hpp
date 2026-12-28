@@ -111,7 +111,7 @@ namespace emsphinx {
 			double searchGigabytes = 0;//memory for each worker's CPU search
 			std::uintptr_t workerMask;
 			std::vector<xtal::Quat<Real>> pseudosymmetric;//rotations to check after indexing each pattern
-			std::vector<std::vector<Pseudosymmetry<Real>>> risks;//strong pseudosymmetries of each phase, if there is no file to check
+			std::vector<SymmetryRisks<Real>> risks;//pseudosymmetry and polarity of each phase, if there is no file to check
 
 		private:
 			friend class detail::PatternCenterFitter;
@@ -158,7 +158,7 @@ namespace emsphinx {
 			} else if(outputs) {
 				for(const MasterSpectra<Real>& phase : phases) {
 					checkStop();
-					risks.push_back(findPseudosymmetry(phase));
+					risks.push_back({findPseudosymmetry(phase), findPolarity(phase)});
 				}
 			}
 

@@ -767,7 +767,7 @@ void IndexingFrame::OnClose(wxCloseEvent& event) {
 }
 
 void IndexingFrame::showPseudosymmetry(const wxString& message) {
-	auto* dialog = new wxDialog(this, wxID_ANY, "Pseudosymmetry warning", wxDefaultPosition,
+	auto* dialog = new wxDialog(this, wxID_ANY, "Symmetry warning", wxDefaultPosition,
 	                            wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
 	psymDialog = dialog;
 	auto* text = new wxTextCtrl(dialog, wxID_ANY, message, wxDefaultPosition, dialog->FromDIP(wxSize(640, 265)),
