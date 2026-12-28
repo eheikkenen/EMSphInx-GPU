@@ -12,11 +12,14 @@ research, please consider citing the corresponding papers.
 The *EMSphInx* code was developed with support from an ONR Vannevar Bush Faculty Fellowship grant, N00014-­16-­1-­2821. The central indexing algorithm is covered by a provisional patent application.
 
 ## Master Pattern Database
-The [master pattern database](https://github.com/EMsoft-org/SHTdatabase)
-provides SHT files for indexing. File format 1.1 requires EMSphInx 0.2 or later.
-For 20 kV titanium, use the corrected alpha and beta pair. The original
-beta file lacks cubic symmetry. See the [packaging guide](documentation/packaging.md#master-pattern-database)
-for the expected files.
+Desktop packages include a six-pattern nickel example. For your own scans,
+add validated `.sht` files in **File > Wizard > Master Pattern Selection**.
+File format 1.1 requires EMSphInx 0.2 or later.
+
+We temporarily omit the [full database](documentation/packaging.md#master-pattern-database).
+The masters at [revision 7d41f76](https://github.com/EMsoft-org/SHTdatabase/tree/7d41f7617fe0d1a3947b8fa3ef73072b90b011e4)
+predate a latitude correction in EMsoft. They can shift orientations even
+when the master passes the symmetry check.
 
 ## Build and test
 
@@ -292,9 +295,7 @@ arguments to print its usage. `MasterXcorr` predicts pseudosymmetry, and
 `IndexEBSD` warns about it and can [check for it](documentation/emsphinxebsd.rst#pseudosymmetry).
 `IndexEBSD --fit input.nml` [fits the pattern center](documentation/emsphinxebsd.rst#camera-calibration).
 The [packaging guide](documentation/packaging.md) covers versioned desktop
-builds, the six-pattern example and the bundled [EBSD master patterns](https://github.com/EMsoft-org/SHTdatabase).
-In the wizard, choose **Load bundled** on the Master Pattern Selection page
-to search the database offline.
+builds and how to verify the included example.
 
 To build the local guide with Sphinx, run
 `python -m sphinx -M html documentation documentation/_build -W` from

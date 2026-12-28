@@ -62,7 +62,8 @@ Confirm the applicable terms for those exact files before redistribution.
 
 ## Master patterns and example data
 
-The preview includes the EBSD portion of [SHTdatabase at 7d41f76](https://github.com/EMsoft-org/SHTdatabase/tree/7d41f7617fe0d1a3947b8fa3ef73072b90b011e4/EBSD).
+The default package omits the full master database. Test builds can opt in
+to the EBSD portion of [SHTdatabase at 7d41f76](https://github.com/EMsoft-org/SHTdatabase/tree/7d41f7617fe0d1a3947b8fa3ef73072b90b011e4/EBSD).
 Keep its [BSD 3-Clause license](https://github.com/EMsoft-org/SHTdatabase/blob/7d41f7617fe0d1a3947b8fa3ef73072b90b011e4/LICENSE),
 README and citation guidance alongside the files. This permission covers
 the upstream database. Check the provenance of any additional masters

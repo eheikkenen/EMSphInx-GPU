@@ -1,15 +1,15 @@
 # Desktop packages
 
 The versioned desktop build includes EMSphInxEBSD, seven command-line
-tools, notices, a six-pattern example with expected results and a
-searchable library of EBSD master patterns. These are local test builds.
+tools, notices and a six-pattern nickel example with expected results.
+The wizard lets users add their own EBSD master patterns.
 See the [redistribution review](redistribution.md) before sharing binaries.
 
 | Target | Package | Getting started |
 |---|---|---|
 | Windows x64 | ZIP | Extract the whole folder to a short path and open `bin/EMSphInxEBSD.exe`. Keep the runtime DLLs beside the executables. |
 | Ubuntu 24.04 x86-64 | DEB | Install with APT and launch EMSphInx from the app menu. The resources are under `/usr/share/emsphinx`. |
-| Apple Silicon | DMG | Copy the app, the example and any CLI tools you need to a writable location before ejecting the image. The database moves with the app. |
+| Apple Silicon | DMG | Copy the app, the example and any CLI tools you need to a writable location before ejecting the image. |
 
 Choose the CPU edition for systems without NVIDIA hardware. The Windows
 and Ubuntu CUDA editions enable GPU correlation by default. Windows stages
@@ -24,29 +24,25 @@ copied folder and run `IndexEBSD index.nml`. A successful scan produces
 
 ## Master pattern database
 
-**File > Wizard > Master Pattern Selection > Load bundled** reads the
+The full database is temporarily **off by default**. The masters in the
 [EMsoft EBSD collection](https://github.com/EMsoft-org/SHTdatabase/tree/7d41f7617fe0d1a3947b8fa3ef73072b90b011e4/EBSD)
-from disk. Search for the material, phase and voltage you want. For CLI
-inputs, use the path to a file under `SHTdatabase/EBSD` in the resources
-folder. On macOS the database travels with the app under
-`Contents/Resources`. Keep the license and citation instructions with it.
+at revision 7d41f76 predate a latitude correction in EMsoft. They can
+shift indexed orientations even if the crystal symmetry is intact.
+The example uses an independent nickel master. Release builds should use
+a fresh build directory or set `-DEMSPHINX_BUNDLE_MASTERS=OFF` to override
+an older cached setting.
 
-The database covers 120 materials and phases at five voltages and adds about
-68 MiB on disk. CMake downloads a pinned archive and verifies its SHA-256
-when configuring a versioned desktop build. For an offline build pass
+For testing the library, configure a versioned desktop build with
+`-DEMSPHINX_BUNDLE_MASTERS=ON`. CMake downloads the pinned archive and
+checks its SHA-256. For an offline build also pass
 `-DFETCHCONTENT_SOURCE_DIR_SHTDATABASE=/absolute/path/to/SHTdatabase`
-pointing to the extracted tree containing `EBSD`. To omit the collection,
-use `-DEMSPHINX_BUNDLE_MASTERS=OFF`. The separate nickel example still works.
-Ordinary development builds skip the database entirely.
+pointing to the extracted tree containing `EBSD`. The wizard then offers
+**Load bundled** on the Master Pattern Selection page. Keep the license
+and citation instructions with the files.
 
-The default package contains 598 files. It omits the original 20 kV titanium
-pair because the beta pattern lacks cubic symmetry. To include the corrected
-pair, pass `-DEMSPHINX_TITANIUM_MASTERS=/path/to/Titanium-corrected`
-when configuring a desktop package. Supply the regenerated
-`Ti (alpha-titanium) [A3] {20kV}.sht` and `Ti (beta-Titanium) [A2] {20kV}.sht`
-in that directory. CMake checks both hashes before replacing those entries
-in the package. Add `--corrected-titanium` to the `check_desktop.py` command
-to verify the resulting 600 files.
+Before restoring the default, validate regenerated masters against known
+orientations, update the archive revision and hash in `packaging/Desktop.cmake`,
+and refresh the file count and fingerprint in `scripts/check_desktop.py`.
 
 ## Build a versioned package
 
@@ -57,7 +53,7 @@ macOS, run these commands in the project root. Keep the version argument
 in quotes so PowerShell passes the full version to CMake.
 
 ```sh
-cmake --preset gui-release "-DEMSPHINX_RELEASE_VERSION=0.3.0-preview.1"
+cmake --preset gui-release "-DEMSPHINX_RELEASE_VERSION=0.3.0-rc.1"
 cmake --build --preset gui-release --parallel
 ctest --preset gui-release
 cpack --config build-validation/gui-release/CPackConfig.cmake -C Release -B build-validation/packages/cpu
@@ -74,14 +70,14 @@ checksum alongside each package. Run `IndexEBSD --version` to identify it.
 ## Apple Silicon disk image
 
 Use an arm64 terminal and add `-DCMAKE_OSX_ARCHITECTURES=arm64` to the
-configure command above. The versioned build stages the master library
-with the GUI and seals the complete app with an ad hoc signature for
-local testing. It verifies the signature before packaging. Distribution
+configure command above. The versioned build seals the complete app
+with an ad hoc signature for local testing. It verifies the signature
+before packaging. Distribution
 still requires a separate signing and notarization process.
 
 Run these checks on a trusted local build with one DMG in the output
-directory. The checker verifies the mounted app's signature, checks the
-database and runs the example from a temporary writable copy.
+directory. The checker verifies the mounted app's signature and runs
+the example from a temporary writable copy.
 
 ```sh
 out="$PWD/build-validation/packages/cpu"
@@ -94,10 +90,8 @@ python3 scripts/check_desktop.py "$mountpoint" --backend CPU \
 hdiutil detach "$mountpoint"
 ```
 
-Also launch a copy after ejecting the image. Use **Load bundled** in the
-wizard and search for a phase. The library remembers external files.
-Bundled paths are excluded from the saved library so a moved app can
-load the masters from its new location.
+Also launch a copy after ejecting the image. Add a master in the wizard
+and check that the library remembers it after a restart.
 
 ## Ubuntu 24.04 desktop packages
 
@@ -114,7 +108,7 @@ sudo apt install libwxgtk3.2-dev dpkg-dev
 unset LD_LIBRARY_PATH
 preset=gui-release
 out="$PWD/build-validation/packages/$preset"
-cmake --preset "$preset" -DEMSPHINX_RELEASE_VERSION=0.3.0-preview.1 -DEMSPHINX_DISTRO=Ubuntu24.04 \
+cmake --preset "$preset" -DEMSPHINX_RELEASE_VERSION=0.3.0-rc.1 -DEMSPHINX_DISTRO=Ubuntu24.04 \
   -DEMSPHINX_BUILD_wxWidgets=OFF -DwxWidgets_CONFIG_EXECUTABLE=/usr/bin/wx-config
 cmake --build --preset "$preset" --parallel
 ctest --preset "$preset"
@@ -158,11 +152,12 @@ python3 scripts/check_desktop.py build-validation/unpacked/usr --backend CPU \
 ```
 
 For Visual Studio, the comparison tool is under `test/Release/compare_ebsd.exe`.
-Pass `--backend CUDA` for a GPU package, or add `--without-masters` for
-an intentionally smaller build. The checker verifies all database paths
-and contents and runs the CLI with a fresh cache and default backend
-settings. It checks GPU activation for CUDA builds and compares all six
-pixels with the fixed reference.
+Use `--backend CUDA` or `--backend Metal` for the corresponding GPU package.
+The checker expects the database to be absent by default. For an opt-in
+test build, add `--with-masters` to verify all 600 database paths and
+contents. In both modes it verifies the example's nickel master, runs the
+CLI with a fresh cache and default backend settings, checks GPU activation
+for GPU builds and compares all six pixels with the fixed reference.
 
 Also test on a clean machine with ordinary user permissions. Check GUI
 launch, the example, master selection, cancellation, relaunch, upgrades

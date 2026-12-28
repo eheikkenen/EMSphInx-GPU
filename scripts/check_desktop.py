@@ -16,22 +16,21 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def check_masters(database, corrected_titanium=False):
+def check_masters(database):
+    require(database.is_dir(), "Missing SHTdatabase in a build expected to include masters")
     for name in ("LICENSE", "README.md", "DatabaseConventions.md"):
         require((database / name).stat().st_size, f"Empty database notice {name}")
     # Hash paths and contents, sorted identically on Windows, Linux and macOS.
-    # Pin each complete set separately so a missing replacement fails validation.
+    # This fingerprint corresponds to EMsoft-org/SHTdatabase at 7d41f76.
     root = database / "EBSD"
     names = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.sht"))
-    count = 600 if corrected_titanium else 598
-    require(len(names) == count, f"Expected {count} masters, found {len(names)}")
+    require(len(names) == 600, f"Expected 600 masters, found {len(names)}")
     digest = hashlib.sha256()
     for name in names:
         digest.update(name.encode() + b"\0" + hashlib.sha256((root / name).read_bytes()).digest())
-    expected = ("f4cbfb86c4d98ced1b48b91dc3d5d2fa60a3fe8b680514405cee13ba99dafd00" if corrected_titanium else
-                "d990940714f404bf9f68ab5aad8aaf834b584bd0b58c89aaefbfcec50994a2a2")
-    require(digest.hexdigest() == expected, "Bundled master files differ from the selected database")
-    print(f"Verified all {count} EBSD masters")
+    require(digest.hexdigest() == "cf4f74cb484a5d01a99051cd87be2b2a97e300d6f91b7b3bca51b67b2ccecfbf",
+            "Bundled master files differ from the pinned database")
+    print("Verified all 600 EBSD masters")
 
 
 def check(args, work):
@@ -51,10 +50,10 @@ def check(args, work):
         require((binaries / (name + ext)).is_file(), f"Missing {name}")
     for name in ("README.txt", "licenses/EMSphInx.txt", "licenses/miniz.txt", "licenses/SHTfile.txt"):
         require((resources / name).stat().st_size, f"Empty file {name}")
-    if args.without_masters:
-        require(not database.exists(), "Unexpected bundled database")
+    if args.with_masters:
+        check_masters(database)
     else:
-        check_masters(database, args.corrected_titanium)
+        require(not database.exists(), "Unexpected bundled database. Reconfigure with -DEMSPHINX_BUNDLE_MASTERS=OFF")
 
     # Run as an ordinary user with a fresh cache and no backend overrides.
     env = {k: v for k, v in os.environ.items()
@@ -69,6 +68,10 @@ def check(args, work):
     cache.mkdir()
     env.update(EMSPHINX_FFTW_CACHE_DIR=str(cache), EMSPHINX_GPU_DEBUG="1")
     example = shutil.copytree(resources / "example", work / "Test scan")
+    nickel = example / "input data" / "Ni {20kV 75.7deg}.sht"
+    require(hashlib.sha256(nickel.read_bytes()).hexdigest() ==
+            "56ee6a55f15149ca37d546656f5389b2f569d8d2ac3dab54cada9969c376efa4",
+            "Unexpected nickel master in the example")
     outputs = ("indexed scan.h5", "indexed scan.ang", "ipf.png", "quality.png")
     require(not any((example / name).exists() for name in outputs), "Example includes stale results")
     index = binaries / ("IndexEBSD" + ext)
@@ -99,8 +102,9 @@ if __name__ == "__main__":
     parser.add_argument("--compare", type=Path, required=True, help="compare_ebsd test executable")
     parser.add_argument("--backend", choices=("CPU", "CUDA", "Metal"), required=True)
     masters = parser.add_mutually_exclusive_group()
-    masters.add_argument("--without-masters", action="store_true", help="expect a build without SHTdatabase")
-    masters.add_argument("--corrected-titanium", action="store_true", help="expect both corrected 20 kV Ti masters")
+    masters.add_argument("--with-masters", action="store_true", help="verify the optional legacy SHTdatabase")
+    masters.add_argument("--without-masters", dest="with_masters", action="store_false",
+                         help="require the default package without SHTdatabase")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         try:

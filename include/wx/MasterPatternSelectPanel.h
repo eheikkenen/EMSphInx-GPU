@@ -321,7 +321,7 @@ MasterPatternSelectPanel::MasterPatternSelectPanel( wxWindow* parent, wxWindowID
 	bundledFolder = folder.GetPathWithSep();
 	if(wxDirExists(bundledFolder)) {
 		auto* load = new wxButton(sbLibMP->GetStaticBox(), wxID_ANY, _("Load bundled"));
-		load->SetToolTip(_("Add the bundled EBSD master patterns to the searchable library"));
+		load->SetToolTip(_("For testing only. These legacy masters can shift indexed orientations even when no symmetry warning appears."));
 		load->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
 			if(!addFolder(bundledFolder)) {
 				wxMessageBox(_("No new master patterns found."), _("Bundled patterns"), wxOK, this);
