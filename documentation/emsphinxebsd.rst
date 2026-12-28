@@ -347,12 +347,15 @@ checkbox (macOS or Linux only) or double clicking.
 Master Pattern Library
 ************************************
 
-In desktop packages that include the `EMsoft SHTdatabase <https://github.com/EMsoft-org/SHTdatabase>`_,
-click **Load bundled** to add the included EBSD masters to the searchable list.
-Search for **alpha-titanium** or **beta-Titanium**, for example, and select
-the entry matching the accelerating voltage of the scan. The library
-includes 10, 15, 20, 25 and 30 kV. Bundled entries are loaded on demand
-each time you use the wizard. Your own files remain in the saved library.
+The standard desktop package includes a nickel master for the example.
+For your scans, add validated masters matching the phases and accelerating
+voltage. The library saves your files for later use.
+
+The full `EMsoft SHTdatabase <https://github.com/EMsoft-org/SHTdatabase>`_
+is temporarily omitted. The masters at revision 7d41f76 predate a latitude
+correction in EMsoft and can shift orientations even if their symmetry is
+intact. Only test builds with that database have a **Load bundled** button.
+It adds the bundled entries for the current wizard session.
 Please cite the references identified by the masters you use.
 
 All previously used master patterns that aren't currently in the
