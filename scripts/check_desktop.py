@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -48,8 +49,20 @@ def check(args, work):
     require(gui.is_file(), f"Missing {gui}")
     for name in ("IndexEBSD", "MasterXcorr", "PatternRepack", "EBSPDims", "ShtWisdom", "mp2sht", "sht2png"):
         require((binaries / (name + ext)).is_file(), f"Missing {name}")
-    for name in ("README.txt", "licenses/EMSphInx.txt", "licenses/miniz.txt", "licenses/SHTfile.txt"):
-        require((resources / name).stat().st_size, f"Empty file {name}")
+    notices = ["EMSphInx", "miniz", "SHTfile", "FFTW", "HDF5"]
+    if os.name == "nt" or sys.platform == "darwin":
+        notices += ["wxWidgets", "wxWidgets-LGPL", "wxWidgets-GPL"]
+    if os.name == "nt":
+        notices += ["libpng", "jpeg", "libtiff", "zlib", "regex"]
+        if args.backend == "CUDA":
+            notices.append("NVIDIA-CUDA")
+        for pattern in ("vcruntime*.dll", "msvcp*.dll"):
+            require(not list(binaries.glob(pattern)), "Unexpected bundled Microsoft runtime")
+    for name in notices:
+        require((resources / "licenses" / (name + ".txt")).stat().st_size, f"Empty notice for {name}")
+    readme = (resources / "README.txt").read_text(encoding="utf-8")
+    metadata = re.match(r"EMSphInx (\S+) +(\S+) +[^\n]+\nBuild ([a-f0-9]+)\n", readme)
+    require(metadata is not None and metadata[2] == args.backend, "Unexpected release metadata")
     if args.with_masters:
         check_masters(database)
     else:
@@ -82,7 +95,8 @@ def check(args, work):
 
     version = run(index, "--version").strip()
     print(version)
-    require(version.endswith(" " + args.backend) and ":unknown" not in version, "Unexpected build")
+    require(version == f"IndexEBSD {metadata[1]}:{metadata[3]} {args.backend}",
+            "Executable and package metadata disagree")
     log = run(index, "index.nml")
     if args.backend in ("CUDA", "Metal"):
         require("GPU cross-correlation assembly path active" in log and

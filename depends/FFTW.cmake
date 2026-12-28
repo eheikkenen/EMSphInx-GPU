@@ -45,7 +45,8 @@ if(EMSPHINX_BUILD_FFTW)
 	if(EMSPHINX_FFTW_SOURCE_DIR)
 		set(FFTW_SOURCE SOURCE_DIR "${EMSPHINX_FFTW_SOURCE_DIR}")
 	else()
-		set(FFTW_SOURCE URL "https://www.fftw.org/fftw-3.3.7.tar.gz")
+		set(FFTW_SOURCE URL "https://www.fftw.org/fftw-3.3.7.tar.gz"
+			URL_HASH SHA256=3b609b7feba5230e8f6dd8d245ddbefac324c5a6ae4186947670d9ac2cd25573)
 	endif()
 
 	string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" FFTW_PROCESSOR)

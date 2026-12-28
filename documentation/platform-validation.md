@@ -97,6 +97,10 @@ with `-UwxBUILD_PRECOMP` to clear the old cached value.
 
 ## Apple Silicon macOS
 
+For release testing, run `bash scripts/validate_macos.sh 0.3.0-rc.1`.
+See the [CPU and Metal disk image checks](packaging.md#apple-silicon-disk-images).
+The commands below are for individual development builds.
+
 Use a native terminal where `uname -m` prints `arm64`, Apple Clang and
 the command line developer tools. Use arm64 dependencies throughout.
 These examples use the default command line generator.
@@ -135,7 +139,7 @@ The [Apple Silicon results](../test/benchmark/phase-9-macos.md) include
 the build fixes, interactive checks and both full titanium comparisons.
 The [desktop follow-up](../test/benchmark/phase-9-macos-desktop.md)
 covers the revised refinement algorithm, wizard round trips and
-[versioned disk image](packaging.md#apple-silicon-disk-image).
+[versioned disk image](packaging.md#apple-silicon-disk-images).
 For a Finder-style launch, copy the synthetic test namelist and its
 `input data` directory together into a fresh writable folder. Relative
 paths in the macOS GUI use the namelist's directory. The CLI still uses

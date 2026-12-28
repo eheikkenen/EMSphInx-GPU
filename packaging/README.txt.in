@@ -7,7 +7,9 @@ Copy the entire example folder to a writable location. Keep the input
 data subfolder with index.nml. The example uses six synthetic patterns
 and the nickel master included in the EMSphInx source.
 
-Windows     Extract the ZIP and open bin\EMSphInxEBSD.exe.
+Windows     Open bin\EMSphInxEBSD.exe after extracting the CPU ZIP or
+            running the CUDA setup. If the Microsoft Visual C++ runtime
+            is missing, install https://aka.ms/vc14/vc_redist.x64.exe
 Ubuntu      Install the DEB with APT and launch EMSphInx from the app
             menu. The example is in /usr/share/emsphinx/example.
 macOS       Drag EMSphInxEBSD.app to Applications. Copy the example
@@ -31,6 +33,8 @@ installed executable or its full path. Run IndexEBSD --version to
 identify the build. The desktop resolves relative paths from the
 namelist folder. The CLI uses its current working directory.
 
+Windows CUDA setup downloads and verifies cuFFT and the CUDA runtime
+from NVIDIA on first install. The same app can then run offline.
 The CUDA edition requests GPU correlation by default. Use a supported
 NVIDIA GPU and a current driver. Set EMSPHINX_GPU_DEBUG=1 for CLI
 diagnostics and look for "GPU cross-correlation assembly path active".

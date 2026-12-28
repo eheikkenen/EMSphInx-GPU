@@ -1,0 +1,21 @@
+{
+  "toolkit": "13.1.1",
+  "components": [
+    {
+      "name": "CUDA runtime",
+      "path": "cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-13.1.80-archive.zip",
+      "size": 3035009,
+      "sha256": "e6f76dba2be1850a08168e90d868b12368aacb6c7d71871efb019f2d9648e877",
+      "dll": "cudart64_13.dll",
+      "dll_sha256": "352ba4ebe61e9a3b171f357a3daf5dd15b6af4a9857673ff893bd6fd2964c075"
+    },
+    {
+      "name": "cuFFT",
+      "path": "libcufft/windows-x86_64/libcufft-windows-x86_64-12.1.0.78-archive.zip",
+      "size": 224028809,
+      "sha256": "b0a3df65c6ce60dc1aa695f47159a26d5172ac7411045abaeea2fbe948a42746",
+      "dll": "cufft64_12.dll",
+      "dll_sha256": "35bd3a32f9a0150abb6fd67fa0b91b1a49568b504b806ec37f44f4bfee1801c1"
+    }
+  ]
+}

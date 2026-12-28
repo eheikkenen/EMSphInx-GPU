@@ -15,7 +15,7 @@ CMake 4.2.3 built arm64 executables with static FFTW 3.3.7, HDF5 1.8.23
 and wxWidgets 3.2.12. Indexing used
 the portable CPU kernel, double-precision pattern transforms and FFTW.
 The [platform commands](../../documentation/platform-validation.md#apple-silicon-macos)
-and [DMG checks](../../documentation/packaging.md#apple-silicon-disk-image)
+and [DMG checks](../../documentation/packaging.md#apple-silicon-disk-images)
 reproduce the build and install checks.
 
 All three standard presets passed 22 of 23 tests at `7f33aff`.

@@ -8,7 +8,8 @@ Legal clearance for distribution is still open.
 
 ## Why the CUDA builds need review
 
-The Windows executable imports `cufft64_12.dll`. The Ubuntu executable
+Windows setup retrieves cuFFT and the CUDA runtime directly from NVIDIA.
+The resulting executable imports `cufft64_12.dll`. The Ubuntu executable
 links to `libcufft.so.11` and `libcudart.so.12`. Both also link FFTW and
 include GPL-covered EMSphInx code. See the [build targets](../CMakeLists.txt)
 and the [FFTW license](https://www.fftw.org/fftw3_doc/License-and-Copyright.html).
@@ -26,9 +27,9 @@ and the [FFTW license](https://www.fftw.org/fftw3_doc/License-and-Copyright.html
    executable. cuFFT is a separately supplied math library. We have
    no basis to assume that exception covers it.
 3. The [Free Software Foundation's GPL FAQ](https://ftp6.gwdg.de/pub/gnu/www/licenses/gpl-faq.html#GPLIncompatibleLibs)
-   explains its view of linking and exceptions. Moving cuFFT out of
-   the ZIP or having APT download it leaves the executables linked
-   to it. A separate installation alone does not settle that question.
+   explains its view of linking and exceptions. Both the Windows installer and
+   APT leave the executables linked to cuFFT. Separate downloads alone
+   do not settle that question.
 
 No CUDA linking exception was found in the project or bundled FFTW
 terms. Ask for a review of the specific binaries and permission from
@@ -53,12 +54,14 @@ Confirm the applicable terms for those exact files before redistribution.
   [SHTfile BSD notice](https://github.com/EMsoft-org/SHTfile/blob/e49ad6b9229e420f334654918f9c7b0213ffe186/LICENSE)
   and the selected HDF5 release's `COPYING` file. Check bundled third-party
   components as well as the [wxWidgets binary exception](https://wxwidgets.org/about/licence/).
-* For Windows, check the build environment's redistribution entitlement
-  against the [Microsoft terms and list of redistributable files](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).
-  The test ZIP uses release DLLs from the Visual C++ Redist directory.
-  Also review the GPL implications of including these DLLs in the ZIP.
-  An alternative is to direct users to the official Microsoft runtime
-  installer when the runtime is missing.
+* Windows packages now depend on the installed Visual C++ x64 runtime.
+  Use the [Microsoft installer](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+  when needed. The package check rejects application-local MSVC runtime
+  copies. Consult the [Microsoft redistribution terms](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution)
+  before bundling any additional Microsoft files.
+* The [matching source kit](packaging.md#matching-source-archive) includes
+  the project's build scripts, installer source and dependency archives.
+  Review final signatures and SHA-256 checksums after packaging.
 
 ## Master patterns and example data
 

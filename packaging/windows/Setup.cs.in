@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Compiled by scripts/build_windows_setup.py with the application and pinned manifest as resources.
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("EMSphInx CUDA setup")]
+[assembly: AssemblyVersion("@ASSEMBLY_VERSION@")]
+
+static class Installer {
+    public const string Version = "@BUILD@";
+    public const string Gui = @"bin\EMSphInxEBSD.exe";
+    public const string Terms = "https://docs.nvidia.com/cuda/archive/@TOOLKIT@/eula/index.html";
+    public const string Redist = "https://aka.ms/vc14/vc_redist.x64.exe";
+    const string Server = "https://developer.download.nvidia.com/compute/cuda/redist/";
+    const string Stamp = ".emsphinx-cuda-install";
+
+    public sealed class Component {
+        public string name { get; set; }
+        public string path { get; set; }
+        public string sha256 { get; set; }
+        public string dll { get; set; }
+        public string dll_sha256 { get; set; }
+        public long size { get; set; }
+    }
+
+    public sealed class Manifest {
+        public Component[] components { get; set; }
+    }
+
+    static Component[] ReadManifest() {
+        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("cuda.json"))
+        using (var reader = new StreamReader(stream))
+            return new JavaScriptSerializer().Deserialize<Manifest>(reader.ReadToEnd()).components;
+    }
+
+    public static bool HasRuntime() {
+        string[] dlls = { "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll" };
+        return dlls.All(dll => File.Exists(Path.Combine(Environment.SystemDirectory, dll)));
+    }
+
+    static string Hash(Stream input) {
+        using (var sha = SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "").ToLowerInvariant();
+    }
+
+    static bool Valid(string path, string hash) {
+        if (!File.Exists(path)) return false;
+        using (var stream = File.OpenRead(path)) return Hash(stream) == hash;
+    }
+
+    // Use only the fixed NVIDIA host and paths from the embedded manifest.
+    static void Download(Component part, string target, Action<long> progress, CancellationToken stop) {
+        using (var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }))
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop)) {
+            timeout.CancelAfter(TimeSpan.FromMinutes(15));
+            using (var response = client.GetAsync(Server + part.path,
+                    HttpCompletionOption.ResponseHeadersRead, timeout.Token).GetAwaiter().GetResult()) {
+                response.EnsureSuccessStatusCode();
+                using (var input = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                using (timeout.Token.Register(input.Dispose))
+                using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write)) {
+                    var block = new byte[131072];
+                    int count;
+                    while ((count = input.Read(block, 0, block.Length)) != 0) {
+                        timeout.Token.ThrowIfCancellationRequested();
+                        if (output.Length + count > part.size)
+                            throw new InvalidDataException("Unexpected download size for " + part.name);
+                        output.Write(block, 0, count);
+                        progress(output.Length);
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep the verified archive open until the one expected member has been extracted.
+    static void Unpack(Component part, string archive, string target) {
+        using (var file = File.OpenRead(archive)) {
+            if (file.Length != part.size || Hash(file) != part.sha256)
+                throw new InvalidDataException(part.name + " failed verification. Retry with a fresh archive.");
+            file.Position = 0;
+            using (var zip = new ZipArchive(file)) {
+                string name = Path.GetFileNameWithoutExtension(part.path) + "/bin/x64/" + part.dll;
+                var member = zip.GetEntry(name);
+                if (member == null) throw new InvalidDataException("Missing " + part.dll);
+                member.ExtractToFile(target);
+            }
+        }
+        if (!Valid(target, part.dll_sha256)) throw new InvalidDataException(part.dll + " failed verification.");
+    }
+
+    static void CheckDirectory(string path) {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Choose a folder without directory links for EMSphInx.");
+    }
+
+    static void Repair(string stage, string root) {
+        // Repair only this build's binaries. Never overwrite user scans or examples.
+        string bin = Path.Combine(root, "bin");
+        Directory.CreateDirectory(bin);
+        CheckDirectory(bin);
+        foreach (var file in Directory.GetFiles(Path.Combine(stage, "bin"))) {
+            string dest = Path.Combine(bin, Path.GetFileName(file));
+            if (!File.Exists(dest)) {
+                File.Move(file, dest);
+            } else {
+                using (var input = File.OpenRead(file)) {
+                    if (Valid(dest, Hash(input))) continue;
+                }
+                File.Replace(file, dest, null);
+            }
+        }
+    }
+
+    public static void Install(string root, Action<string, int> report, CancellationToken stop) {
+        if (!HasRuntime()) throw new IOException("Install Microsoft's Visual C++ x64 runtime first. " + Redist);
+        root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+        var parent = Directory.GetParent(root);
+        if (parent == null) throw new IOException("Choose a separate folder for EMSphInx.");
+        bool exists = Directory.Exists(root);
+        if (exists) {
+            CheckDirectory(root);
+            string stamp = Path.Combine(root, Stamp);
+            if (!File.Exists(stamp) || File.ReadAllText(stamp) != Version)
+                throw new IOException("That folder already exists. Choose a new folder for EMSphInx.");
+        }
+        string temp = Path.Combine(parent.FullName, ".emsphinx-" + Guid.NewGuid().ToString("N"));
+        string stage = Path.Combine(temp, "app");
+        Directory.CreateDirectory(stage);
+        try {
+            report("Preparing EMSphInx", 0);
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.zip"))
+            using (var zip = new ZipArchive(stream)) zip.ExtractToDirectory(stage);
+            var parts = ReadManifest();
+            long total = parts.Sum(part => part.size), done = 0;
+            foreach (var part in parts) {
+                stop.ThrowIfCancellationRequested();
+                if (exists && Valid(Path.Combine(root, "bin", part.dll), part.dll_sha256)) {
+                    done += part.size;
+                    continue;
+                }
+                string name = Path.GetFileName(part.path);
+                string archive = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name);
+                if (!File.Exists(archive)) {
+                    archive = Path.Combine(temp, name);
+                    int last = -1;
+                    string label = "Downloading " + part.name + " from NVIDIA";
+                    report(label, (int)(done * 95 / total));
+                    Download(part, archive, bytes => {
+                        int percent = (int)((done + bytes) * 95 / total);
+                        if (last != percent) report(label, percent);
+                        last = percent;
+                    }, stop);
+                }
+                done += part.size;
+                stop.ThrowIfCancellationRequested();
+                report("Verifying " + part.name, (int)(done * 95 / total));
+                Unpack(part, archive, Path.Combine(stage, "bin", part.dll));
+            }
+            stop.ThrowIfCancellationRequested();
+            report("Installing the desktop app and command-line tools", 98);
+            if (exists) {
+                Repair(stage, root);
+            } else {
+                File.WriteAllText(Path.Combine(stage, Stamp), Version);
+                Directory.Move(stage, root);
+            }
+            report("Ready", 100);
+        } finally {
+            try { Directory.Delete(temp, true); }
+            catch (IOException) {}
+            catch (UnauthorizedAccessException) {}
+        }
+    }
+
+    [STAThread]
+    static int Main(string[] args) {
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        bool portable = args.Length == 2 && args[0] == "--portable";
+        if (args.Length != 0 && !portable) {
+            if (args.Length != 3 || args[0] != "--install-only" || args[2] != "--accept-nvidia-license")
+                return 2;
+            try {
+                int previous = -10;
+                Install(args[1], (message, percent) => {
+                    if (percent >= previous + 10 || percent == 100) {
+                        Console.WriteLine("{0}% {1}", percent, message);
+                        previous = percent;
+                    }
+                }, CancellationToken.None);
+                return 0;
+            } catch (Exception e) {
+                Console.Error.WriteLine(e.GetBaseException().Message);
+                return 1;
+            }
+        }
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.Run(new Setup(portable ? args[1] : null));
+        return 0;
+    }
+}
+
+sealed class Setup : Form {
+    readonly string root;
+    readonly Label status = new Label();
+    readonly ProgressBar bar = new ProgressBar();
+    readonly CheckBox shortcut = new CheckBox { Text = "Add a Start menu shortcut" };
+    readonly Button start = new Button { Text = "Install and open" };
+    readonly Button cancel = new Button { Text = "Cancel" };
+    CancellationTokenSource stop;
+
+    public Setup(string folder) {
+        SuspendLayout();
+        root = folder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs", "EMSphInx", Installer.Version + "-CUDA");
+        shortcut.Checked = folder == null;
+        Text = "EMSphInx CUDA setup  •  " + Installer.Version;
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        Font = new Font("Segoe UI", 10F);
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        StartPosition = FormStartPosition.CenterScreen;
+        MaximizeBox = false;
+        ClientSize = new Size(536, 345);
+        BackColor = SystemColors.Window;
+        ForeColor = SystemColors.WindowText;
+        var title = new Label { Text = "EMSphInx for NVIDIA GPUs", Font = new Font("Segoe UI Semibold", 16F) };
+        var description = new Label {
+            Text = "Install the desktop app and command-line tools for this account. Setup downloads @SIZE@ MiB " +
+                   "from NVIDIA. A compatible GPU and driver are required."
+        };
+        var terms = new LinkLabel { Text = "By installing, you agree to the NVIDIA CUDA license." };
+        int link = terms.Text.IndexOf("NVIDIA", StringComparison.Ordinal);
+        terms.LinkArea = new LinkArea(link, terms.Text.Length - 1 - link);
+        terms.LinkClicked += delegate { OpenLink(Installer.Terms); };
+        Controls.AddRange(new Control[] { title, description, terms, shortcut, status, bar, start, cancel });
+        title.SetBounds(24, 18, 492, 38);
+        description.SetBounds(26, 66, 486, 67);
+        terms.SetBounds(26, 138, 486, 26);
+        shortcut.SetBounds(26, 170, 476, 28);
+        status.SetBounds(26, 211, 484, 26);
+        bar.SetBounds(26, 241, 484, 10);
+        start.SetBounds(242, 282, 158, 37);
+        cancel.SetBounds(412, 282, 98, 37);
+        using (var g = CreateGraphics()) Scale(new SizeF(g.DpiX / 96F, g.DpiY / 96F));
+        ResumeLayout(true);
+        AcceptButton = start;
+        CancelButton = cancel;
+        start.Click += Run;
+        cancel.Click += delegate { Close(); };
+        FormClosing += delegate(object sender, FormClosingEventArgs e) {
+            if (stop == null) return;
+            e.Cancel = true;
+            stop.Cancel();
+            status.Text = "Cancelling setup…";
+        };
+    }
+
+    void OpenLink(string address) {
+        try { Process.Start(address); }
+        catch (Exception) { MessageBox.Show(this, address, Text); }
+    }
+
+    void UpdateProgress(string text, int percent) {
+        BeginInvoke(new Action(delegate {
+            status.Text = text + "   " + percent + "%";
+            bar.Value = percent;
+        }));
+    }
+
+    void CreateShortcut(string exe) {
+        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "EMSphInx (CUDA).lnk");
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+        dynamic link = shell.CreateShortcut(path);
+        link.TargetPath = exe;
+        link.WorkingDirectory = Path.GetDirectoryName(exe);
+        link.Save();
+    }
+
+    async void Run(object sender, EventArgs evt) {
+        if (!Installer.HasRuntime()) {
+            if (MessageBox.Show(this, "Install the Microsoft Visual C++ x64 runtime, then try again. " +
+                "Open the Microsoft download now?", Text, MessageBoxButtons.YesNo) == DialogResult.Yes)
+                OpenLink(Installer.Redist);
+            return;
+        }
+        start.Enabled = shortcut.Enabled = false;
+        stop = new CancellationTokenSource();
+        bool close = false;
+        try {
+            string target = Path.GetFullPath(root);
+            await Task.Run(() => Installer.Install(target, UpdateProgress, stop.Token));
+            stop.Token.ThrowIfCancellationRequested();
+            string exe = Path.Combine(target, Installer.Gui);
+            if (shortcut.Checked) {
+                try { CreateShortcut(exe); }
+                catch (Exception) {
+                    MessageBox.Show(this, "Setup could not add the shortcut. Open the app from\n" + exe, Text);
+                }
+            }
+            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = target, UseShellExecute = false });
+            close = true;
+        } catch (Exception e) {
+            if (stop.IsCancellationRequested) {
+                close = true;
+            } else {
+                status.Text = "Setup stopped. You can retry.";
+                string reason = e is OperationCanceledException ? "The download timed out." : e.GetBaseException().Message;
+                MessageBox.Show(this, reason + "\n\nFor an offline installation, put both matching NVIDIA ZIP " +
+                    "files beside setup and retry.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                start.Text = "Retry";
+                start.Enabled = shortcut.Enabled = true;
+            }
+        } finally {
+            stop.Dispose();
+            stop = null;
+        }
+        if (close) Close();
+    }
+}
