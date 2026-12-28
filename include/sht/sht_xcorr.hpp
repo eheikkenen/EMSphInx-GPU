@@ -375,6 +375,13 @@ namespace emsphinx {
 			//             not using the chain rule assumes that the effect of the window is small near the peak
 			Real refinePeak(std::complex<Real> const * const gln, Real * const eu, const Real eps = Real(0.01));
 
+			//@brief    : refine a rotation and normalize its correlation for another detector position
+			//@param gln: spherical harmonic coefficients for the second function
+			//@param eu : rotation to refine as ZYZ euler angle
+			//@param win: spherical harmonic coefficients for the mask function at the other position
+			//@return   : (semi)normalized cross correlation of peak
+			Real refinePeak(std::complex<Real> const * const gln, Real * const eu, std::complex<Real> const * const win);
+
 			//@brief : get a copy of the stored spherical correlator
 			//@return: unique pointer to copy of current correlator
 			std::unique_ptr<PhaseCorrelator<Real> > clone() const {return std::unique_ptr<PhaseCorrelator<Real> >(new NormalizedCorrelator(*this));}
@@ -448,8 +455,9 @@ namespace emsphinx {
 			//@brief    : compute the normalization denominator at an arbitrary rotation
 			//@param cor: correlator object
 			//@param eu : rotation to compute normalization for
+			//@param win: spherical harmonic coefficients for another mask function (NULL to use the stored one)
 			//@return   : normalization
-			Real denominator(Correlator<Real>& cor, Real * const eu) const;
+			Real denominator(Correlator<Real>& cor, Real * const eu, std::complex<Real> const * win = NULL) const;
 		};
 
 		namespace detail {
@@ -1593,6 +1601,17 @@ namespace emsphinx {
 			return cor / ncLut->denominator(*this, eu);//normalize peak
 		}
 
+		//@brief    : refine a rotation and normalize its correlation for another detector position
+		//@param gln: spherical harmonic coefficients for the second function
+		//@param eu : rotation to refine as ZYZ euler angle
+		//@param win: spherical harmonic coefficients for the mask function at the other position
+		//@return   : (semi)normalized cross correlation of peak
+		template <typename Real>
+		Real NormalizedCorrelator<Real>::refinePeak(std::complex<Real> const * const gln, Real * const eu, std::complex<Real> const * const win) {
+			const Real cor = Correlator<Real>::refinePeak(ncLut->flm.data(), gln, ncLut->mr, ncLut->nf, eu);
+			return cor / ncLut->denominator(*this, eu, win);
+		}
+
 		//@brief     : construct a spherical correlator for a given bandwidth
 		//@param cor : correlator object
 		//@param flm : spherical harmonic coefficients for the reference function
@@ -1636,14 +1655,16 @@ namespace emsphinx {
 		//@brief    : compute the normalization denominator at an arbitrary rotation
 		//@param cor: correlator object
 		//@param eu : rotation to compute normalization for
+		//@param win: spherical harmonic coefficients for another mask function (NULL to use the stored one)
 		//@return   : normalization
 		template <typename Real>
-		Real NormalizedCorrelator<Real>::Constants::denominator(Correlator<Real>& cor, Real * const eu) const {
-			const auto [mrf, mrf2] = cor.windowSums(flm.data(), flm2.data(), mlm.data(), eu, mr, nf);
+		Real NormalizedCorrelator<Real>::Constants::denominator(Correlator<Real>& cor, Real * const eu, std::complex<Real> const * win) const {
+			if(NULL == win) win = mlm.data();
+			const auto [mrf, mrf2] = cor.windowSums(flm.data(), flm2.data(), win, eu, mr, nf);
 
 			//finally compute the integral of the window function
 			// const Real s2m = mlm[0].real() / std::sqrt(emsphinx::Constants<Real>::pi * Real(4));//assumes the window function is a binary mask, {fractional from [0,1]}
-			const Real s2m = mlm[0].real() * std::sqrt(emsphinx::Constants<Real>::pi * Real(4));//assumes the window function is a binary mask [0,4pi]
+			const Real s2m = win[0].real() * std::sqrt(emsphinx::Constants<Real>::pi * Real(4));//assumes the window function is a binary mask [0,4pi]
 
 			//now we have all the parts needed to compute the denominator (equation 8)
 			const Real fWbar = mrf / s2m;

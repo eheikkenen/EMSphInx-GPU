@@ -35,6 +35,10 @@
 #ifndef _PAT_CEN_PAN_H_
 #define _PAT_CEN_PAN_H_
 
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <utility>
 #include <wx/artprov.h>
 #include <wx/xrc/xmlres.h>
 #include <wx/string.h>
@@ -65,6 +69,7 @@
 class PatternCenterPanel : public ValidityPanel
 {
 	private:
+		std::function<void()> fit;
 		size_t m_lstBin = 1;//last binning value
 		bool m_vendorCenter = false;//use the side that supplied the coordinates, before conversion
 		size_t m_binW = 0, m_binH = 0;//binned detector size (must be set from external knowledge)
@@ -114,7 +119,11 @@ class PatternCenterPanel : public ValidityPanel
 		void BinningChanged( wxCommandEvent& event ) { binChged  ();    testValid();}
 		void PixSzChanged  ( wxCommandEvent& event ) { pixSzChged();    testValid();}
 		void DetWidChanged ( wxCommandEvent& event ) { detWChged ();    testValid();}
-		void VendorChanged ( wxCommandEvent& event ) { computeVendor(); testValid();}
+		void VendorChanged ( wxCommandEvent& event ) {
+			computeVendor();
+			m_vendorCenter = hasXst() && hasYst() && hasZst();
+			testValid();
+		}
 		void PcxChanged    ( wxCommandEvent& event ) { computeVendor(); testValid();}
 		void PcyChanged    ( wxCommandEvent& event ) { computeVendor(); testValid();}
 		void LChanged      ( wxCommandEvent& event ) { computeVendor(); testValid();}
@@ -123,7 +132,12 @@ class PatternCenterPanel : public ValidityPanel
 		void ZstarChanged  ( wxCommandEvent& event ) { computeEMsoft(); testValid();}
 		void TltChanged    ( wxCommandEvent& event ) {                  testValid();}
 
-		void DoFit         ( wxCommandEvent& event ) { event.Skip(); }
+		void DoFit(wxCommandEvent&) { if(fit && isValid()) fit(); }
+
+		void testValid() override {
+			m_btnFit->Enable(fit && isValid());
+			ValidityPanel::testValid();
+		}
 
 		void binChged ();
 		void pixSzChged();//update detector size from pixel size
@@ -143,17 +157,21 @@ class PatternCenterPanel : public ValidityPanel
 		bool hasTlt () const {return !m_txtTlt   ->GetLineText(0).IsEmpty();}
 
 		//get numeric values of fields
-		long   getBin () const {long   v; m_txtBin   ->GetLineText(0).ToLong  (&v); return v;}
+		long   getBin () const {long v = 0; m_txtBin->GetValue().ToLong(&v); return v;}
 		long   getUbDW() const {long   v; m_txtUnDetW->GetLineText(0).ToLong  (&v); return v;}
-		double getPxSz() const {double v; m_txtPxSz  ->GetLineText(0).ToDouble(&v); return v;}
-		double getDetW() const {double v; m_txtDetW  ->GetLineText(0).ToDouble(&v); return v;}
-		double getPcx () const {double v; m_txtPcx   ->GetLineText(0).ToDouble(&v); return v;}
-		double getPcy () const {double v; m_txtPcy   ->GetLineText(0).ToDouble(&v); return v;}
-		double getL   () const {double v; m_txtL     ->GetLineText(0).ToDouble(&v); return v;}
-		double getXst () const {double v; m_txtXstar ->GetLineText(0).ToDouble(&v); return v;}
-		double getYst () const {double v; m_txtYstar ->GetLineText(0).ToDouble(&v); return v;}
-		double getZst () const {double v; m_txtZstar ->GetLineText(0).ToDouble(&v); return v;}
-		double getTlt () const {double v; m_txtTlt   ->GetLineText(0).ToDouble(&v); return v;}
+		static double number(const wxTextCtrl* field) {
+			double v;
+			return field->GetValue().ToDouble(&v) ? v : std::numeric_limits<double>::quiet_NaN();
+		}
+		double getPxSz() const {return number(m_txtPxSz);}
+		double getDetW() const {return number(m_txtDetW);}
+		double getPcx () const {return number(m_txtPcx);}
+		double getPcy () const {return number(m_txtPcy);}
+		double getL   () const {return number(m_txtL);}
+		double getXst () const {return number(m_txtXstar);}
+		double getYst () const {return number(m_txtYstar);}
+		double getZst () const {return number(m_txtZstar);}
+		double getTlt () const {return number(m_txtTlt);}
 
 		//set numeric values of fields
 		void setBin (long   v) const {m_txtBin   ->Clear(); m_txtBin   ->operator<<(v);}
@@ -171,7 +189,6 @@ class PatternCenterPanel : public ValidityPanel
 	public:
 		//@brief: sanity check the current state
 		//@return: true if the values parsed from the panel are reasonable, false otherwise
-		//@note  : checks for has a file, has detector sizes, and has an AHE value
 		std::string validMsg() const {
 			if(!hasBin()) return "binning empty";
 			if(!hasPxSz()) return "binned pixel size empty";
@@ -180,7 +197,28 @@ class PatternCenterPanel : public ValidityPanel
 			if(!hasPcy()) return "pcy empty";
 			if(!hasL()) return "L empty";
 			if(!hasTlt()) return "detector tilt empty";
+			if(!std::isfinite(getDelta()) || getDelta() <= 0) return "enter a positive pixel size and binning";
+			if(!std::isfinite(getTlt())) return "enter a detector tilt";
+			if(m_chcVendor->GetSelection() != wxNOT_FOUND && (!hasXst() || !hasYst() || !hasZst()))
+				return "enter all three vendor coordinates";
+			if(!std::isfinite(getPcx()) || !std::isfinite(getPcy()) || !std::isfinite(getL()) || getL() <= 0)
+				return "enter a pattern center with positive detector distance";
 			return "";
+		}
+
+		void setFitHandler(std::function<void()> handler) {
+			fit = std::move(handler);
+			testValid();
+		}
+
+		// A fit is returned in the same convention as the starting values.
+		// Keep the binning, pixel size, vendor selection and tilt intact.
+		void setCenterValues(double x, double y, double z) {
+			(m_vendorCenter ? m_txtXstar : m_txtPcx)->ChangeValue(formatDouble(x));
+			(m_vendorCenter ? m_txtYstar : m_txtPcy)->ChangeValue(formatDouble(y));
+			(m_vendorCenter ? m_txtZstar : m_txtL)->ChangeValue(formatDouble(z));
+			updateDerivedCenter();
+			testValid();
 		}
 
 		PatternCenterPanel( wxWindow* parent, wxWindowID id = wxID_ANY, const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxSize( 400,400 ), long style = wxTAB_TRAVERSAL, const wxString& name = wxEmptyString );
@@ -276,7 +314,6 @@ void PatternCenterPanel::EnablePatCen(bool enb) {
 	m_txtL     ->Enable(enb);
 	m_txtZstar ->Enable(enb);
 	m_txtTlt   ->Enable(enb);
-	// m_btnFit   ->Enable(enb);
 }
 
 //@brief: compute the emsoft pattern center from x*, y*, z* if possible
@@ -399,23 +436,14 @@ void PatternCenterPanel::setPatternCenter(const double x, const double y, const 
 	m_vendorCenter = "emsoft" != ven;
 	if("bruker" == ven) {
 		m_chcVendor->SetSelection(0);
-	} else if("edax" == ven) {
+	} else if("edax" == ven || "tsl" == ven) {
 		m_chcVendor->SetSelection(1);
 	} else if("oxford" == ven) {
 		m_chcVendor->SetSelection(2);
-	} else if("emsoft" == ven) {
-		m_txtPcx->ChangeValue(formatDouble(x));
-		m_txtPcy->ChangeValue(formatDouble(y));
-		m_txtL  ->ChangeValue(formatDouble(z));
-	} else {
+	} else if("emsoft" != ven) {
 		throw std::runtime_error("unknown vendor " + ven);
 	}
-	if(m_vendorCenter) {
-		m_txtXstar->ChangeValue(formatDouble(x));
-		m_txtYstar->ChangeValue(formatDouble(y));
-		m_txtZstar->ChangeValue(formatDouble(z));
-	}
-	updateDerivedCenter();
+	setCenterValues(x, y, z);
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -500,7 +528,7 @@ PatternCenterPanel::PatternCenterPanel( wxWindow* parent, wxWindowID id, const w
 	m_chcVendor = new wxChoice  ( sbPatCen ->GetStaticBox(), wxID_ANY,                wxDefaultPosition, wxDefaultSize, m_chcVendorNChoices, m_chcVendorChoices, 0 );
 	m_btnFit    = new wxButton  ( sbPatCen ->GetStaticBox(), wxID_ANY, wxT("Fit..."), wxDefaultPosition, wxDefaultSize, 0 );
 	m_chcVendor->SetSelection( -1 );
-	m_btnFit->Enable(false);//need to write fit routine
+	m_btnFit->Disable();
 
 	//assemble pixel size grid
 	fgPixSz->Add( staTxtBin  , 0, wxALL|wxALIGN_CENTER_VERTICAL|wxALIGN_CENTER_HORIZONTAL, 5 );

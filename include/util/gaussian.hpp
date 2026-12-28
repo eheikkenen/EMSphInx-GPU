@@ -92,8 +92,8 @@ namespace gaussian {
 		//@param w: image width
 		//@param h: image height
 		//@param r: circle radius
-		static BckgSub2D CircMask(const int w, const int h, const int r);
-		static BckgSub2D CircMask(const int w, const int h) {return CircMask(w, h, std::min(w, h) / 2);}
+		static BckgSub2D CircMask(const int w, const int h, const double r);
+		static BckgSub2D CircMask(const int w, const int h) {return CircMask(w, h, std::min(w, h) / 2.0);}
 
 		//@brief    : fit background from an image
 		//@param im : image to subtract background from
@@ -235,15 +235,14 @@ namespace gaussian {
 	//@param h: image height
 	//@param r: circle radius
 	template <typename Real>
-	BckgSub2D<Real> BckgSub2D<Real>::CircMask(const int w, const int h, const int r) {
-		const int w2 = w/2;
-		const int h2 = h/2;
-		const int rr = r*r;
+	BckgSub2D<Real> BckgSub2D<Real>::CircMask(const int w, const int h, const double r) {
+		// Use the same pixel centers as the detector projection, including on even-sized images.
+		const double rr = r*r;
 		std::shared_ptr< std::vector<char> > mask = std::make_shared< std::vector<char> >(w * h, 0);
 		for(int j = 0; j < h; j++) {
-			const int y = j - h2;
+			const double y = j - (h - 1) / 2.0;
 			for(int i = 0; i < w; i++) {
-				const int x = i - w2;
+				const double x = i - (w - 1) / 2.0;
 				if(x * x + y * y <= rr) mask->operator[](j * w + i) = 1;
 			}
 		}

@@ -36,8 +36,10 @@
 #define _DETECTOR_H_
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <array>
+#include <string>
 
 #include "H5Cpp.h"
 
@@ -72,6 +74,7 @@ namespace emsphinx {
 			Real   cX  , cY  ;//x/y pattern center position relative to center of image (in pixels)
 			Real   sDst      ;//scintillator distance in microns
 			bool   circ      ;//true / false if a circular mask should/shouldn't be used
+			Real   maskRadius = Real(0.5);//fraction of the shorter side, preserved when rescaling
 			bool   flip      ;//true / false if the images are vertically flipped (image coordinate system / cartesian coordinat system) [origin top left/origin bottom left]
 
 			//@brief: construct an empty geometry
@@ -118,6 +121,17 @@ namespace emsphinx {
 			//@param note : camera and pixel size need to be set first
 			void patternCenterBruker(const Real xStar, const Real yStar, const Real zStar);
 
+			//@brief       : set pattern center in the convention of a vendor
+			//@param vendor: "EMsoft", "EDAX" (or "tsl"), "Oxford" or "Bruker"
+			//@param pctr  : the three parameters of the pattern center
+			//@param note  : camera and pixel size need to be set first
+			void setPatternCenter(const std::string& vendor, double const * const pctr);
+
+			//@brief       : get pattern center in the convention of a vendor
+			//@param vendor: "EMsoft", "EDAX" (or "tsl"), "Oxford" or "Bruker"
+			//@return      : the three parameters of the pattern center
+			std::array<double, 3> getPatternCenter(const std::string& vendor) const;
+
 			//@brief      : build a detector using electron channeling pattern parameters
 			//@param dim  : size (sidelength) of ECP in pixels
 			//@param theta: maximum procession angle in degrees
@@ -125,7 +139,11 @@ namespace emsphinx {
 
 			//@brief     : set if a circular mask should be used
 			//@param mask: true/false if a circular mask should/shouldn't be used
-			void maskPattern(const bool mask) {circ = mask;}
+			//@param radius: radius in detector pixels after cameraSize(), or zero for the inscribed circle
+			void maskPattern(const bool mask, const Real radius = 0) {
+				circ = mask;
+				maskRadius = radius > 0 ? radius / std::min(w, h) : Real(0.5);
+			}
 
 			//@brief         : set if detector images are vertically flipped
 			//@param flipVert: true/false detector images are/aren't vertically flipped
@@ -141,6 +159,7 @@ namespace emsphinx {
 			//@param pix: [optional] location to store interpolation pixel
 			//@param flp: [optional] is the image to interpolate from flipped vertically
 			//@return   : true / false if the direction lies inside / outside the detector
+			//@note     : with pix, directions within half a pixel of the edge (or circular mask) are outside too
 			bool interpolatePixel(Real const * const n, image::BiPix<Real> * const pix = NULL, const bool flp = false) const;
 
 			//@brief  : get the sample direction the points toward the specified pixel
@@ -216,6 +235,11 @@ namespace emsphinx {
 			//@param iq : location to write pattern image quality (NULL to skip computation)
 			//@return   : sqrt(integral of pat^2) (properly weighted on the sphere), 0 if sum == false
 			Real unproject(Real * const pat, Real * const sph, Real * const iq = NULL);
+
+			//@brief    : compute the norm of a spherical function within the detector window, without its mean
+			//@param sph: function on the square legendre grid
+			//@return   : sqrt(integral of (sph - mean)^2) over the window
+			Real windowNorm(Real const * const sph) const;
 
 			//@brief : get a copy of the stored back projector
 			//@return: unique pointer to copy of current projector
@@ -313,6 +337,36 @@ namespace emsphinx {
 			sDst = zStar * h * pX;
 		}
 
+		//@brief       : set pattern center in the convention of a vendor
+		//@param vendor: "EMsoft", "EDAX" (or "tsl"), "Oxford" or "Bruker"
+		//@param pctr  : the three parameters of the pattern center
+		//@param note  : camera and pixel size need to be set first
+		template <typename Real>
+		void Geometry<Real>::setPatternCenter(const std::string& vendor, double const * const pctr) {
+			if("EMsoft" == vendor) {
+				patternCenter      (pctr[0], pctr[1], pctr[2]);
+			} else if("EDAX" == vendor || "tsl" == vendor) {
+				patternCenterTSL   (pctr[0], pctr[1], pctr[2]);
+			} else if("Oxford" == vendor) {
+				patternCenterOxford(pctr[0], pctr[1], pctr[2]);
+			} else if("Bruker" == vendor) {
+				patternCenterBruker(pctr[0], pctr[1], pctr[2]);
+			} else throw std::runtime_error("unknown vendor for pattern center `" + vendor + "'");
+		}
+
+		//@brief       : get pattern center in the convention of a vendor
+		//@param vendor: "EMsoft", "EDAX" (or "tsl"), "Oxford" or "Bruker"
+		//@return      : the three parameters of the pattern center
+		template <typename Real>
+		std::array<double, 3> Geometry<Real>::getPatternCenter(const std::string& vendor) const {
+			if("EMsoft" == vendor) return {cX, cY, sDst};
+			const double x = cX / w + 0.5;
+			if("EDAX" == vendor || "tsl" == vendor) return {x, (cY + h / 2.0) / w, sDst / (w * pX)};
+			if("Oxford" == vendor) return {x, 0.5 + cY / h, sDst / (w * pX)};
+			if("Bruker" == vendor) return {x, 0.5 - cY / h, sDst / (h * pX)};
+			throw std::runtime_error("unknown vendor for pattern center `" + vendor + "'");
+		}
+
 		//@brief      : build a detector using electron channeling pattern parameters
 		//@param dim  : size (sidelength) of ECP in pixels
 		//@param theta: maximum procession angle in degrees
@@ -322,7 +376,7 @@ namespace emsphinx {
 			dTlt = -90;//detector directly above sample
 			dOmg = 0;//no detector rotation
 			cX = cY = 0;//no pattern center adjustment
-			circ = true ;//maximum procession angle -> circular patterns
+			maskPattern(true);//maximum procession angle -> circular patterns
 			flip = false;//we shouldn't need to flip the pattern
 			w = h = dim;//save effective detector size
 			sDst = 10000;//select an arbitrary detector distance (I've used a common working distance)
@@ -391,19 +445,49 @@ namespace emsphinx {
 			      Real Y = (cY + y / pY) / h + Real(0.5);
 
 			// check if we're inside the detector
-			if(std::signbit(X) || std::signbit(Y) || X > 1 || Y > 1) return false;//outside of frame
+			if(!(X >= 0 && X <= 1 && Y >= 0 && Y <= 1)) return false;//outside of frame
 			if(flp) Y = Real(1) - Y;
 
-			//check against circular mask if needed
+			// Allow for roundoff in the direction -> pixel conversion at exact pixel centers.
+			const Real tol = Real(8) * std::numeric_limits<Real>::epsilon() * std::max(w, h);
+			const Real radius = maskRadius * std::min(w, h);
 			if(circ) {
 				const Real dX = (X - Real(0.5)) * w;//horizontal distance from center in pixels
 				const Real dY = (Y - Real(0.5)) * h;//vertical distance from center in pixels
-				const Real r = Real(std::min(w, h)) / 2;//radius of circular mask
-				if(r * r < dX * dX + dY * dY) return false;
+				const Real r = pix ? radius - Real(0.5) + tol : radius;
+				if(r < 0 || r * r < dX * dX + dY * dY) return false;
 			}
 
-			//if we made it this far we're in frame, compute relative contribution from neighboring pixels
-			if(pix != NULL) pix->bilinearCoeff(X, Y, w, h);
+			if(!pix) return true;
+			// Only interpolate between pixel centers. Clamp only the roundoff margin.
+			const Real i = X * w - Real(0.5), j = Y * h - Real(0.5);
+			if(i < -tol || j < -tol || i > w - 1 + tol || j > h - 1 + tol) return false;
+			pix->bilinearCoeff(std::clamp(i, Real(0), Real(w - 1)) / std::max<size_t>(w - 1, 1),
+			                   std::clamp(j, Real(0), Real(h - 1)) / std::max<size_t>(h - 1, 1), w, h);
+
+			// A diagonal neighbor can cross the circle even with a half-pixel inset.
+			// Redirect excluded reads too, since zero times a masked NaN is still NaN.
+			if(circ) {
+				Real sum = 0;
+				size_t valid = 0;
+				bool clipped = false;
+				for(size_t k = 0; k < 4; ++k) {
+					const Real dx = Real(pix->inds[k] % w) - Real(w - 1) / 2;
+					const Real dy = Real(pix->inds[k] / w) - Real(h - 1) / 2;
+					if(dx * dx + dy * dy > radius * radius) {
+						pix->wgts[k] = 0;
+						clipped = true;
+					} else {
+						valid = pix->inds[k];
+						sum += pix->wgts[k];
+					}
+				}
+				if(sum <= 0) return false;
+				if(clipped) for(size_t k = 0; k < 4; ++k) {
+					if(pix->wgts[k] == 0) pix->inds[k] = valid;
+					pix->wgts[k] /= sum;
+				}
+			}
 			return true;
 		}
 
@@ -590,6 +674,7 @@ namespace emsphinx {
 				}
 			}
 
+			if(iPts.empty()) throw std::runtime_error("no projection samples inside the detector window, check the mask and pattern center");
 			//accumulate solid angle sums
 			omgW = std::accumulate(omeg.cbegin(), omeg.cend(), Real(0));
 			omgS = 0;
@@ -748,7 +833,7 @@ namespace emsphinx {
 					Kokkos::View<Real*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> > hSph(sph, sphN);
 					Kokkos::deep_copy(hSph, sphere);
 
-					static const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
+					const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
 					return var;
 				}
 #endif
@@ -778,7 +863,7 @@ namespace emsphinx {
 				for(size_t i = 0; i < pLut->iPts.size(); i++) sph[pIpt[i].idx] = iVal[i];
 
 				//compute sum if needed
-				static const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
+				const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
 				return var;
 			}
 
@@ -789,6 +874,22 @@ namespace emsphinx {
 		template <typename Real>
 		void BackProjector<Real>::mask(Real * const sph) {
 			for(const image::BiPix<Real>& p: pLut->iPts) sph[p.idx] = 1;
+		}
+
+		//@brief    : compute the norm of a spherical function within the detector window, without its mean
+		//@param sph: function on the square legendre grid
+		//@return   : sqrt(integral of (sph - mean)^2) over the window
+		template <typename Real>
+		Real BackProjector<Real>::windowNorm(Real const * const sph) const {
+			const auto& pts = pLut->iPts;
+			Real mean = 0, sumSq = 0;
+			for(size_t i = 0; i < pts.size(); i++) mean += sph[pts[i].idx] * pLut->omeg[i];
+			mean /= pLut->omgW;
+			for(size_t i = 0; i < pts.size(); i++) {
+				const Real v = sph[pts[i].idx] - mean;
+				sumSq += v * v * pLut->omeg[i];
+			}
+			return std::sqrt(sumSq / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));
 		}
 	}//ebsd
 

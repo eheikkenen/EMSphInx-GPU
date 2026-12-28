@@ -90,7 +90,7 @@ class IdxParamPanel : public ValidityPanel
 
 		//@brief : get bandwidth
 		//@return: bandwidth
-		int getBw() const {long v; m_txtBw->GetLineText(0).ToLong(&v); return v;}
+		int getBw() const {long v; return m_txtBw->GetValue().ToLong(&v) ? v : 0;}
 
 		//@brief : get normalized flag
 		//@return: normalized flag

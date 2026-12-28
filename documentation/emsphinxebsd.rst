@@ -111,6 +111,10 @@ nregions      integer      number of tiles for `adaptive histogram equalization`
 
 .. _adaptive histogram equalization: https://doi.org/10.1016/S0734-189X(87)80186-X
 
+The circular mask is centered on the detector. A positive ``circmask``
+specifies the radius in input pattern pixels. The projection scales this
+radius with the pattern and combines only pixels inside the circle.
+
 Camera Calibration
 ************************************
 
@@ -124,8 +128,34 @@ thetac    real      Camera elevation angle in degrees
 ========= ========= ========================================================
 
 Detector width is the number of columns in a pattern times ``delta``.
+Pattern centers are relative to the outer edges of the detector, and the
+center of the first pixel is half a pixel inside them, as in EMsoft. Older
+versions put the first pixel center on the edge, which stretched the patterns
+by about 1 to 3%. A pattern center that gave good results with an older
+version can be off by that much, so fit it again.
 See the `EMsoft tutorial paper`_ for pattern center calibration and the
 `EMsoft EBSD forward model paper`_ for the camera geometry.
+
+``IndexEBSD --fit input.nml`` samples up to 512 patterns spread evenly over
+the scan or the area selected by ``roimask``. It prints the fitted ``pctr``
+line and leaves the input file unchanged. You can omit ``datafile`` when
+fitting. The score it maximizes is
+normalized by the patterns inside the detector window, so it differs from
+the scores in the output of a scan.
+
+Both mean scores use the fitted patterns that also matched at the starting
+center. If only some matched, the fit reports how many were compared.
+If none matched, the starting score is unavailable and the fitted score
+uses all fitted patterns.
+
+-  The fit starts from ``pctr`` and looks up to about 15% of the detector
+   distance away. ``delta`` and ``thetac`` aren't fitted, so they must be right.
+-  List every phase of the scan in ``masterfile``. Patterns of a missing
+   phase match the wrong master pattern and can give a wrong pattern center.
+-  The fit uses the scan's own settings, but at least bandwidth 113. Lower
+   bandwidths don't locate the pattern center as well.
+-  The standard errors don't include errors in the camera tilt or the
+   master pattern.
 
 .. _EMsoft tutorial paper: https://doi.org/10.1184/R1/7792505
 .. _EMsoft EBSD forward model paper: https://doi.org/10.1017/S1431927613001840
@@ -390,10 +420,26 @@ Pattern Center
 The EMsoft pattern center is computed from the normalized pattern center
 using the binned pattern dimensions and pixel size. If the vendor
 dropdown is changed the normalized pattern center will be computed from
-the EMsoft pattern center using the current pixel size. The "Fit..."
-button is disabled. Please refer to the `EMsoft tutorial paper`_
-for details on pattern center and the `EMsoft EBSD forward model paper`_
-for details on the geometric model.
+the EMsoft pattern center using the current pixel size. See the
+`EMsoft tutorial paper`_ for pattern center calibration and the
+`EMsoft EBSD forward model paper`_ for the geometric model.
+
+To fit the pattern center, select a master pattern for every phase on the
+previous page. Enter the pixel size, detector tilt and a starting center,
+then click **Fit...**. The fit samples the selected region of interest
+when available. You can also fit before entering scan dimensions or output
+files. In that case the fit samples the entire pattern file.
+
+Compare the starting and fitted coordinates, the estimated standard errors
+and the two mean scores. **N/A** means none of the fitted patterns matched
+at the starting center. A low fitted score can indicate a wrong center or a
+missing phase. **Accept** applies the fitted coordinates in the same
+convention. **Cancel** stops a running fit or discards its result.
+
+The fit uses a minimum bandwidth of 113 and leaves the indexing bandwidth
+unchanged. If you choose a higher bandwidth than the fit used, the wizard
+offers to repeat the fit when you click **Next** on the Indexing Parameters
+page.
 
 .. _EMsoft tutorial paper: https://doi.org/10.1184/R1/7792505
 .. _EMsoft EBSD forward model paper: https://doi.org/10.1017/S1431927613001840

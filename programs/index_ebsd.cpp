@@ -37,10 +37,12 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
 
 #include "util/timer.hpp"
+#include "modality/ebsd/fit.hpp"
 #include "modality/ebsd/idx.hpp"
 #include "modality/ebsd/pseudosymmetry.hpp"
 #include "portability/runtime.hpp"
@@ -172,6 +174,34 @@ void printProfile(const emsphinx::Indexer<double>::StageStats& st) {
 	}
 }
 
+// Fit the pattern center and print the line to use in the namelist.
+void fitPatternCenter(const Namelist& nml, const std::string& settings) {
+	emsphinx::ebsd::FitOptions options;
+	options.progress = [](double fraction) {
+		std::cerr << "\rfitting the pattern center: " << std::fixed << std::setprecision(0) << fraction * 100 << "%   " << std::flush;
+	};
+	const auto fit = emsphinx::ebsd::fitPatternCenter(nml, options);
+	std::cerr << '\n';
+	std::cout << "Fitted " << fit.patterns << " patterns at bandwidth " << fit.bandwidth << '\n';
+	if(!fit.startScore) std::cout << "Starting score unavailable. None of the fitted patterns matched at the start.\n";
+	else if(fit.compared < fit.patterns) std::cout << "Both mean scores use the same " << fit.compared << " patterns.\n";
+	auto print = [](const char* name, const double* v, std::optional<double> score = std::nullopt) {
+		std::cout << '\t' << name << std::defaultfloat << std::setprecision(6);
+		for(int i = 0; i < 3; ++i) std::cout << std::setw(12) << v[i];
+		if(score) std::cout << "    mean score " << std::fixed << std::setprecision(4) << *score;
+		std::cout << '\n';
+	};
+	print("start         ", nml.pctr, fit.startScore);
+	print("fit           ", fit.center.data(), fit.score);
+	print("standard error", fit.error.data());
+	if(fit.score < emsphinx::ebsd::poorFit) {
+		std::cerr << "\nwarning: the patterns match the master pattern poorly, so this pattern center may be wrong.\n"
+		          << "If the scan has other phases, list all of their files in masterfile, or select an area of one phase with roimask.\n";
+	}
+	std::cout << "\nTo use the fitted pattern center, set in " << settings.substr(settings.find_last_of("/\\") + 1) << ":\n"
+	          << " pctr = " << std::defaultfloat << std::setprecision(8) << fit.center[0] << ", " << fit.center[1] << ", " << fit.center[2] << ",\n";
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -191,14 +221,16 @@ int main(int argc, char* argv[]) {
 		ex_set_default_env("EMSPHINX_GPU_COMPUTE", "1");
 #endif
 		emsphinx::Runtime runtime(argc, argv);
-		if(argc != 2) {
+		const bool fit = argc == 3 && std::string(argv[1]) == "--fit";
+		if(argc != 2 && !fit) {
 			std::cout << "usage: " << argv[0] << " input.nml\n"
+			          << "       " << argv[0] << " --fit input.nml  (fit the pattern center)\n"
 			          << "       " << argv[0] << " -t  (generate IndexEBSD.nml)\n"
 			          << "       " << argv[0] << " --version\n";
 			return EXIT_FAILURE;
 		}
 
-		const std::string path(argv[1]);
+		const std::string path(argv[argc - 1]);
 		Namelist nml;
 		if(path == "-t") {
 			std::ofstream output("IndexEBSD.nml");
@@ -211,8 +243,13 @@ int main(int argc, char* argv[]) {
 		std::ifstream input(path);
 		if(!input) throw std::runtime_error("cannot open namelist " + path);
 		const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-		const auto warning = nml.from_string(contents);
+		const auto warning = nml.from_string(contents, {}, !fit);//a fit has no output file
 		if(!warning.empty()) std::cout << "warning: unused namelist parameters: " << warning << '\n';
+
+		if(fit) {
+			fitPatternCenter(nml, path);
+			return EXIT_SUCCESS;
+		}
 
 		IndexingData<double> scan(nml);
 		printSettings(argv[0], nml, scan);

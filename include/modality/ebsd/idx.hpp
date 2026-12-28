@@ -63,6 +63,8 @@ namespace emsphinx {
 	namespace ebsd {
 
 		namespace detail {
+			class PatternCenterFitter;
+
 			struct ScanOutputs {
 				io::OutputFiles files;
 				std::string data, vendor, ipf, quality;
@@ -89,8 +91,10 @@ namespace emsphinx {
 		struct IndexingData {
 			// Input settings are snapshotted once. The client owns the optional
 			// RGB buffer and takes the preview lock exclusively when copying it.
+			// Without outputs the scan can't run, only provide data for a fit.
 			explicit IndexingData(const Namelist& settings, char* preview = nullptr,
-			                      std::shared_mutex* previewLock = nullptr, const RunOptions& options = {});
+			                      std::shared_mutex* previewLock = nullptr, const RunOptions& options = {},
+			                      bool outputs = true);
 			IndexingData(const IndexingData&) = delete;
 			IndexingData& operator=(const IndexingData&) = delete;
 
@@ -110,6 +114,7 @@ namespace emsphinx {
 			std::vector<Pseudosymmetry<Real>> risks;//strongest pseudosymmetry of each phase, if there is no file to check
 
 		private:
+			friend class detail::PatternCenterFitter;
 			const Namelist namelist;
 			std::vector<char> idxMask;
 			std::vector<std::unique_ptr<Indexer<Real>>> indexers;
@@ -124,11 +129,11 @@ namespace emsphinx {
 		};
 
 		template <typename Real>
-		IndexingData<Real>::IndexingData(const Namelist& nml, char* preview, std::shared_mutex* previewLock, const RunOptions& options)
+		IndexingData<Real>::IndexingData(const Namelist& nml, char* preview, std::shared_mutex* previewLock, const RunOptions& options, bool outputs)
 			: namelist(nml), ipf(preview), ipfMutex(previewLock) {
 			auto checkStop = [&] { if(options.cancelled()) throw SetupCancelled{}; };
 			checkStop();
-			nml.sanityCheck(); // Also validate edited and programmatically created settings.
+			nml.sanityCheck(outputs); // Also validate edited and programmatically created settings.
 			gridSide = sphere::correlationSide(nml.bw, runtimeOptions().gridSide);
 			//read master patterns
 			for(const std::string& file : nml.masterFiles) {
@@ -150,7 +155,7 @@ namespace emsphinx {
 					throw std::runtime_error("psymfile '" + nml.pSymFile + "' contains no usable pseudosymmetric rotations. "
 					                         "Supply a rotation distinct from the crystal symmetries or clear psymfile to resume automatic warnings.");
 				}
-			} else {
+			} else if(outputs) {
 				for(const MasterSpectra<Real>& phase : phases) {
 					checkStop();
 					risks.push_back(strongestPseudosymmetry(phase));
@@ -166,7 +171,7 @@ namespace emsphinx {
 
 			// Reserve outputs only after all input files opened successfully.
 			checkStop();
-			pending = std::make_unique<detail::ScanOutputs>(nml);
+			if(outputs) pending = std::make_unique<detail::ScanOutputs>(nml);
 			checkStop();
 			//build mask and convert from 0/1 to 0/3 if needed (for old style indexing bitmask)
 			idxMask = nml.roi.buildMask(nml.scanDims[0], nml.scanDims[1]);
@@ -188,16 +193,8 @@ namespace emsphinx {
 			geom.sampleTilt(phases.front().getSig());
 			geom.cameraTilt(nml.thetac);
 			geom.cameraSize(nml.patDims[0], nml.patDims[1], nml.delta);
-			if("EMsoft" == nml.ven) {
-				geom.patternCenter      (nml.pctr[0], nml.pctr[1], nml.pctr[2]);
-			} else if("EDAX" == nml.ven || "tsl" == nml.ven) {
-				geom.patternCenterTSL   (nml.pctr[0], nml.pctr[1], nml.pctr[2]);
-			} else if("Oxford" == nml.ven) {
-				geom.patternCenterOxford(nml.pctr[0], nml.pctr[1], nml.pctr[2]);
-			} else if("Bruker" == nml.ven) {
-				geom.patternCenterBruker(nml.pctr[0], nml.pctr[1], nml.pctr[2]);
-			} else throw std::runtime_error("unknown vendor for pattern center `" + nml.ven + "'");
-			geom.maskPattern(nml.circRad == 0);
+			geom.setPatternCenter(nml.ven, nml.pctr);
+			geom.maskPattern(nml.circRad >= 0, nml.circRad);
 			geom.flipPattern(pat->flipY());
 
 			//determine threading / batch values
@@ -248,8 +245,8 @@ namespace emsphinx {
 				std::vector<Real> sph(gridDim * gridDim * 2, 0);//spherical grid
 
 				//compute the SHT of the window function once
-				std::vector<Real> win(pat->numPix(), Real(1));//image of solid 1
-				prj->unproject(win.data(), sph.data());//unproject window function onto sphere
+				// Don't unproject a solid image: rounding can leave it with contrast, which turns into noise.
+				prj->mask(sph.data());
 				std::vector< std::complex<Real> > mlm(nml.bw * nml.bw);
 				sht.analyze(sph.data(), mlm.data());
 

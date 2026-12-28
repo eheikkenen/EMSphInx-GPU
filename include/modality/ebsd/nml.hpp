@@ -113,17 +113,18 @@ namespace emsphinx {
 			//@biref: construct an emty namelist
 			Namelist() {clear();}
 
-			//@brief    : parse indexing values from a namelist file
-			//@param nml: file to parse (actual contents)
-			//@return   : warning string (list of unused namelist values)
+			//@brief        : parse indexing values from a namelist file
+			//@param nml    : file to parse (actual contents)
+			//@param outputs: true/false if an output file is/isn't needed
+			//@return       : warning string (list of unused namelist values)
 			// A GUI can check access before reading file-based scan dimensions.
 			using ScanReader = std::function<bool(Namelist&)>;
-			std::string from_string(std::string nml, const ScanReader& readScan = {});
+			std::string from_string(std::string nml, const ScanReader& readScan = {}, const bool outputs = true);
 
 			//@brief    : parse indexing values from a namelist file
 			//@param nml: file to parse (namelist object)
 			//@return   : warning string (list of unused namelist values)
-			std::string parse_nml(nml::NameList& nml, const ScanReader& readScan = {});
+			std::string parse_nml(nml::NameList& nml, const ScanReader& readScan = {}, const bool outputs = true);
 
 			//@brief    : convert a namelist to a string
 			//@param nml: namelist name (for fortran)
@@ -155,9 +156,10 @@ namespace emsphinx {
 			//@brief: write the original namelist and provenance to an open file
 			void writeFileHeader(H5::H5File& file) const;
 
-			//@brief: sanity check some basic values
-			//@note : throws an exception if check fails
-			void sanityCheck() const;
+			//@brief        : sanity check some basic values
+			//@param outputs: true/false if the settings do/don't need an output file
+			//@note         : throws an exception if check fails
+			void sanityCheck(const bool outputs = true) const;
 		};
 
 	}//ebsd
@@ -223,20 +225,20 @@ namespace emsphinx {
 		//@brief    : parse indexing values from a namelist file
 		//@param nml: file to parse (actual contents)
 		//@return   : warning string (list of unused namelist values)
-		std::string Namelist::from_string(std::string nml, const ScanReader& readScan) {
+		std::string Namelist::from_string(std::string nml, const ScanReader& readScan, const bool outputs) {
 			//start by wrapping input as stream and parsing with namelist reader
 			clear();
 			namelistFile = nml;//save a copy of the file
 			std::istringstream iss(nml);
 			nml::NameList nameList;
 			nameList.read(iss); 
-			return parse_nml(nameList, readScan);
+			return parse_nml(nameList, readScan, outputs);
 		}
 
 		//@brief    : parse indexing values from a namelist file
 		//@param nml: file to parse (namelist object)
 		//@return   : warning string (list of unused namelist values)
-		std::string Namelist::parse_nml(nml::NameList& nml, const ScanReader& readScan) {
+		std::string Namelist::parse_nml(nml::NameList& nml, const ScanReader& readScan, const bool outputs) {
 			//parse inputs first
 			try {     ipath       =         nml.getString ("ipath"     );} catch (...) {ipath   .clear();}//if ipath isn't found we'll just use cwd
 			try {     pSymFile    =         nml.getString ("psymfile"  );} catch (...) {pSymFile.clear();}//if pSymFile isn't found no operators will be checked
@@ -306,13 +308,13 @@ namespace emsphinx {
 
 			//parse outputs
 			try {opath      = nml.getString("opath"     );} catch (...) {opath     .clear();}//if ipath isn't found we'll just use cwd
-			     dataFile   = nml.getString("datafile"  );
+			try {dataFile   = nml.getString("datafile"  );} catch (...) {if(outputs) throw; dataFile.clear();}
 			try {vendorFile = nml.getString("vendorfile");} catch (...) {vendorFile.clear();}//if vendorfile isn't found we won't make an vendor file
 			try {ipfName    = nml.getString("ipfmap"    );} catch (...) {ipfName   .clear();}//if ipfName    isn't found we won't make an ipf     map
 			try {qualName   = nml.getString("qualmap"   );} catch (...) {qualName  .clear();}//if qualName   isn't found we won't make a  quality map
 
 			//check for unused inputs
-			sanityCheck();
+			sanityCheck(outputs);
 			if(!nml.fullyParsed()) return nml.unusedTokens();
 			return "";
 		}
@@ -628,7 +630,7 @@ namespace emsphinx {
 
 		//@brief: sanity check some basic values
 		//@note : throws an exception if check fails
-		void Namelist::sanityCheck() const {
+		void Namelist::sanityCheck(const bool outputs) const {
 			if(patFile.empty()) throw std::runtime_error("missing input pattern file");
 			if(masterFiles.empty()) throw std::runtime_error("no master pattern files");
 			for(const std::string& str : masterFiles) {
@@ -645,7 +647,7 @@ namespace emsphinx {
 			if(bw < 16 || bw > 512) throw std::runtime_error("unreasonable bandwidth (should be [16, 512])");
 			if(nThread < 0) throw std::runtime_error("negative thread count");
 			if(batchSize < 0) throw std::runtime_error("negative batch size");
-			if(dataFile.empty()) throw std::runtime_error("missing output data file");
+			if(outputs && dataFile.empty()) throw std::runtime_error("missing output data file");
 		}
 
 	}//ebsd

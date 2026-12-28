@@ -58,10 +58,14 @@ bool check(bool version4) {
 	   file.readCount({0, 0}) != 0 || file.readCount({1}) != 2) return false;
 	char buffer[18] = {};
 	std::vector<double> x, y;
-	auto indices = file.extract(buffer, 3, &x, &y);
+	char single[6];
+	file.read(single, 0);
+	if(std::string(single, 6) != "second") return false;
+	emsphinx::ebsd::OxfordPatternFile ordered(path);
+	auto indices = ordered.extract(buffer, 3, &x, &y);
 	return indices == std::vector<size_t>{1, 0} && x == std::vector<double>{0, 1}
 	    && y == std::vector<double>{0, 0} && std::string(buffer, 12) == "first!second"
-	    && file.extract(buffer, 1).empty();
+	    && ordered.extract(buffer, 1).empty();
 }
 }
 

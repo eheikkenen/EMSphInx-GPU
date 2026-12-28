@@ -18,6 +18,17 @@ template<class F> void expectError(F f) {
 	throw std::runtime_error("invalid input accepted");
 }
 
+// Read the three patterns, of two pixels each, one at a time and out of order.
+template<class T>
+void checkSingles(const PatternFile& file, const std::array<T, 6>& pixels) {
+	for(size_t i : {2, 0, 1, 1}) {
+		T single[2]{};
+		file.read(reinterpret_cast<char*>(single), i);
+		check(single[0] == pixels[2 * i] && single[1] == pixels[2 * i + 1], "read the wrong pattern");
+	}
+	expectError([&] { char out[16]; file.read(out, 3); });
+}
+
 template<class T>
 void checkHdf5(const H5::PredType& type, Bits bits, T value, bool chunked) {
 	const char* path = "patterns.h5";
@@ -38,10 +49,27 @@ void checkHdf5(const H5::PredType& type, Bits bits, T value, bool chunked) {
 	      n == 3 && reported == bits, "invalid HDF5 metadata");
 	const auto file = PatternFile::Read(path, "Images");
 	check(file->pixelType() == bits && file->flipY(), "invalid HDF5 pixel type or flip");
+	checkSingles<T>(*file, pixels);
 	std::array<T, 6> out{};
 	check(file->extract(reinterpret_cast<char*>(out.data()), 2) == std::vector<size_t>{0, 1}, "first batch");
 	check(file->extract(reinterpret_cast<char*>(out.data() + 4), 2) == std::vector<size_t>{2}, "last batch");
 	check(file->extract(nullptr, 1).empty() && out == pixels, "HDF5 changed pixel values");
+}
+
+// Reading single patterns must not move the position of the next batch.
+void checkAnyOrder() {
+	const std::array<uint8_t, 6> pixels{1, 2, 3, 4, 5, 6};
+	const int32_t header[] = {1, 2, 1, 16};
+	{
+		std::ofstream out("order.up1", std::ios::binary);
+		out.write(reinterpret_cast<const char*>(header), sizeof(header));
+		out.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
+	}
+	auto file = PatternFile::Read("order.up1");
+	char batch[4];
+	check(file->extract(batch, 1).size() == 1 && batch[0] == 1, "first UP pattern");
+	checkSingles<uint8_t>(*file, pixels);
+	check(file->extract(batch, 2) == std::vector<size_t>{1, 2} && batch[0] == 3 && batch[3] == 6, "single reads moved the next batch");
 }
 
 void checkNamelistRoundTrip() {
@@ -58,6 +86,18 @@ void checkNamelistRoundTrip() {
 	      parsed.pSymFile == original.pSymFile, "input folder was lost or repeated");
 	check(parsed.pctr[0] == original.pctr[0] && parsed.scanSteps[1] == original.scanSteps[1],
 	      "saving a namelist lost calibration precision");
+
+	// Fitting the pattern center needs no output file, indexing does.
+	const auto complete = original.to_string();
+	const auto output = complete.find(" datafile ");
+	check(output != std::string::npos, "missing output file");
+	for(const char* line : {"", " datafile = '',"}) {
+		auto settings = complete;
+		settings.replace(output, settings.find('\n', output) - output, line);
+		parsed.from_string(settings, {}, false);
+		check(parsed.dataFile.empty() && parsed.patFile == original.patFile, "wrong settings without an output file");
+		expectError([&] { parsed.from_string(settings); });
+	}
 
 	// File access errors must reach the caller, not be misreported as bad numeric dimensions.
 	auto text = original.to_string();
@@ -132,6 +172,7 @@ int main() {
 			checkHdf5<float>(H5::PredType::NATIVE_FLOAT, Bits::F32, -0.125f, chunked);
 		}
 		checkStreams();
+		checkAnyOrder();
 		checkNamelistRoundTrip();
 	} catch(const H5::Exception& e) {
 		std::cerr << e.getDetailMsg() << '\n';
