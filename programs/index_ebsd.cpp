@@ -82,7 +82,7 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 #else
 	std::cout << "\tFFT Backend          : FFTW\n";
 #endif
-	std::cout << "\tCPU refinement       : " << (!nml.refine ? "off" :
+	std::cout << "\tCPU refinement       : " << (!nml.refine && idxData.pseudosymmetric.empty() ? "off" :
 		emsphinx::runtimeOptions().tableRefine ? "reference table" : emsphinx::sphere::detail::refineName()) << '\n';
 	const bool mixed = idxData.usesMixedSht();
 	std::cout << "\tPattern SHT precision: " << (mixed ? "float" : "double") << '\n';
@@ -121,6 +121,7 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 	std::cout << "Indexing with\n";
 	std::cout << "\tBandwidth            : " << nml.bw << '\n';
 	std::cout << "\tSide Length          : " << idxData.gridSide << '\n';
+	if(!nml.pSymFile.empty()) std::cout << "\tPseudosymmetry       : " << idxData.pseudosymmetric.size() << " rotations from \"" << nml.pSymFile << "\"\n";
 	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
 	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
 	if(idxData.droppedThreads) {
@@ -132,6 +133,7 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 		std::cout << "\tWorker CPU mask      : 0x" << std::hex << idxData.workerMask << std::dec << '\n';
 	std::cout << "\tBatch Size           : " << idxData.batchSize << '\n';
 	std::cout << std::endl;
+
 }
 
 void printProgress(const emsphinx::ebsd::IndexingProgress& progress) {
@@ -145,6 +147,36 @@ void printProgress(const emsphinx::ebsd::IndexingProgress& progress) {
 		std::cout << "estimating time remaining   ";
 	}
 	std::cout.flush();
+}
+
+// Explain the strongest pseudosymmetry of each phase and how to check for it.
+void warnPseudosymmetry(const Namelist& nml, const IndexingData<double>& idxData, const std::string& settings) {
+	auto fileName = [](const std::string& path) { return path.substr(path.find_last_of("/\\") + 1); };
+	auto clean = [](double v) { return std::abs(v) < 5e-4 ? 0.0 : v; };
+	for(size_t i = 0; i < idxData.risks.size(); ++i) {
+		const auto& risk = idxData.risks[i];
+		if(risk.similarity < emsphinx::pseudosymmetryThreshold) continue;
+		const auto& q = risk.turn;
+		const std::string name = idxData.phases[i].phase().name;
+		// Scale the axis to make its longest component 1.
+		const double longest = std::max({std::abs(q.x), std::abs(q.y), std::abs(q.z), 1e-12});
+		std::ostringstream text;
+		text << "pseudosymmetry warning: " << (name.empty() ? fileName(nml.masterFiles[i]) : name) << " has a pseudosymmetric rotation of "
+		     << std::fixed << std::setprecision(0) << 2 * std::acos(std::min(q.w, 1.0)) * 180 / std::acos(-1.0)
+		     << " degrees about [" << std::defaultfloat << std::setprecision(2)
+		     << clean(q.x / longest) << ", " << clean(q.y / longest) << ", " << clean(q.z / longest) << "] (Cartesian).\n"
+		     << std::fixed << "Normalized autocorrelation: " << risk.similarity << " (warning threshold: "
+		     << emsphinx::pseudosymmetryThreshold << "). Patterns may be misindexed by this rotation.\n";
+		if(idxData.phases.size() == 1) {
+			text << "\nTo test pseudosymmetric orientations during indexing, save the following as " << nml.ipath << "pseudosymmetry.txt:\n"
+			     << "qu\n1\n" << std::setprecision(6) << clean(q.w) << ' ' << clean(q.x) << ' ' << clean(q.y) << ' ' << clean(q.z) << "\n\n"
+			     << "and set in " << fileName(settings) << ":\n"
+			     << " psymfile = 'pseudosymmetry.txt',\n";
+		} else {
+			text << "Pseudosymmetric orientations can only be tested in single-phase scans (psymfile).\n";
+		}
+		std::cerr << text.str() << std::endl;
+	}
 }
 
 void printProfile(const emsphinx::Indexer<double>::StageStats& st) {
@@ -213,6 +245,7 @@ int main(int argc, char* argv[]) {
 
 		IndexingData<double> scan(nml);
 		printSettings(argv[0], nml, scan);
+		warnPseudosymmetry(nml, scan, path);
 		emsphinx::ebsd::RunOptions options;
 		options.progress = printProgress;
 		const auto result = scan.run(options);

@@ -56,6 +56,7 @@
 #include "modality/ebsd/imprc.hpp"
 #include "modality/ebsd/detector.hpp"
 #include "idx/indexer.hpp"
+#include "idx/pseudosymmetry.hpp"
 
 namespace emsphinx {
 
@@ -105,6 +106,8 @@ namespace emsphinx {
 			size_t droppedThreads = 0;//workers left out to fit the CPU searches in memory
 			double searchGigabytes = 0;//memory for each worker's CPU search
 			std::uintptr_t workerMask;
+			std::vector<xtal::Quat<Real>> pseudosymmetric;//rotations to check after indexing each pattern
+			std::vector<Pseudosymmetry<Real>> risks;//strongest pseudosymmetry of each phase, if there is no file to check
 
 		private:
 			const Namelist namelist;
@@ -142,6 +145,12 @@ namespace emsphinx {
 				checkStop();
 				if(1 != phases.size()) throw std::runtime_error("psuedo-symmetry files currently only supported for single phase indexing");
 				phases[0].addPseudoSym(nml.pSymFile);
+				pseudosymmetric = pseudosymmetryVariants(phases[0].pseudoSym(), phases[0].pointGroup());
+			} else {
+				for(const MasterSpectra<Real>& phase : phases) {
+					checkStop();
+					risks.push_back(strongestPseudosymmetry(phase));
+				}
 			}
 
 			//read patterns and sanity check number / size
@@ -209,7 +218,7 @@ namespace emsphinx {
 			newOm.calib.xStar = (geom.cX + Real(geom.w) / 2) / geom.w;
 			newOm.calib.yStar = (geom.cY + Real(geom.h) / 2) / geom.w;
 			newOm.calib.zStar = geom.sDst / (geom.pX * geom.w);
-			const size_t extraScans = 1 == phases.size() ? phases.front().pseudoSym().size() : 1;//do we need extra scans for psuedosymmetry or multi phase
+			const size_t extraScans = 1 == phases.size() ? pseudosymmetric.size() : 1;//do we need extra scans for psuedosymmetry or multi phase
 			om.assign(phases.size() + extraScans, newOm);
 
 			//build image processor
@@ -227,6 +236,7 @@ namespace emsphinx {
 			checkStop();
 			std::vector< std::unique_ptr< sphere::PhaseCorrelator<Real> > > corrs;
 			int groupSize = 0;//patterns per GPU launch that suits every phase
+			const bool refine = nml.refine || !pseudosymmetric.empty();//pseudosymmetric orientations are compared after refinement
 			if(nml.normed) {
 				//build a spherical harmonic transformer once
 				square::DiscreteSHT<Real> sht(gridDim, nml.bw, square::Layout::Legendre);
@@ -250,7 +260,7 @@ namespace emsphinx {
 					sht.analyze(sph.data(), flm2.data());//compute SHT(function^2)
 					auto corr = std::make_unique<sphere::NormalizedCorrelator<Real>>(
 						static_cast<int>(nml.bw), p.data(), flm2.data(), p.mirror(), p.nFold(), mlm.data(), gridSide);
-					corr->tuneBatchWidth(nml.refine);
+					corr->tuneBatchWidth(refine);
 					groupSize = std::min(groupSize, corr->batchWidth());
 					corrs.push_back(std::move(corr));
 				}
@@ -270,7 +280,7 @@ namespace emsphinx {
 			if(!nml.nThread && numPatWork) threadCount = std::min(threadCount, 1 + (numPatWork - 1) / batchSize);
 
 			// Full CPU searches can outgrow the installed memory at large bandwidths.
-			const bool batched = groupSize > 0 && nml.refine && om.size() == phases.size() + (phases.size() > 1);
+			const bool batched = groupSize > 0 && refine;
 			if(std::any_of(corrs.begin(), corrs.end(), [batched](const auto& c) { return c->searchesOnHost(batched); })) {
 				const detail::SearchMemory memory(gridSide, nml.bw, phases.size(), sizeof(Real));
 				const double limit = runtimeOptions().memoryLimit;
@@ -283,6 +293,7 @@ namespace emsphinx {
 			indexers.reserve(threadCount);
 			checkStop();
 			indexers.push_back(std::make_unique<Indexer<Real>>(nml.bw, std::move(prc), std::move(prj), corrs));
+			indexers.front()->pSym.front() = pseudosymmetric;
 			for(size_t i = 1; i < threadCount; ++i) {
 				checkStop();
 				indexers.push_back(indexers.front()->clone());
@@ -390,6 +401,12 @@ namespace emsphinx {
 				grp.createDataSet("IPF Map", H5::PredType::NATIVE_UINT8, H5::DataSpace(3, dims)).write(ipfMap.data(), H5::PredType::NATIVE_UINT8);
 				grp.createDataSet("XC Map" , H5::PredType::NATIVE_UINT8, H5::DataSpace(2, dims)).write(xcMap .data(), H5::PredType::NATIVE_UINT8);
 				grp.createDataSet("IQ Map" , H5::PredType::NATIVE_UINT8, H5::DataSpace(2, dims)).write(iqMap .data(), H5::PredType::NATIVE_UINT8);
+				if(0 == i && !pseudosymmetric.empty()) {
+					// Small values mark pixels where a pseudosymmetric orientation fits almost as well.
+					std::vector<float> margin(om[0].metric.size());
+					std::transform(om[0].metric.begin(), om[0].metric.end(), om[1].metric.begin(), margin.begin(), std::minus<Real>());
+					grp.createDataSet("Pseudosymmetry Margin", H5::PredType::NATIVE_FLOAT, H5::DataSpace(2, dims)).write(margin.data(), H5::PredType::NATIVE_FLOAT);
+				}
 			}
 		}
 

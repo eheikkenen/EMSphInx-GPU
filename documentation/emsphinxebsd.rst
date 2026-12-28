@@ -94,6 +94,7 @@ Input Files
 patfile          file          EBSD patterns to index (*.up1,* .up2, *.ebsp, or* .h5)
 patdset          string        path to patterns within hdf5 file (ignored for other formats)
 masterfile       file list     spherical master pattern files to index against (.sht), first file is phase 0 in output, second file is phase 1, etc.
+psymfile         file          pseudosymmetric rotations to check (optional, single phase only), see `Pseudosymmetry`_
 ================ ============= =========================================
 
 Pattern Processing
@@ -187,7 +188,7 @@ Indexing Parameters
 |          |          |53, 63, 68, 74, 88, 95, 113, 120, 123, 158, 172, 203, 221 and 263.             |
 +----------+----------+-------------------------------------------------------------------------------+
 | normed   | boolean  |should normalized or unnormalized cross correlation be used for indexing -     |
-|          |          |normalization is slightly slower but is suggested when pseudo-symmetry is      |
+|          |          |normalization is slightly slower but is suggested when pseudosymmetry is       |
 |          |          |anticipated or to index against multiple phases                                |
 +----------+----------+-------------------------------------------------------------------------------+
 | refine   | boolean  |should newtons method refinement be used - slower but improves precision       |
@@ -483,11 +484,40 @@ areas and grain boundaries, and inspect changes in orientation and
 the number of unindexed pixels. The initial grid spacing is 360° / N.
 Newton refinement can locate peaks between grid points.
 
+Pseudosymmetry
+************************************
+
+Some master patterns nearly match themselves after a rotation that isn't a
+symmetry of the crystal. Their patterns can be indexed in the
+pseudosymmetric orientation by mistake. ``IndexEBSD`` computes the
+autocorrelation of each master pattern at startup and warns when a
+pseudosymmetric rotation reaches 0.7 or more, where 1 is a true symmetry.
+
+To check pseudosymmetric orientations, list the rotations in a text file
+and give its name in the ``psymfile`` line of the namelist, relative to
+``ipath``. The warning prints both for the strongest rotation. The first
+line of the file is ``qu``, the second is the number of rotations and each
+other line is a quaternion ``w x y z`` in Cartesian crystal coordinates::
+
+    qu
+    1
+    0.5 0.5 0.5 0.5
+
+One rotation is enough for each pseudosymmetry. The program adds the
+opposite rotation and the variants that follow from the crystal's symmetry.
+After indexing a pattern it refines every candidate and keeps the best.
+This always uses refinement and works with one master pattern at a time.
+
+The output has an extra scan for each candidate, ranked by score.
+``Pseudosymmetry Margin`` in the first scan is the lead of the best match over
+the runner-up. Pixels with a small margin are ambiguous. An inaccurate
+pattern center can make the wrong candidate score higher.
+
 Normalization
 ************************************
 
 Using normalized spherical cross correlation is slightly slower but is
-suggested when pseudo-symmetry is anticipated or to index against
+suggested when pseudosymmetry is anticipated or to index against
 multiple phases.
 
 Refinement

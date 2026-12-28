@@ -185,7 +185,8 @@ disorientation and 10⁻⁵ for absolute score and image quality differences.
 ## Scope
 
 - The CLI and desktop app use the same indexing code. Normalized indexing
-  with refinement and without pseudo-symmetry search is eligible. All
+  with refinement is eligible. Pseudosymmetry checks (`psymfile`) can use the
+  same path but haven't been tested on Metal. All
   phases must qualify. Each phase shares its tables and scratch space on
   an ordered Metal command queue. Each worker owns its inputs and results.
 - Metal assembles the active Fourier orders and runs mixed-radix inverse

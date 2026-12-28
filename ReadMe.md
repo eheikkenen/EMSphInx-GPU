@@ -107,7 +107,7 @@ per phase at a time, with multiple workers able to queue searches.
 
 Set `EMSPHINX_GPU_COMPUTE=0` to force CPU processing. The programs use the
 CPU if a device is unavailable or a grid is unsupported. They also use it
-for double-precision, unrefined, unnormalized or pseudo-symmetry searches.
+for double-precision, unrefined or unnormalized searches.
 Library clients opt in with `EMSPHINX_GPU_COMPUTE=1` before runtime setup.
 See [Metal validation](test/benchmark/metal-macos.md) for limits and results.
 
@@ -265,7 +265,8 @@ batch size](test/benchmark/README.md#tune-the-worker-count-and-batch-size).
 
 See the [desktop guide](documentation/emsphinxebsd.rst) for the wizard,
 namelist fields and indexing workflow. Run a command-line tool without
-arguments to print its usage. `MasterXcorr` predicts pseudo-symmetry.
+arguments to print its usage. `MasterXcorr` predicts pseudosymmetry, and
+`IndexEBSD` warns about it and can [check for it](documentation/emsphinxebsd.rst#pseudosymmetry).
 The [packaging guide](documentation/packaging.md) covers versioned desktop
 builds, the six-pattern example and the bundled [EBSD master patterns](https://github.com/EMsoft-org/SHTdatabase).
 In the wizard, choose **Load bundled** on the Master Pattern Selection page
