@@ -44,7 +44,6 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "EMSphInx EBSD indexing tools and desktop 
 set(CPACK_PACKAGE_CHECKSUM SHA256)
 
 option(EMSPHINX_BUNDLE_MASTERS "Include the EMsoft EBSD master pattern database" ON)
-set(EMSPHINX_TITANIUM_MASTERS "" CACHE PATH "Directory containing the corrected 20 kV alpha and beta titanium masters")
 if(EMSPHINX_BUNDLE_MASTERS)
 	FetchContent_Declare(SHTdatabase
 		URL https://codeload.github.com/EMsoft-org/SHTdatabase/tar.gz/7d41f7617fe0d1a3947b8fa3ef73072b90b011e4
@@ -57,41 +56,16 @@ if(EMSPHINX_BUNDLE_MASTERS)
 		set(database EMSphInxEBSD.app/Contents/Resources/SHTdatabase)
 		set(database_component COMPONENT gui)
 	endif()
-	# Never fall back to the original 20 kV pair. Its beta master lacks
-	# cubic symmetry. The two corrected files are installed separately.
-	set(exclusions PATTERN "Ti (alpha-titanium) * {20kV}.sht" EXCLUDE
-	               PATTERN "Ti (beta-Titanium) * {20kV}.sht" EXCLUDE)
-	set(titanium_note "
-The 20 kV alpha and beta titanium masters are omitted. Supply corrected
-masters for 20 kV titanium scans.")
-	if(EMSPHINX_TITANIUM_MASTERS)
-		# Replace only the two known 20 kV files. Keep the fetched tree immutable.
-		function(install_titanium symmetry phase digest)
-			set(name "${phase} {20kV}.sht")
-			set(master "${EMSPHINX_TITANIUM_MASTERS}/${name}")
-			file(SHA256 "${master}" actual)
-			if(NOT actual STREQUAL digest)
-				message(FATAL_ERROR "Unexpected corrected titanium master: ${name}")
-			endif()
-			install(FILES "${master}" DESTINATION "${database}/EBSD/${symmetry}/${phase}" ${database_component})
-		endfunction()
-		install_titanium(Hexagonal "Ti (alpha-titanium) [A3]" cb373364ff163a88febfd69349a0230133ca481158b1efd97009533ad50e3c11)
-		install_titanium(Cubic "Ti (beta-Titanium) [A2]" c6e87d7c4205df4af994356bbdf8d18c6457d396d2d0130801ab94a44716607a)
-		set(titanium_note "
-The 20 kV alpha and beta titanium files were replaced with corrected
-EMsoft calculations. The other 598 files are unchanged.")
-	endif()
 	install(DIRECTORY "${shtdatabase_SOURCE_DIR}/EBSD" DESTINATION "${database}"
-		${database_component} FILES_MATCHING PATTERN "*.sht" ${exclusions})
+		${database_component} FILES_MATCHING PATTERN "*.sht")
 	install(FILES "${shtdatabase_SOURCE_DIR}/LICENSE" "${shtdatabase_SOURCE_DIR}/README.md"
 		"${shtdatabase_SOURCE_DIR}/DatabaseConventions.md" DESTINATION "${database}" ${database_component})
 	target_compile_definitions(EMSphInxEBSD PRIVATE EMSPHINX_BUNDLE_MASTERS)
 	set(master_instructions "In File > Wizard, choose Load bundled on the Master Pattern Selection
 page. Search for a material and select the voltage used for your scan.
 
-The EBSD files are based on https://github.com/EMsoft-org/SHTdatabase
-at revision 7d41f76.${titanium_note}
-See SHTdatabase for the license and citation guidance.
+The 600 EBSD files come from https://github.com/EMsoft-org/SHTdatabase
+at revision 7d41f76. See SHTdatabase for the license and citation guidance.
 On macOS this folder is inside the app under Contents/Resources.
 Please cite the references identified by the masters you use.")
 else()

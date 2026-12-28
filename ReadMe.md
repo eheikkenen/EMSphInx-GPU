@@ -14,9 +14,8 @@ The *EMSphInx* code was developed with support from an ONR Vannevar Bush Faculty
 ## Master Pattern Database
 The [master pattern database](https://github.com/EMsoft-org/SHTdatabase)
 provides SHT files for indexing. File format 1.1 requires EMSphInx 0.2 or later.
-For 20 kV titanium, use the corrected alpha and beta pair. The original
-beta file lacks cubic symmetry. See the [packaging guide](documentation/packaging.md#master-pattern-database)
-for the expected files.
+The current files were calculated before a latitude error in EMsoft was
+fixed. This can shift orientations by a few tenths of a degree.
 
 ## Build and test
 

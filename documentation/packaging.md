@@ -31,22 +31,13 @@ inputs, use the path to a file under `SHTdatabase/EBSD` in the resources
 folder. On macOS the database travels with the app under
 `Contents/Resources`. Keep the license and citation instructions with it.
 
-The database covers 120 materials and phases at five voltages and adds about
+The 600 files cover 120 materials and phases at five voltages and add about
 68 MiB on disk. CMake downloads a pinned archive and verifies its SHA-256
 when configuring a versioned desktop build. For an offline build pass
 `-DFETCHCONTENT_SOURCE_DIR_SHTDATABASE=/absolute/path/to/SHTdatabase`
 pointing to the extracted tree containing `EBSD`. To omit the collection,
 use `-DEMSPHINX_BUNDLE_MASTERS=OFF`. The separate nickel example still works.
 Ordinary development builds skip the database entirely.
-
-The default package contains 598 files. It omits the original 20 kV titanium
-pair because the beta pattern lacks cubic symmetry. To include the corrected
-pair, pass `-DEMSPHINX_TITANIUM_MASTERS=/path/to/Titanium-corrected`
-when configuring a desktop package. Supply the regenerated
-`Ti (alpha-titanium) [A3] {20kV}.sht` and `Ti (beta-Titanium) [A2] {20kV}.sht`
-in that directory. CMake checks both hashes before replacing those entries
-in the package. Add `--corrected-titanium` to the `check_desktop.py` command
-to verify the resulting 600 files.
 
 ## Build a versioned package
 
