@@ -99,8 +99,8 @@ class IndexingFrame : public wxFrame {
 		std::string warnings, references, indexSummary;
 		wxString previousStatus;
 		void displayRefs();
-		wxWeakRef<wxDialog> psymDialog;
-		void showPseudosymmetry(const wxString& message);
+		wxWeakRef<wxDialog> symmetryDialog;
+		void showSymmetryWarning(const wxString& message);
 #ifdef __WXMAC__
 		emsphinx::mac::FileAccess access;
 #endif
@@ -118,7 +118,7 @@ class IndexingFrame : public wxFrame {
 			IdxExit  = -  2,
 			IdxMessage = -3,
 			IdxAccess = -4,
-			IdxPseudosymmetry = -5,
+			IdxSymmetryWarning = -5,
 			IdxCmplt =  101,
 		};
 
@@ -601,7 +601,7 @@ void IndexingFrame::sht2im() {
 void IndexingFrame::WizardClosed(wxCloseEvent& event) {
 	EbsdNamelistWizard* wizard = (EbsdNamelistWizard*) event.GetEventObject();
 	if(wizard->isFinished()) {
-		if(psymDialog) psymDialog->Close();
+		if(symmetryDialog) symmetryDialog->Close();
 		m_sumPan->setNamelist(wizard->getNamelist());
 		nml = wizard->getNamelist();
 		wxImage im = wizard->getMap();
@@ -776,10 +776,10 @@ void IndexingFrame::OnClose(wxCloseEvent& event) {
 	}
 }
 
-void IndexingFrame::showPseudosymmetry(const wxString& message) {
+void IndexingFrame::showSymmetryWarning(const wxString& message) {
 	auto* dialog = new wxDialog(this, wxID_ANY, "Symmetry warning", wxDefaultPosition,
 	                            wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
-	psymDialog = dialog;
+	symmetryDialog = dialog;
 	auto* text = new wxTextCtrl(dialog, wxID_ANY, message, wxDefaultPosition, dialog->FromDIP(wxSize(640, 265)),
 	                            wxTE_MULTILINE | wxTE_READONLY | wxTE_WORDWRAP);
 	auto* copy = new wxButton(dialog, wxID_ANY, "Copy to Clipboard");
@@ -818,7 +818,7 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 		return;
 	}
 
-	if(status == IdxPseudosymmetry) return showPseudosymmetry(event.GetString());
+	if(status == IdxSymmetryWarning) return showSymmetryWarning(event.GetString());
 	if(!done) m_statBar->SetStatusText(event.GetString());
 	if(status == IdxMessage) return;
 	if(activity == Activity::Index) {
@@ -839,7 +839,7 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 			m_statBar->SetStatusText("Indexing Complete. " + wxString::FromUTF8(indexSummary));
 			return showRefs(false);
 		}
-		if(psymDialog) psymDialog->Close();
+		if(symmetryDialog) symmetryDialog->Close();
 		nml = std::move(loaded);
 		m_sumPan->setNamelist(nml);
 		m_statBar->SetStatusText("Namelist Loaded");
@@ -893,7 +893,7 @@ void IndexingFrame::startIdx() {
 	}
 
 	// Keep the RGB storage stable until the last worker has stopped.
-	if(psymDialog) psymDialog->Close();
+	if(symmetryDialog) symmetryDialog->Close();
 	imPaint = imOrig.Copy();
 	auto* pixels = reinterpret_cast<char*>(imPaint.GetData());
 	startWorker(Activity::Index, [this, settings = nml, pixels] {
@@ -910,8 +910,8 @@ void IndexingFrame::startIdx() {
 		options.interval = std::chrono::milliseconds(250);
 		options.stop = &stopRequested;
 		emsphinx::ebsd::IndexingData<double> scan(settings, pixels, &previewMutex, options);
-		const auto warning = emsphinx::ebsd::pseudosymmetryWarning(settings, scan.phases, scan.risks);
-		if(!warning.empty()) post(IdxPseudosymmetry, wxString::FromUTF8(warning).Trim());
+		const auto warning = emsphinx::ebsd::symmetryWarnings(settings, scan.phases, scan.sampling, scan.risks);
+		if(!warning.empty()) post(IdxSymmetryWarning, wxString::FromUTF8(warning).Trim());
 		options.progress = [&](const emsphinx::ebsd::IndexingProgress& progress) {
 			std::ostringstream text;
 			Timer::Timer::PrintSeconds(progress.seconds, text);

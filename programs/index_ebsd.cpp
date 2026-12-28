@@ -135,15 +135,6 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 		          << s.offsets << " sample position" << (s.offsets > 1 ? "s" : "") << " per grid cell";
 		if(s.irregular) std::cout << " + " << s.irregular << " at orientation-dependent positions";
 		std::cout << ")\n";
-		if(s.rejected) {
-			const std::string& file = nml.masterFiles[i];
-			std::ostringstream warning;
-			warning << std::fixed << std::setprecision(2) << "warning: " << file.substr(file.find_last_of("/\\") + 1) << " doesn't have "
-			        << s.rejected << " of the " << int(idxData.phases[i].pointGroup().numRotOps()) << " rotations of its point group " << group
-			        << " (lowest normalized autocorrelation: " << s.similarity << ", expected at least " << emsphinx::symmetryThreshold
-			        << "). The master pattern may be faulty, which can shift the orientations.\n";
-			std::cerr << warning.str();
-		}
 	}
 	std::cout.precision(precision);
 	std::cout.flags(format);
@@ -276,7 +267,7 @@ int main(int argc, char* argv[]) {
 
 		IndexingData<double> scan(nml);
 		printSettings(argv[0], nml, scan);
-		std::cerr << emsphinx::ebsd::pseudosymmetryWarning(nml, scan.phases, scan.risks, path);
+		std::cerr << emsphinx::ebsd::symmetryWarnings(nml, scan.phases, scan.sampling, scan.risks, path);
 		emsphinx::ebsd::RunOptions options;
 		options.progress = printProgress;
 		const auto result = scan.run(options);

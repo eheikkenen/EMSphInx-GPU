@@ -246,6 +246,10 @@ This preserves any mask already in the input. Omitting `--roi` runs
 every trial on that original selection.
 
 `grid.json` records the recommendation, test region and failed runs.
+Each candidate's `search_sampling` entry lists the equivalent spacing
+reported for its master. This measures the density of regularly spaced
+samples. It cannot predict the orientation error, so the tuner compares
+the indexed results before recommending a grid.
 The script leaves the namelist and runtime defaults unchanged. An ROI-only
 result is provisional. Recheck after changing the master, bandwidth,
 dataset or hardware. To reproduce a specific candidate, use

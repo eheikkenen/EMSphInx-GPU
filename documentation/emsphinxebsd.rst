@@ -546,6 +546,20 @@ areas and grain boundaries, and inspect changes in orientation and
 the number of unindexed pixels. The initial grid spacing is 360° / N.
 Newton refinement can locate peaks between grid points.
 
+Master pattern symmetry
+************************************
+
+At the start of indexing, the desktop app and ``IndexEBSD`` compare each
+master pattern with copies rotated by its crystal symmetries. If the
+normalized autocorrelation for any rotation is below 0.95, a warning
+identifies the file. Check the master before relying on the orientations.
+The warning also appears when ``psymfile`` is set. Indexing continues while
+the desktop warning is open.
+
+This check catches missing symmetries. A distorted master can still have
+all the expected symmetries, so passing the check does not establish its
+accuracy.
+
 Pseudosymmetry
 ************************************
 

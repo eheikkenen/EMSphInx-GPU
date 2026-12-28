@@ -32,6 +32,7 @@ const Quat cube(0.5, 0.5, 0.5, 0.5);//120 degrees about [111]
 
 void testWarning(const std::string& file) {
 	using emsphinx::ebsd::pseudosymmetryWarning;
+	using emsphinx::ebsd::symmetryWarnings;
 	emsphinx::ebsd::Namelist nml;
 	nml.masterFiles = {"input/crystal.sht"};
 	std::vector<MasterSpectra<double>> phases;
@@ -53,6 +54,19 @@ void testWarning(const std::string& file) {
 	        block + "and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "command line warning changed");
 	require(pseudosymmetryWarning(nml, phases, {one}) ==
 	        block + "and select it as psymfile under Input Files.\n\n", "wrong desktop instructions");
+	emsphinx::SearchSampling faulty;
+	faulty.rejected = 16;
+	faulty.similarity = 0.8;
+	const std::string missing =
+		" doesn't have 16 of the 24 rotations of its point group m3m (lowest normalized autocorrelation: 0.80, "
+		"expected at least 0.95). The master pattern may be faulty, which can shift the orientations.\n";
+	const auto master = "warning: crystal.sht" + missing;
+	require(symmetryWarnings(nml, phases, {{}}, {none}).empty(), "warned about a symmetric master");
+	require(symmetryWarnings(nml, phases, {faulty}, {}) == master, "psymfile hid a faulty master");
+	for(const std::string settings : {"", "scan.nml"}) {
+		require(symmetryWarnings(nml, phases, {faulty}, {one}, settings) ==
+		        master + "\n" + pseudosymmetryWarning(nml, phases, {one}, settings), "lost a symmetry warning");
+	}
 	require(pseudosymmetryWarning(nml, phases, {several}, "scan.nml") ==
 		"pseudosymmetry warning: crystal.sht has 2 pseudosymmetric rotations (Cartesian):\n"
 		"  60 degrees about [0, 0, 1], normalized autocorrelation: 0.95\n"
@@ -90,8 +104,10 @@ void testWarning(const std::string& file) {
 		"qu\n4\n0.500000 0.500000 0.500000 0.500000\n0.707107 0.000000 0.000000 0.707107\n"
 		"0.707107 0.000000 0.707107 0.000000\n0.707107 0.707107 0.000000 0.000000\n\n"
 		"and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "wrong warning for pseudosymmetry and polarity");
-	nml.masterFiles.push_back("second.sht");
+	nml.masterFiles.push_back("input\\second.sht");
 	phases.emplace_back(file);
+	require(symmetryWarnings(nml, phases, {{}, faulty}, {none, none}) == "warning: second.sht" + missing,
+	        "reported the wrong master in a multi-phase scan");
 	require(pseudosymmetryWarning(nml, phases, {one, none}) ==
 	        warning + "Pseudosymmetric orientations can only be tested in single-phase scans (psymfile).\n\n",
 	        "offered a rotation file in a multi-phase scan with one warning");
