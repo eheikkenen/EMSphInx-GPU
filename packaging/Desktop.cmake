@@ -57,8 +57,13 @@ if(EMSPHINX_BUNDLE_MASTERS)
 		set(database EMSphInxEBSD.app/Contents/Resources/SHTdatabase)
 		set(database_component COMPONENT gui)
 	endif()
-	set(exclusions "")
-	set(titanium_note "")
+	# Never fall back to the original 20 kV pair. Its beta master lacks
+	# cubic symmetry. The two corrected files are installed separately.
+	set(exclusions PATTERN "Ti (alpha-titanium) * {20kV}.sht" EXCLUDE
+	               PATTERN "Ti (beta-Titanium) * {20kV}.sht" EXCLUDE)
+	set(titanium_note "
+The 20 kV alpha and beta titanium masters are omitted. Supply corrected
+masters for 20 kV titanium scans.")
 	if(EMSPHINX_TITANIUM_MASTERS)
 		# Replace only the two known 20 kV files. Keep the fetched tree immutable.
 		function(install_titanium symmetry phase digest)
@@ -72,8 +77,6 @@ if(EMSPHINX_BUNDLE_MASTERS)
 		endfunction()
 		install_titanium(Hexagonal "Ti (alpha-titanium) [A3]" cb373364ff163a88febfd69349a0230133ca481158b1efd97009533ad50e3c11)
 		install_titanium(Cubic "Ti (beta-Titanium) [A2]" c6e87d7c4205df4af994356bbdf8d18c6457d396d2d0130801ab94a44716607a)
-		set(exclusions PATTERN "Ti (alpha-titanium) * {20kV}.sht" EXCLUDE
-		               PATTERN "Ti (beta-Titanium) * {20kV}.sht" EXCLUDE)
 		set(titanium_note "
 The 20 kV alpha and beta titanium files were replaced with corrected
 EMsoft calculations. The other 598 files are unchanged.")
@@ -85,9 +88,8 @@ EMsoft calculations. The other 598 files are unchanged.")
 	target_compile_definitions(EMSphInxEBSD PRIVATE EMSPHINX_BUNDLE_MASTERS)
 	set(master_instructions "In File > Wizard, choose Load bundled on the Master Pattern Selection
 page. Search for a material and select the voltage used for your scan.
-For example, search for alpha-titanium or beta-Titanium and choose 20 kV.
 
-The 600 EBSD files are based on https://github.com/EMsoft-org/SHTdatabase
+The EBSD files are based on https://github.com/EMsoft-org/SHTdatabase
 at revision 7d41f76.${titanium_note}
 See SHTdatabase for the license and citation guidance.
 On macOS this folder is inside the app under Contents/Resources.

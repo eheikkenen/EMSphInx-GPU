@@ -541,7 +541,7 @@ namespace emsphinx {
 			const size_t wNew = (size_t) std::round(Real(w) / scale);
 			const size_t hNew = (size_t)std::round(Real(h) / scale);
 			if(wNew == 0 || hNew == 0) throw std::runtime_error("cannot rescale detector to less than 1 pixel");
-			return rescale(wNew, wNew);
+			return rescale(wNew, hNew);
 		}
 
 		//@brief     : create a new detector geometry by rescaling the pixels size while maintaining solid angle

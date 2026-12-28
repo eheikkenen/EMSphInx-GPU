@@ -37,6 +37,8 @@
 
 #include <vector>
 #include <string>
+#include <algorithm>
+#include <stdexcept>
 
 namespace emsphinx {
 
@@ -174,6 +176,16 @@ namespace emsphinx {
 			//@param w: image width
 			//@param h: image height
 			std::vector<char> buildMask(const size_t w, const size_t h) const;
+
+			// Only an omitted region means the entire scan. A drawn region can
+			// exclude every pixel, e.g. after switching to a smaller scan.
+			std::vector<char> indexMask(size_t w, size_t h) const {
+				if(pts.empty()) return std::vector<char>(w * h, 1);
+				auto mask = buildMask(w, h);
+				if(std::find(mask.begin(), mask.end(), 1) == mask.end())
+					throw std::runtime_error("roimask selects no scan pixels. Clear it to index the entire scan.");
+				return mask;
+			}
 
 			//@brief  : check if a point is inside or outside the selection
 			//@param x: x coordinate to check
@@ -601,14 +613,14 @@ namespace emsphinx {
 			char skip = ss.get();
 		}
 
-		char c = ',';
-		int i;
 		std::vector<int> v;
-		while(ss >> i) {
+		for(;;) {
+			int i;
+			if(!(ss >> i)) throw std::runtime_error("expected an integer coordinate in ROI string");
 			v.push_back(i);
-			if(ss >> c) {
-				if(',' != c) throw std::runtime_error("expected ',' between coordinates in ROI string");
-			}
+			ss >> std::ws;
+			if(ss.eof()) break;
+			if(ss.get() != ',') throw std::runtime_error("expected ',' between coordinates in ROI string");
 		}
 		if(0 != v.size() % 2) throw std::runtime_error("odd number of points in ROI string");
 		if(4 == v.size()) {
@@ -617,6 +629,7 @@ namespace emsphinx {
 			pts[1].first = v[0] + v[2]; pts[1].second = v[1] + v[3];
 		} else {//polygon
 			if(DrawMode::Ellipse == mode) throw std::runtime_error("too many points for ellipse in ROI string");
+			if(v.size() < 8) throw std::runtime_error("ROI polygon needs three vertices and a closing point");
 			mode = DrawMode::Polygon;
 			pts.resize(v.size() / 2);
 			for(size_t i = 0; i < pts.size(); i++) {

@@ -34,6 +34,7 @@
 
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -233,10 +234,9 @@ int main(int argc, char* argv[]) {
 		const std::string path(argv[argc - 1]);
 		Namelist nml;
 		if(path == "-t") {
-			std::ofstream output("IndexEBSD.nml");
+			if(std::filesystem::exists("IndexEBSD.nml")) throw std::runtime_error("IndexEBSD.nml already exists");
 			nml.defaults();
-			output << nml.to_string();
-			if(!output) throw std::runtime_error("failed to write IndexEBSD.nml");
+			emsphinx::io::OutputFiles::write("IndexEBSD.nml", {}, [&](auto& out) {out << nml.to_string();});
 			return EXIT_SUCCESS;
 		}
 
@@ -244,6 +244,7 @@ int main(int argc, char* argv[]) {
 		if(!input) throw std::runtime_error("cannot open namelist " + path);
 		const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 		const auto warning = nml.from_string(contents, {}, !fit);//a fit has no output file
+		nml.namelistPath = path;
 		if(!warning.empty()) std::cout << "warning: unused namelist parameters: " << warning << '\n';
 
 		if(fit) {

@@ -87,6 +87,37 @@ void checkNamelistRoundTrip() {
 	check(parsed.pctr[0] == original.pctr[0] && parsed.scanSteps[1] == original.scanSteps[1],
 	      "saving a namelist lost calibration precision");
 
+	// Changes made after opening a file must reach the saved HDF5 settings.
+	parsed.bw = 113;
+	parsed.pctr[0] = 0.53;
+	{
+		H5::H5File output("edited.h5", H5F_ACC_TRUNC);
+		parsed.writeFileHeader(output);
+		auto settings = output.openGroup("NMLparameters/IndexEBSD");
+		int bw;
+		double center[3];
+		settings.openDataSet("bw").read(&bw, H5::PredType::NATIVE_INT);
+		settings.openDataSet("pctr").read(center, H5::PredType::NATIVE_DOUBLE);
+		check(bw == parsed.bw && center[0] == parsed.pctr[0], "output retained settings from before the edit");
+	}
+	for(double distance : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN()}) {
+		auto bad = original;
+		bad.pctr[2] = distance;
+		expectError([&] { bad.sanityCheck(); });
+		expectError([&] { bad.sanityCheck(false); });
+	}
+	for(const char* key : {"ipath", "psymfile", "vendorfile"}) {
+		auto invalid = original.to_string();
+		const auto start = invalid.find(std::string(" ") + key + " ");
+		check(start != std::string::npos, "missing optional field");
+		invalid.replace(start, invalid.find('\n', start) - start, std::string(" ") + key + " = 1,");
+		expectError([&] { parsed.from_string(invalid); });
+	}
+	emsphinx::RoiSelection roi;
+	check(roi.indexMask(3, 2) == std::vector<char>(6, 1), "empty ROI must index everything");
+	for(const char* mask : {"10,10,2,2", "i0,0,3,2", "0,0,0,1", "i", "text", "0,0,1,1,abc"})
+		expectError([&] { roi.from_string(mask); roi.indexMask(3, 2); });
+
 	// Fitting the pattern center needs no output file, indexing does.
 	const auto complete = original.to_string();
 	const auto output = complete.find(" datafile ");

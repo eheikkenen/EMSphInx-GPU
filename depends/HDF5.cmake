@@ -83,8 +83,14 @@ if(EMSPHINX_BUILD_HDF5)
 	foreach(HDF5_LIB hdf5_cpp hdf5)
 		list(APPEND HDF5_LIBRARIES "${HDF5_BUILD_DIR}/install/lib/${HDF5_PRE}${HDF5_LIB}${HDF5_POST}$<$<CONFIG:Debug>:${HDF5_DEB}>${EMSPHINX_LINK_SUFFIX}")
 	endforeach()
+	emsphinx_library_paths(hdf5_package_args hdf5 "${HDF5_BUILD_DIR}" "${EMSPHINX_HDF5_SOURCE_DIR}")
+	if(EMSPHINX_RELEASE_VERSION)
+		# The configuration summary contains the full installation path.
+		list(APPEND hdf5_package_args -DHDF5_ENABLE_EMBEDDED_LIBINFO=OFF)
+	endif()
 	ExternalProject_Add(hdf5 PREFIX hdf5 ${HDF5_SOURCE}
 		CMAKE_ARGS ${EMSPHINX_EXTERNAL_CMAKE_ARGS}
+			${hdf5_package_args}
 			"-DCMAKE_INSTALL_PREFIX=${HDF5_BUILD_DIR}/install"
 			-DBUILD_TESTING=OFF -DHDF5_BUILD_EXAMPLES=OFF -DHDF5_BUILD_TOOLS=OFF
 			-DHDF5_DISABLE_COMPILER_WARNINGS=ON -DHDF5_BUILD_HL_LIB=OFF -DHDF5_BUILD_CPP_LIB=ON

@@ -106,8 +106,9 @@ foreach(precision F D L)
 		else()
 			set(long_double ON)
 		endif()
+		emsphinx_library_paths(fftw_package_args fftw "${CMAKE_CURRENT_BINARY_DIR}/${target}" "${EMSPHINX_FFTW_SOURCE_DIR}")
 		ExternalProject_Add(${target} PREFIX ${target} ${FFTW_SOURCE}
-			CMAKE_ARGS ${EMSPHINX_EXTERNAL_CMAKE_ARGS}
+			CMAKE_ARGS ${EMSPHINX_EXTERNAL_CMAKE_ARGS} ${fftw_package_args}
 				"-DCMAKE_INSTALL_PREFIX=${install_dir}" -DCMAKE_INSTALL_LIBDIR=lib
 				-DBUILD_TESTS=OFF
 				-DENABLE_FLOAT=${float} -DENABLE_LONG_DOUBLE=${long_double}

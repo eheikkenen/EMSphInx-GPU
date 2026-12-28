@@ -76,12 +76,12 @@ class MpConvertDialog : public wxDialog {
 
 	public:
 
-		std::string getInput  () const {return m_fileIn ->GetPath ().ToStdString();}
-		std::string getFormula() const {return m_txtForm->GetValue().ToStdString();}
-		std::string getName   () const {return m_txtName->GetValue().ToStdString();}
-		std::string getSSyb   () const {return m_txtSSyb->GetValue().ToStdString();}
+		std::string getInput  () const {return m_fileIn ->GetPath ().ToStdString(wxConvUTF8);}
+		std::string getFormula() const {return m_txtForm->GetValue().ToStdString(wxConvUTF8);}
+		std::string getName   () const {return m_txtName->GetValue().ToStdString(wxConvUTF8);}
+		std::string getSSyb   () const {return m_txtSSyb->GetValue().ToStdString(wxConvUTF8);}
 		size_t      getBw     () const {long v; m_txtBw->GetLineText(0).ToLong(&v); return (size_t)v;}
-		std::string getOutput () const {return m_fileOut->GetPath ().ToStdString();}
+		std::string getOutput () const {return m_fileOut->GetPath ().ToStdString(wxConvUTF8);}
 
 		MpConvertDialog( wxWindow* parent, wxWindowID id = wxID_ANY, const wxString& title = wxT("Convert EMsoft Master Pattern"), const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxSize( 300,350 ), long style = wxDEFAULT_DIALOG_STYLE );
 		~MpConvertDialog();

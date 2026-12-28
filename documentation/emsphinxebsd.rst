@@ -182,6 +182,10 @@ scandims.dy     real         height of grid pixel in microns
 roimask         string\*     string representation of region of interest to index (or empty to index everything)
 =============== ============ ===================================================================================
 
+An empty or omitted ROI indexes the whole scan. An explicit region must
+select at least one pixel, including after inversion. Pixels outside the
+region and uniform patterns have phase 255 (unindexed) in HDF5.
+
 The ROI string is a series of (x,y) image coordinates (integer pixels)
 with 3 shapes defined:
 
@@ -333,10 +337,11 @@ Master Pattern Library
 ************************************
 
 In desktop packages that include the `EMsoft SHTdatabase <https://github.com/EMsoft-org/SHTdatabase>`_,
-click **Load bundled** to add the 600 EBSD masters to the searchable list.
+click **Load bundled** to add the included EBSD masters to the searchable list.
 Search for **alpha-titanium** or **beta-Titanium**, for example, and select
 the entry matching the accelerating voltage of the scan. The library
-includes 10, 15, 20, 25 and 30 kV. Bundled entries are loaded on demand
+includes 10, 15, 20, 25 and 30 kV. The 20 kV titanium pair is included
+only when the package contains the corrected masters. Bundled entries are loaded on demand
 each time you use the wizard. Your own files remain in the saved library.
 Please cite the references identified by the masters you use.
 

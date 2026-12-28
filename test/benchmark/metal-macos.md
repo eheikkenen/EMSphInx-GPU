@@ -1,6 +1,6 @@
 # Metal indexing on Apple Silicon
 
-Both full titanium 852 scans passed the existing CPU comparison limits.
+Both full titanium scans passed the existing CPU comparison limits.
 Each search covered all 236,188 patterns with its own master. Every point
 had the same phase and indexed status as the CPU result. The ANG file,
 inverse pole figure PNG and quality PNG matched byte for byte for both

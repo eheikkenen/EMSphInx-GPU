@@ -75,7 +75,7 @@ namespace emsphinx {
 					   && hkl::getFileType(nml.vendorFile) != hkl::FileType::Ctf)
 						throw std::runtime_error("unsupported vendor output: " + nml.vendorFile);
 					auto inputs = nml.masterFiles;
-					inputs.insert(inputs.end(), {nml.patFile, nml.pSymFile, nml.scanFile});
+					inputs.insert(inputs.end(), {nml.patFile, nml.pSymFile, nml.scanFile, nml.namelistPath});
 					auto prepare = [&](const std::string& name) {
 						return name.empty() ? std::string{} : files.add(nml.opath + name, inputs);
 					};
@@ -169,17 +169,13 @@ namespace emsphinx {
 			if(pat->numPat() < numScanPts) throw std::runtime_error("not enough patterns for scan");
 			if(pat->width() != nml.patDims[0] || pat->height() != nml.patDims[1]) throw std::runtime_error("detector/pattern size mismatch");
 
-			// Reserve outputs only after all input files opened successfully.
-			checkStop();
-			if(outputs) pending = std::make_unique<detail::ScanOutputs>(nml);
 			checkStop();
 			//build mask and convert from 0/1 to 0/3 if needed (for old style indexing bitmask)
-			idxMask = nml.roi.buildMask(nml.scanDims[0], nml.scanDims[1]);
+			idxMask = nml.roi.indexMask(nml.scanDims[0], nml.scanDims[1]);
 			numIdx = std::count_if(idxMask.cbegin(), idxMask.cend(), [](const uint8_t& v){return v != 0;});
-			if(0 == numIdx) {
-				std::fill(idxMask.begin(), idxMask.end(), 1);
-				numIdx = idxMask.size();
-			}
+			// Reserve outputs only after the inputs and scan selection are valid.
+			checkStop();
+			if(outputs) pending = std::make_unique<detail::ScanOutputs>(nml);
 			if(nml.refine) {
 				for(char& v : idxMask) {
 					if(v == 1) v = 3;
@@ -210,6 +206,8 @@ namespace emsphinx {
 
 			//create orientation map from input scan dimensions and add phases from master patterns
 			xtal::OrientationMap<Real> newOm(nml.scanDims[0], nml.scanDims[1], nml.scanSteps[0], nml.scanSteps[1]);
+			// Pixels outside the ROI never reach writeBatch. Phase zero is a real match.
+			std::fill(newOm.phase.begin(), newOm.phase.end(), uint_fast8_t(-1));
 			for(const MasterSpectra<Real>& mp : phases) newOm.phsList.push_back(mp.phase()); 
 			newOm.calib.sTlt  = phases.front().getSig();
 			newOm.calib.cTlt  = geom.dTlt;

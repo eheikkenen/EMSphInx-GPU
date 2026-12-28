@@ -199,12 +199,12 @@ The following examples check the first 12 patterns at bandwidth 113.
 Replace the data path with the local copy. The output directory must be new.
 
 ```powershell
-$data = "C:\Data\Titanium-852"
+$data = "C:\Data\Titanium"
 python scripts/benchmark.py "$data/alpha-113.nml" build-validation/sample-alpha --baseline "$data/reference/alpha-sample.h5" --roi 0 0 12 1 --cpu build-validation/cpu-release/Release/IndexEBSD.exe
 ```
 
 ```sh
-data="$HOME/Data/Titanium-852"
+data="$HOME/Data/Titanium"
 python3 scripts/benchmark.py "$data/alpha-113.nml" build-validation/sample-alpha --baseline "$data/reference/alpha-sample.h5" --roi 0 0 12 1 --cpu build-validation/cpu-release/IndexEBSD
 ```
 
@@ -303,7 +303,7 @@ files as the CPU CLI. Cancelling a large scan restored the Start button
 and left no partial outputs. Both staged applications launched outside
 the checkout with the installed MSVC and NVIDIA runtimes.
 
-| Titanium 852 at bandwidth 113 | Alpha pixels | Beta pixels | Linux reference |
+| Titanium at bandwidth 113 | Alpha pixels | Beta pixels | Linux reference |
 |---|---:|---:|---|
 | Windows CPU and CUDA, each | 12 | 12 | Handoff CPU samples |
 | Windows CPU, larger regions | 4,384 | 548 | Saved CPU runs, first 8 and 1 rows respectively |

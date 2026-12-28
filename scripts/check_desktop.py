@@ -23,14 +23,15 @@ def check_masters(database, corrected_titanium=False):
     # Pin each complete set separately so a missing replacement fails validation.
     root = database / "EBSD"
     names = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.sht"))
-    require(len(names) == 600, f"Expected 600 masters, found {len(names)}")
+    count = 600 if corrected_titanium else 598
+    require(len(names) == count, f"Expected {count} masters, found {len(names)}")
     digest = hashlib.sha256()
     for name in names:
         digest.update(name.encode() + b"\0" + hashlib.sha256((root / name).read_bytes()).digest())
     expected = ("f4cbfb86c4d98ced1b48b91dc3d5d2fa60a3fe8b680514405cee13ba99dafd00" if corrected_titanium else
-                "cf4f74cb484a5d01a99051cd87be2b2a97e300d6f91b7b3bca51b67b2ccecfbf")
+                "d990940714f404bf9f68ab5aad8aaf834b584bd0b58c89aaefbfcec50994a2a2")
     require(digest.hexdigest() == expected, "Bundled master files differ from the selected database")
-    print("Verified all 600 EBSD masters")
+    print(f"Verified all {count} EBSD masters")
 
 
 def check(args, work):
