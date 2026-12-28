@@ -105,19 +105,19 @@ class ScanDimsPanel : public ValidityPanel
 
 		//@brief : get the scan width
 		//@return: scan width in pixels
-		int getW() const {long v; m_txtW->GetLineText(0).ToLong(&v); return v;}
+		int getW() const {long v; return m_txtW->GetValue().ToLong(&v) ? v : 0;}
 
 		//@brief : get the scan height
 		//@return: scan height in pixels
-		int getH() const {long v; m_txtH->GetLineText(0).ToLong(&v); return v;}
+		int getH() const {long v; return m_txtH->GetValue().ToLong(&v) ? v : 0;}
 
 		//@brief : get the pixel width
 		//@return: pixel width in microns
-		double getX() const {double v; m_txtX->GetLineText(0).ToDouble(&v); return v;}
+		double getX() const {double v; return m_txtX->GetValue().ToDouble(&v) ? v : 0;}
 
 		//@brief : get the pixel width
 		//@return: pixel width in microns
-		double getY() const {double v; m_txtY->GetLineText(0).ToDouble(&v); return v;}
+		double getY() const {double v; return m_txtY->GetValue().ToDouble(&v) ? v : 0;}
 
 		//@brief  : set the scan width
 		//@param w: scan width in pixels

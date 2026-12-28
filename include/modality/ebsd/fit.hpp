@@ -45,6 +45,7 @@ struct PatternCenterFit {
 
 // A lower mean score can mean that the patterns belong to another phase, and that the fit is wrong.
 inline constexpr double poorFit = 0.4;
+inline constexpr int minFitBandwidth = 113;
 
 namespace detail {
 
@@ -58,7 +59,6 @@ class PatternCenterFitter {
 		Real eu[3] = {0, 0, 0};
 	};
 
-	static constexpr int minBandwidth = 113;//the detail needed to locate the pattern center
 	static constexpr size_t minPatterns = 32;
 	static constexpr size_t survey = 48;//patterns used to look for a better start
 
@@ -76,7 +76,7 @@ class PatternCenterFitter {
 	std::vector<std::vector<Real>> images;//processed and rescaled patterns
 
 	static Namelist settings(Namelist nml) {
-		nml.bw = std::max(nml.bw, minBandwidth);
+		nml.bw = std::max(nml.bw, minFitBandwidth);
 		nml.normed = nml.refine = true;
 		nml.batchSize = 0;
 		return nml;
@@ -348,7 +348,7 @@ class PatternCenterFitter {
 	public:
 		PatternCenterFitter(const Namelist& nml, const FitOptions& options)
 			: options(options), vendor(nml.ven), scan(settings(nml), nullptr, nullptr, setup(options), false),
-			  bw(std::max(nml.bw, minBandwidth)), dim(bw + (bw % 2 == 0 ? 3 : 2)), pool(scan.threadCount) {}
+			  bw(std::max(nml.bw, minFitBandwidth)), dim(bw + (bw % 2 == 0 ? 3 : 2)), pool(scan.threadCount) {}
 
 		PatternCenterFit fit() {
 			report(0);

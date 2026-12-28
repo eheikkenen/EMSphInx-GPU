@@ -55,6 +55,7 @@
 #include "PatternLoadPanel.h"
 #include "MasterPatternSelectPanel.h"
 #include "PatternCenterPanel.h"
+#include "PatternCenterFitDialog.h"
 #include "ScanDimsPanel.h"
 #include "IdxParamPanel.h"
 #include "EbsdSummaryPanel.h"
@@ -76,6 +77,52 @@ class EbsdNamelistWizard : public ValidityWizard
 {
 	private:
 		emsphinx::ebsd::Namelist nml;
+		int fittedBandwidth = 0;
+		int declinedBandwidth = 0;
+
+		void readGeometry(emsphinx::ebsd::Namelist& settings) const {
+			m_patCenPan->getPatternCenter(settings.pctr[0], settings.pctr[1], settings.pctr[2], settings.ven);
+			settings.thetac = m_patCenPan->getDetTlt();
+			settings.delta = m_patCenPan->getDelta();
+		}
+
+		bool fitCenter() {
+			// The pattern and master pages have already populated nml. Keep the
+			// temporary scan layout and the fitter's bandwidth local to this fit.
+			auto settings = nml;
+			readGeometry(settings);
+			settings.clearOutputs();
+			if(settings.scanDims[0] <= 0 || settings.scanDims[1] <= 0) {
+				settings.scanDims[0] = m_patLoadPan->getNum();
+				settings.scanDims[1] = 1;
+				settings.roi.clear();
+			}
+			try {
+				PatternCenterFitDialog dialog(this, std::move(settings));
+				const auto fit = dialog.run();
+				if(!fit) return false;
+				m_patCenPan->setCenterValues(fit->center[0], fit->center[1], fit->center[2]);
+				readGeometry(nml);
+				nml.namelistFile.clear();
+				fittedBandwidth = fit->bandwidth;
+				declinedBandwidth = 0;
+				return true;
+			} catch(const std::exception& e) {
+				wxMessageBox(wxString::FromUTF8(e.what()), "Pattern center fit failed", wxOK | wxICON_ERROR, this);
+				return false;
+			}
+		}
+
+		bool offerRefit() {
+			if(!fittedBandwidth || nml.bw <= fittedBandwidth || nml.bw == declinedBandwidth) return true;
+			wxMessageDialog prompt(this, wxString::Format(
+				"The pattern center was fitted at bandwidth %d. Fit it again at bandwidth %d?",
+				fittedBandwidth, nml.bw), "Higher indexing bandwidth", wxYES_NO | wxICON_QUESTION);
+			prompt.SetYesNoLabels("Fit again", "Keep current center");
+			if(prompt.ShowModal() == wxID_YES) return fitCenter();
+			declinedBandwidth = nml.bw;
+			return true;
+		}
 
 	protected:
 		PatternLoadPanel        * m_patLoadPan   ;
@@ -102,17 +149,28 @@ class EbsdNamelistWizard : public ValidityWizard
 					m_scnDimPan->setCalcIq(m_patLoadPan->GetIQ());//set iq map (null for no map)
 				break;
 
-				case 1://master pattern
-					nml.masterFiles = m_mastPatSelPan->getSelected();
+				case 1: {//master pattern
+					auto masters = m_mastPatSelPan->getSelected();
+					if(masters != nml.masterFiles) fittedBandwidth = 0;
+					nml.masterFiles = std::move(masters);
+				}
 				break;
 
-				case 2://pattern center
-					m_patCenPan->getPatternCenter(nml.pctr[0], nml.pctr[1], nml.pctr[2], nml.ven);
-					nml.thetac = m_patCenPan->getDetTlt();
-					nml.delta = m_patCenPan->getDelta();
+				case 2: {//pattern center
+					const auto previous = nml;
+					readGeometry(nml);
+					if(previous.ven != nml.ven || previous.delta != nml.delta || previous.thetac != nml.thetac ||
+					   !std::equal(nml.pctr, nml.pctr + 3, previous.pctr)) fittedBandwidth = 0;
+				}
 				break;
 
 				case 3://scan dimensions
+					// Back is available before the scan layout is complete. A numeric
+					// validator may have clamped a blank field to one on focus loss.
+					if(!m_scnDimPan->isValid()) {
+						nml.clearDims();
+						break;
+					}
 					nml.scanDims[0] = m_scnDimPan->getW();
 					nml.scanDims[1] = m_scnDimPan->getH();
 					nml.scanSteps[0] = m_scnDimPan->getX();
@@ -136,12 +194,16 @@ class EbsdNamelistWizard : public ValidityWizard
 			}
 
 			if(5 == event.GetSelection()) {
+				if(!offerRefit()) return event.Veto();
 				m_ebsdSumPan->setNamelist(nml);
 			}
 		}
 
 		void PatternFileChanged(wxFileDirPickerEvent& event) {
 			//search for associated scan file and use to populate subsequent pages
+			fittedBandwidth = 0;
+			nml.clearDims();
+			m_scnDimPan->setRoi(nml.roi);
 			nml.patFile = m_patLoadPan->getFile().ToStdString(wxConvUTF8);
 			nml.patName = m_patLoadPan->getAux();
 			std::shared_ptr< std::vector<float> > ciMap = std::make_shared< std::vector<float> >();
@@ -186,6 +248,7 @@ ValidityWizard( parent, id, title, pos )
 	m_patLoadPan    = new PatternLoadPanel        (m_book);
 	m_mastPatSelPan = new MasterPatternSelectPanel(m_book);
 	m_patCenPan     = new PatternCenterPanel      (m_book);
+	m_patCenPan->setFitHandler([this] { fitCenter(); });
 	m_scnDimPan     = new ScanDimsPanel           (m_book);
 	m_idxPrmPan     = new IdxParamPanel           (m_book);
 	m_ebsdSumPan    = new EbsdSummaryPanel        (m_book);

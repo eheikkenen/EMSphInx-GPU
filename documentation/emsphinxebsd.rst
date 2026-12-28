@@ -127,7 +127,7 @@ Detector width is the number of columns in a pattern times ``delta``.
 See the `EMsoft tutorial paper`_ for pattern center calibration and the
 `EMsoft EBSD forward model paper`_ for the camera geometry.
 
-``IndexEBSD --fit input.nml`` fits the pattern center to 512 patterns, spread
+``IndexEBSD --fit input.nml`` fits the pattern center to up to 512 patterns, spread
 evenly over the scan or the area selected by ``roimask``. It prints the
 ``pctr`` line to use and doesn't change any files. The score it maximizes is
 normalized by the patterns inside the detector window, so it differs from
@@ -405,10 +405,25 @@ Pattern Center
 The EMsoft pattern center is computed from the normalized pattern center
 using the binned pattern dimensions and pixel size. If the vendor
 dropdown is changed the normalized pattern center will be computed from
-the EMsoft pattern center using the current pixel size. The "Fit..."
-button is disabled. Please refer to the `EMsoft tutorial paper`_
-for details on pattern center and the `EMsoft EBSD forward model paper`_
-for details on the geometric model.
+the EMsoft pattern center using the current pixel size. See the
+`EMsoft tutorial paper`_ for pattern center calibration and the
+`EMsoft EBSD forward model paper`_ for the geometric model.
+
+To fit the pattern center, select a master pattern for every phase on the
+previous page. Enter the pixel size, detector tilt and a starting center,
+then click **Fit...**. The fit samples the selected region of interest
+when available. You can also fit before entering scan dimensions or output
+files. In that case the fit samples the entire pattern file.
+
+Compare the starting and fitted coordinates, the estimated standard errors
+and the two mean scores. A low score can indicate a wrong center or a
+missing phase. **Accept** applies the fitted coordinates in the same
+convention. **Cancel** stops a running fit or discards its result.
+
+The fit uses a minimum bandwidth of 113 and leaves the indexing bandwidth
+unchanged. If you choose a higher bandwidth than the fit used, the wizard
+offers to repeat the fit when you click **Next** on the Indexing Parameters
+page.
 
 .. _EMsoft tutorial paper: https://doi.org/10.1184/R1/7792505
 .. _EMsoft EBSD forward model paper: https://doi.org/10.1017/S1431927613001840

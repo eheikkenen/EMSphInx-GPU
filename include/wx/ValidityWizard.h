@@ -128,9 +128,8 @@ void ValidityWizard::OnNext( wxCommandEvent& event ) {
 		m_finished = true;
 		Close();//finish button
 	} else {
-		if(idx + 1 == num) m_btnNext->SetLabel("Finish");//update label on last page
+		// PageChanged updates the label only if the transition succeeds.
 		m_book->SetSelection(idx);//move to current page
-
 	}
 }
 
