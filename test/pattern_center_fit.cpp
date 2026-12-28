@@ -159,9 +159,7 @@ void testFit(Namelist nml, bool gpu) {
 	std::cout << nml.ven << ": " << found[0] << ' ' << found[1] << ' ' << found[2] << " +- " << fit.error[0] << ' ' << fit.error[1]
 	          << ' ' << fit.error[2] << ", score " << fit.startScore << " -> " << fit.score << '\n';
 	require(std::abs(found[0] - truth[0]) < 0.004 && std::abs(found[1] - truth[1]) < 0.004, "wrong pattern center");
-	// The projection aligns the middle of the outer pixels with the edge of
-	// the detector, which makes this distance 1.35% too long.
-	require(std::abs(found[2] / truth[2] - 1.0135) < 0.0015, "wrong detector distance");
+	require(std::abs(found[2] / truth[2] - 1) < 0.0015, "wrong detector distance");
 	for(double e : fit.error) require(e > 0, "missing standard error");
 }
 
