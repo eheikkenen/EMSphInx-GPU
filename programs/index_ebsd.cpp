@@ -125,6 +125,19 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 	std::cout << "Indexing with\n";
 	std::cout << "\tBandwidth            : " << nml.bw << '\n';
 	std::cout << "\tSide Length          : " << idxData.gridSide << '\n';
+	const auto format = std::cout.flags();
+	const auto precision = std::cout.precision(3);
+	std::cout << std::fixed << "\tGrid Step            : " << 360.0 / idxData.gridSide << " degrees\n";
+	for(size_t i = 0; i < idxData.sampling.size(); ++i) {
+		const auto& s = idxData.sampling[i];
+		const std::string group = idxData.phases[i].pointGroup().name();
+		std::cout << "\tSearch Sampling      : " << s.equivalent() << " degrees equivalent (" << group << ", "
+		          << s.offsets << " sample position" << (s.offsets > 1 ? "s" : "") << " per grid cell";
+		if(s.irregular) std::cout << " + " << s.irregular << " at orientation-dependent positions";
+		std::cout << ")\n";
+	}
+	std::cout.precision(precision);
+	std::cout.flags(format);
 	if(!nml.pSymFile.empty()) std::cout << "\tPseudosymmetry       : " << idxData.pseudosymmetric.size() << " rotations from \"" << nml.pSymFile << "\"\n";
 	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
 	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
@@ -254,7 +267,7 @@ int main(int argc, char* argv[]) {
 
 		IndexingData<double> scan(nml);
 		printSettings(argv[0], nml, scan);
-		std::cerr << emsphinx::ebsd::pseudosymmetryWarning(nml, scan.phases, scan.risks, path);
+		std::cerr << emsphinx::ebsd::symmetryWarnings(nml, scan.phases, scan.sampling, scan.risks, path);
 		emsphinx::ebsd::RunOptions options;
 		options.progress = printProgress;
 		const auto result = scan.run(options);

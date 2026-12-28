@@ -79,6 +79,7 @@ def run(args):
             report = benchmark.benchmark(args.cuda, folder, settings, True,
                                          wisdom=seeds.get(side, seeds[default]), grid_side=side)
             seeds.setdefault(side, folder / "fftw.wisdom")
+            entry.setdefault("search_sampling", report["search_sampling"])
             if not compare(compare_exe, reference, folder):
                 entry.update(passed=False, failed_run=folder.name)
                 if side == default:

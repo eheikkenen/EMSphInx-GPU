@@ -2,6 +2,7 @@
 #include "portability/runtime.hpp"
 #include "idx/indexer.hpp"
 #include "idx/pseudosymmetry.hpp"
+#include "idx/search_sampling.hpp"
 #include "modality/ebsd/idx.hpp"
 #include "modality/ebsd/pseudosymmetry.hpp"
 
@@ -31,6 +32,7 @@ const Quat cube(0.5, 0.5, 0.5, 0.5);//120 degrees about [111]
 
 void testWarning(const std::string& file) {
 	using emsphinx::ebsd::pseudosymmetryWarning;
+	using emsphinx::ebsd::symmetryWarnings;
 	emsphinx::ebsd::Namelist nml;
 	nml.masterFiles = {"input/crystal.sht"};
 	std::vector<MasterSpectra<double>> phases;
@@ -52,6 +54,19 @@ void testWarning(const std::string& file) {
 	        block + "and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "command line warning changed");
 	require(pseudosymmetryWarning(nml, phases, {one}) ==
 	        block + "and select it as psymfile under Input Files.\n\n", "wrong desktop instructions");
+	emsphinx::SearchSampling faulty;
+	faulty.rejected = 16;
+	faulty.similarity = 0.8;
+	const std::string missing =
+		" doesn't have 16 of the 24 rotations of its point group m3m (lowest normalized autocorrelation: 0.80, "
+		"expected at least 0.95). The master pattern may be faulty, which can shift the orientations.\n";
+	const auto master = "warning: crystal.sht" + missing;
+	require(symmetryWarnings(nml, phases, {{}}, {none}).empty(), "warned about a symmetric master");
+	require(symmetryWarnings(nml, phases, {faulty}, {}) == master, "psymfile hid a faulty master");
+	for(const std::string settings : {"", "scan.nml"}) {
+		require(symmetryWarnings(nml, phases, {faulty}, {one}, settings) ==
+		        master + "\n" + pseudosymmetryWarning(nml, phases, {one}, settings), "lost a symmetry warning");
+	}
 	require(pseudosymmetryWarning(nml, phases, {several}, "scan.nml") ==
 		"pseudosymmetry warning: crystal.sht has 2 pseudosymmetric rotations (Cartesian):\n"
 		"  60 degrees about [0, 0, 1], normalized autocorrelation: 0.95\n"
@@ -89,8 +104,10 @@ void testWarning(const std::string& file) {
 		"qu\n4\n0.500000 0.500000 0.500000 0.500000\n0.707107 0.000000 0.000000 0.707107\n"
 		"0.707107 0.000000 0.707107 0.000000\n0.707107 0.707107 0.000000 0.000000\n\n"
 		"and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "wrong warning for pseudosymmetry and polarity");
-	nml.masterFiles.push_back("second.sht");
+	nml.masterFiles.push_back("input\\second.sht");
 	phases.emplace_back(file);
+	require(symmetryWarnings(nml, phases, {{}, faulty}, {none, none}) == "warning: second.sht" + missing,
+	        "reported the wrong master in a multi-phase scan");
 	require(pseudosymmetryWarning(nml, phases, {one, none}) ==
 	        warning + "Pseudosymmetric orientations can only be tested in single-phase scans (psymfile).\n\n",
 	        "offered a rotation file in a multi-phase scan with one warning");
@@ -204,6 +221,34 @@ void testSimilarity(const std::string& file) {
 	master.setPhase(phase);
 	const auto polar = findPseudosymmetry(master);
 	require(polar.size() == 1 && nearest(polar[0].turn, xtal::PointGroup("4/mmm")) > 45, "reported a polar pseudosymmetry");
+}
+
+void testSearchSampling(const std::string& file) {
+	auto expect = [](const char* name, size_t side, size_t offsets, size_t irregular) {
+		const xtal::PointGroup group(name);
+		const auto* ops = reinterpret_cast<const Quat*>(group.rotOps<double>());
+		const auto s = emsphinx::searchSampling(side, std::vector<Quat>(ops, ops + group.numRotOps()));
+		if(s.offsets == offsets && s.irregular == irregular) return;
+		throw std::runtime_error(std::string("wrong search sampling for ") + name + " and a side of " + std::to_string(side) + ": " +
+		                         std::to_string(s.offsets) + " positions and " + std::to_string(s.irregular) + " irregular copies");
+	};
+	// A 6-fold axis shifts alpha by side / 6 steps. For odd sides, the 2-fold
+	// axes perpendicular to it add half steps in all three angles.
+	const std::pair<size_t, size_t> hexagonal[] = {{225, 4}, {240, 1}, {245, 12}, {250, 3}, {252, 1}, {256, 3}};
+	for(const auto& [side, offsets] : hexagonal) expect("6/mmm", side, offsets, 0);
+	// Only the 422 rotations of a cubic crystal map the grid onto shifted copies of itself.
+	expect("m3m", 225, 8, 16);
+	expect("m3m", 240, 1, 16);
+	expect("1", 225, 1, 0);
+
+	const auto nickel = emsphinx::searchSampling(225, MasterSpectra<double>(file));
+	require(nickel.rejected == 0 && nickel.offsets == 8 && nickel.similarity > 0.99, "rejected a rotation of nickel");
+	require(std::abs(nickel.step - 1.6) < 1e-9 && std::abs(nickel.equivalent() - 0.8) < 1e-9, "wrong equivalent spacing");
+	auto master = distortedNickel(file, 88, 0.6, "m3m");
+	master.data()[0] = 100;//the average brightness says nothing about the symmetry
+	const auto faulty = emsphinx::searchSampling(225, master);
+	require(faulty.rejected == 16 && faulty.offsets == 8 && faulty.irregular == 0, "accepted rotations that the master doesn't have");
+	require(faulty.similarity < emsphinx::symmetryThreshold, "wrong similarity for a faulty master");
 }
 
 void testPolarity(const std::string& file) {
@@ -407,6 +452,7 @@ int main(int argc, char* argv[]) {
 		testDistinctRanks();
 		testWarning(nickel);
 		testSimilarity(nickel);
+		testSearchSampling(nickel);
 		testPolarity(nickel);
 		testIndexing(nickel, argv[2] == std::string("1"));
 	} catch(const std::exception& error) {

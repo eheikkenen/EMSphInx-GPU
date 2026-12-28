@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "idx/pseudosymmetry.hpp"
+#include "idx/search_sampling.hpp"
 #include "modality/ebsd/nml.hpp"
 
 namespace emsphinx::ebsd {
@@ -81,6 +82,28 @@ inline std::string pseudosymmetryWarning(const Namelist& nml, const std::vector<
 		}
 	}
 	return text.str();
+}
+
+// A psymfile replaces the suggested rotations, but the master must still
+// reproduce the rotations of its own point group.
+inline std::string symmetryWarnings(const Namelist& nml, const std::vector<MasterSpectra<double>>& phases,
+                                    const std::vector<SearchSampling>& sampling, const std::vector<SymmetryRisks<double>>& risks,
+                                    const std::string& settings = {}) {
+	std::ostringstream text;
+	text << std::fixed << std::setprecision(2);
+	for(size_t i = 0; i < sampling.size(); ++i) {
+		const auto& s = sampling[i];
+		if(!s.rejected) continue;
+		const auto& file = nml.masterFiles[i];
+		const auto group = phases[i].pointGroup();
+		text << "warning: " << file.substr(file.find_last_of("/\\") + 1) << " doesn't have "
+		     << s.rejected << " of the " << int(group.numRotOps()) << " rotations of its point group " << group.name()
+		     << " (lowest normalized autocorrelation: " << s.similarity << ", expected at least " << symmetryThreshold
+		     << "). The master pattern may be faulty, which can shift the orientations.\n";
+	}
+	const auto suggestions = pseudosymmetryWarning(nml, phases, risks, settings);
+	if(!suggestions.empty() && text.tellp() > 0) text << '\n';
+	return text.str() + suggestions;
 }
 
 } // namespace emsphinx::ebsd

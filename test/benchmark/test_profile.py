@@ -37,8 +37,10 @@ class ProfileTests(unittest.TestCase):
 
             def run(binary, folder, settings, gpu, *, grid_side=0, wisdom=None):
                 folder.mkdir()
-                return dict(sha256="test", z_folds=[4], patterns_per_second=grid_side or 225,
-                            indexer={"Pattern SHT precision": "double", "Side Length": "225", "Bandwidth": "113"})
+                side = grid_side or 225
+                return dict(sha256="test", z_folds=[4], patterns_per_second=side,
+                            search_sampling=[f"sampling for side {side}"],
+                            indexer={"Pattern SHT precision": "double", "Side Length": str(side), "Bandwidth": "113"})
 
             def compare(exe, ref, folder):
                 return folder.name not in ("00-side256", "full-side240")
@@ -49,6 +51,8 @@ class ProfileTests(unittest.TestCase):
                 result = json.loads((args.output / "grid.json").read_text())
                 self.assertEqual(result["selected"], 225)
                 self.assertTrue(result["full_recheck"])
+                for side in (225, 240, 256):
+                    self.assertEqual(result["results"][str(side)]["search_sampling"], [f"sampling for side {side}"])
                 self.assertFalse(result["results"]["256"]["passed"])
                 self.assertFalse(result["results"]["240"]["passed"])
                 self.assertFalse((args.output / "01-side256").exists())
@@ -153,6 +157,9 @@ if os.environ["EMSPHINX_GPU_COMPUTE"] == "1":
     print("GPU cross-correlation assembly path active")
     print("GPU pattern pipeline active, patterns per launch = 2")
 print("Bandwidth : 88")
+print("Grid Step            : 2.000 degrees")
+print("Search Sampling      : 2.000 degrees equivalent (6/mmm)")
+print("Search Sampling      : 2.000 degrees equivalent (m3m)")
 print("Patterns Processed : 20")
 print("Pattern Records Read : 80")
 size = 4 if "batchsize = 4," in Path(sys.argv[1]).read_text() else 2
@@ -211,6 +218,9 @@ Path("fftw.wisdom").touch()
                 report = profile.benchmark.benchmark(exe, root / "float", original, True,
                                                      wisdom=root / "fftw.wisdom", mixed_sht=True)
             self.assertEqual(report["indexer"]["Pattern SHT precision"], "float")
+            self.assertEqual(report["indexer"]["Grid Step"], "2.000 degrees")
+            self.assertEqual(report["search_sampling"], ["2.000 degrees equivalent (6/mmm)",
+                                                         "2.000 degrees equivalent (m3m)"])
             self.assertEqual(report["indexer"]["Patterns Processed"], "20")
             self.assertEqual(report["indexer"]["Pattern Records Read"], "80")
             self.assertEqual((root / "float/fftwf.wisdom").read_text(), "float seed")
