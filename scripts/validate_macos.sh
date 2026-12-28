@@ -65,9 +65,9 @@ for backend in CPU Metal; do
     app="$out/EMSphInxEBSD.app"
     ditto "$work/mounted/EMSphInxEBSD.app" "$app"
     ditto "$work/mounted/example" "$out/example"
-    xcrun lipo -verify_arch arm64 "$work/mounted/bin/IndexEBSD"
+    xcrun lipo "$work/mounted/bin/IndexEBSD" -verify_arch arm64
     detach
-    xcrun lipo -verify_arch arm64 "$app/Contents/MacOS/EMSphInxEBSD"
+    xcrun lipo "$app/Contents/MacOS/EMSphInxEBSD" -verify_arch arm64
     plutil -lint "$app/Contents/Info.plist"
     codesign --verify --strict "$app"
 done
