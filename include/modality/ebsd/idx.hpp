@@ -140,12 +140,16 @@ namespace emsphinx {
 				if(phases.front().getSig() != phases[i].getSig() || phases.front().getKv() != phases[i].getKv()) throw std::runtime_error("all master patterns must have the same tilt and kV");
 			}
 
-			//add psuedo-symmetry
+			// Validate the effective rotations before reserving any output files.
 			if(!nml.pSymFile.empty()) {
 				checkStop();
-				if(1 != phases.size()) throw std::runtime_error("psuedo-symmetry files currently only supported for single phase indexing");
+				if(1 != phases.size()) throw std::runtime_error("psymfile is only supported for single-phase indexing");
 				phases[0].addPseudoSym(nml.pSymFile);
 				pseudosymmetric = pseudosymmetryVariants(phases[0].pseudoSym(), phases[0].pointGroup());
+				if(pseudosymmetric.empty()) {
+					throw std::runtime_error("psymfile '" + nml.pSymFile + "' contains no usable pseudosymmetric rotations. "
+					                         "Supply a rotation distinct from the crystal symmetries or clear psymfile to resume automatic warnings.");
+				}
 			} else {
 				for(const MasterSpectra<Real>& phase : phases) {
 					checkStop();
@@ -294,6 +298,7 @@ namespace emsphinx {
 			checkStop();
 			indexers.push_back(std::make_unique<Indexer<Real>>(nml.bw, std::move(prc), std::move(prj), corrs));
 			indexers.front()->pSym.front() = pseudosymmetric;
+			indexers.front()->pSymGroups.front() = phases.front().pointGroup();
 			for(size_t i = 1; i < threadCount; ++i) {
 				checkStop();
 				indexers.push_back(indexers.front()->clone());
@@ -403,8 +408,12 @@ namespace emsphinx {
 				grp.createDataSet("IQ Map" , H5::PredType::NATIVE_UINT8, H5::DataSpace(2, dims)).write(iqMap .data(), H5::PredType::NATIVE_UINT8);
 				if(0 == i && !pseudosymmetric.empty()) {
 					// Small values mark pixels where a pseudosymmetric orientation fits almost as well.
-					std::vector<float> margin(om[0].metric.size());
-					std::transform(om[0].metric.begin(), om[0].metric.end(), om[1].metric.begin(), margin.begin(), std::minus<Real>());
+					// A missing comparison must be distinguishable from a tie.
+					std::vector<float> margin(om[0].metric.size(), std::numeric_limits<float>::quiet_NaN());
+					for(size_t j = 0; j < margin.size(); ++j) {
+						if((idxMask[j] & 1) && om[0].phase[j] == 0 && om[1].phase[j] == 0)
+							margin[j] = float(om[0].metric[j] - om[1].metric[j]);
+					}
 					grp.createDataSet("Pseudosymmetry Margin", H5::PredType::NATIVE_FLOAT, H5::DataSpace(2, dims)).write(margin.data(), H5::PredType::NATIVE_FLOAT);
 				}
 			}

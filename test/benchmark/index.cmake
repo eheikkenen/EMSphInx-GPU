@@ -16,11 +16,20 @@ if(autoThreads)
     file(WRITE "${input}" "${settings}")
 endif()
 if(pseudosymmetry)
-    # Nickel has no strong pseudosymmetry, so a made-up one must not change the best match.
-    file(WRITE "input data/turns.txt" "qu\n1\n0.92387953251128674 0 0 0.38268343236508977\n")
     file(READ index.nml settings)
     set(input turns.nml)
     file(WRITE "${input}" "${settings} psymfile = 'turns.txt',\n")
+    # Empty lists, identity and true cubic symmetries leave nothing to test.
+    foreach(turns "0" "1\n1 0 0 0" "1\n0.5 0.5 0.5 0.5")
+        file(WRITE "input data/turns.txt" "qu\n${turns}\n")
+        execute_process(COMMAND "${indexer}" "${input}" RESULT_VARIABLE status
+                        OUTPUT_QUIET ERROR_VARIABLE errors)
+        if(status STREQUAL "0" OR NOT errors MATCHES "psymfile .*no usable" OR EXISTS "indexed scan.h5")
+            message(FATAL_ERROR "Expected an unusable psymfile to fail before writing results\n${errors}")
+        endif()
+    endforeach()
+    # A valid turn alongside a crystal symmetry must still enable testing.
+    file(WRITE "input data/turns.txt" "qu\n2\n0.5 0.5 0.5 0.5\n0.92387953251128674 0 0 0.38268343236508977\n")
 endif()
 execute_process(COMMAND "${indexer}" "${input}" RESULT_VARIABLE status
                 OUTPUT_VARIABLE log ERROR_VARIABLE errors)

@@ -512,13 +512,21 @@ line, set ``psymfile`` in the namelist to the file name relative to ``ipath``.
 
 One rotation is enough for each pseudosymmetry. The program adds the
 opposite rotation and the variants that follow from the crystal's symmetry.
+It ignores turns within 1° of a crystal symmetry, including the identity.
+If no usable rotations remain, indexing stops before writing any results.
+Supply a different rotation or clear ``psymfile`` to resume automatic warnings.
 After indexing a pattern it refines every candidate and keeps the best.
 This always uses refinement and works with one master pattern at a time.
 
-The output has an extra scan for each candidate, ranked by score.
-``Pseudosymmetry Margin`` in the first scan is the lead of the best match over
-the runner-up. Pixels with a small margin are ambiguous. An inaccurate
-pattern center can make the wrong candidate score higher.
+The output reserves an extra scan for each candidate. If several candidates
+refine to the same orientation within about 1% of a grid step, including
+crystal symmetry equivalents, only the highest score counts. Distinct
+matches are ranked by score. Unused ranks have phase 255.
+
+``Pseudosymmetry Margin`` in the first scan is the lead of the best match
+over the next distinct match. Zero means a tie. A missing runner-up or
+an unindexed pixel gives ``NaN``. Pixels with a small margin are ambiguous.
+An inaccurate pattern center can make the wrong candidate score higher.
 
 Normalization
 ************************************

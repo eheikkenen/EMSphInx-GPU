@@ -44,6 +44,7 @@
 
 #include "idx/base.hpp"
 #include "idx/master.hpp"
+#include "idx/pseudosymmetry.hpp"
 #include "portability/options.hpp"
 #include "sht/square_sht.hpp"
 #include "sht/sht_xcorr.hpp"
@@ -92,6 +93,7 @@ namespace emsphinx {
 		const std::array<Real, 4>                                       quNp;//quaternion to rotate detector such that is centered around the north pole (correction in orientation is then required)
 		Real                                                            sum2;//sumsq of the back projected image in sph (integral over the window of sph^2 * dOmega)
 		std::vector <std::vector< xtal::Quat<Real> > >                  pSym;//pseudosymmetric rotations to check for each phase (all distinct variants, see pseudosymmetry.hpp)
+		std::vector<xtal::PointGroup> pSymGroups;//proper crystal rotations for comparing refined matches
 		
 		//per-worker scratch buffers
 		std::vector<Result<Real>> batchResults;
@@ -180,6 +182,26 @@ namespace emsphinx {
 				*pos = match;
 			}
 
+			// Distinct starts can converge on the same peak. Compare crystal-to-sample
+			// rotations modulo the crystal's proper rotations, at the angular precision
+			// of refinement (about 1% of a grid step). Keep the higher score.
+			static void insertVariant(Result<Real>* results, size_t n, const Result<Real>& match,
+			                          const xtal::PointGroup& group, Real toleranceDegrees) {
+				if(!n || !(match < results[n - 1])) return;
+				const auto* ops = reinterpret_cast<const xtal::Quat<Real>*>(group.rotOps<Real>());
+				xtal::Quat<Real> candidate, previous;
+				xtal::zyz2qu(match.qu, candidate.data());
+				for(size_t i = 0; i < n && results[i].phase >= 0; ++i) {
+					if(results[i].phase != match.phase) continue;
+					xtal::zyz2qu(results[i].qu, previous.data());
+					if(detail::nearestTurn(previous.conj() * candidate, ops, group.numRotOps()) > toleranceDegrees) continue;
+					if(!(match < results[i])) return;
+					n = i + 1; // Replace the duplicate without displacing any lower distinct matches.
+					break;
+				}
+				insertMatch(results, n, match);
+			}
+
 			//@brief        : refine the pseudosymmetric orientations of a match and rank them along with it
 			//@param results: matches of the pattern so far, best first
 			//@param n      : number of matches to keep
@@ -195,7 +217,7 @@ namespace emsphinx {
 					xtal::qu2zyz(start.data(), eu);
 					Result<Real> r = refine(match.phase, gln, eu);
 					r.iq = match.iq;
-					insertMatch(results, n, r);
+					insertVariant(results, n, r, pSymGroups[match.phase], Real(0.01) * 180 / mBw);
 				}
 			}
 
@@ -282,8 +304,13 @@ namespace emsphinx {
 #endif
 		if(!source && !usesMixedSht()) sht.cacheLegendre();
 		stageStats.enabled = options.profileStages;
-		if(source) pSym = source->pSym;
-		else pSym.resize(corrs.size());
+		if(source) {
+			pSym = source->pSym;
+			pSymGroups = source->pSymGroups;
+		} else {
+			pSym.resize(corrs.size());
+			pSymGroups.resize(corrs.size());
+		}
 		xc.reserve(corrs.size());
 		for(const auto& ptr : corrs) xc.push_back(ptr->clone());
 	}

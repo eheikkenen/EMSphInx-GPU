@@ -61,6 +61,30 @@ double nearest(const Quat& q, const xtal::PointGroup& group) {
 	return emsphinx::detail::nearestTurn(q, reinterpret_cast<const Quat*>(group.rotOps<double>()), group.numRotOps());
 }
 
+void testDistinctRanks() {
+	struct Ranking : Indexer<double> { using Indexer<double>::insertVariant; };
+	const xtal::PointGroup group("4/mmm");
+	const Quat first = Quat(1, 2, 3, 4).normalize();
+	const Quat second = first * cube;
+	const Quat equivalent = second * Quat(root, 0, 0, root);
+	Result<double> ranks[3];
+	std::fill_n(ranks, 3, Result<double>{0, 0, -1, {}});
+	auto add = [&](const Quat& q, double score) {
+		Result<double> match{score, 0, 0, {}};
+		xtal::qu2zyz(q.data(), match.qu);
+		Ranking::insertVariant(ranks, 3, match, group, 0.016);
+	};
+	add(first, 0.8);
+	add(second, 0.7);
+	add(-equivalent, 0.6);
+	require(ranks[1].corr == 0.7 && ranks[2].phase == -1, "kept a lower-scoring equivalent");
+	add(first * cube.conj(), 0.5);
+	add(equivalent, 0.9);
+	require(ranks[0].corr == 0.9 && ranks[1].corr == 0.8 && ranks[2].corr == 0.5, "replacing a duplicate displaced a distinct match");
+	add(first * Quat(std::cos(0.001), 0, 0, std::sin(0.001)), 0.9);
+	require(ranks[1].corr == 0.9, "lost a real tie between distinct orientations");
+}
+
 void testVariants() {
 	auto count = [](const char* group, const Quat& turn) {
 		return pseudosymmetryVariants(std::vector<Quat>{turn}, xtal::PointGroup(group)).size();
@@ -203,6 +227,7 @@ void testIndexing(const std::string& file, bool gpu) {
 	std::cout << "wrong of " << count << " without a check: " << before << '\n';
 	require(before > count / 20 && before < count * 2 / 3, "the test patterns do not cause wrong picks");
 
+	plain.pSymGroups.front() = group;
 	std::vector<std::vector<Result<double>>> all;
 	for(const Quat& turn : {cube, cube.conj()}) {
 		plain.pSym.front() = pseudosymmetryVariants(std::vector<Quat>{turn}, group);
@@ -227,6 +252,29 @@ void testIndexing(const std::string& file, bool gpu) {
 			for(size_t j = 0; j < 3; ++j) require(std::abs(r[j].corr - all.front()[i*3+j].corr) < 1e-6, "search paths disagree");
 		}
 	}
+
+	// Starts 1.12 degrees away can refine back to the original peak. Include
+	// the true alternatives too, so a duplicate cannot hide the runner-up.
+	const double half = 0.56 * std::acos(-1.0) / 180;
+	const Quat smallTurn(std::cos(half), 0, 0, std::sin(half));
+	plain.pSym.front() = pseudosymmetryVariants(std::vector<Quat>{smallTurn, cube}, group);
+	const auto worker = plain.clone();
+	const size_t ranks = 1 + worker->pSym.front().size();
+	const size_t sample = 12;
+	std::vector<Result<double>> results(sample * ranks, {0, 0, -1, {}});
+	if(!worker->tryIndexBatch(patterns.data(), sample, results.data(), ranks, false)) {
+		require(!gpu, "duplicate check missed the grouped search");
+		for(size_t i = 0; i < sample; ++i)
+			worker->indexImage(patterns.data() + i * sphere.size(), results.data() + i * ranks, ranks, false);
+	}
+	size_t merged = 0;
+	for(size_t i = 0; i < sample; ++i) {
+		const auto* row = &results[i * ranks];
+		if(row[ranks-1].phase == -1) ++merged;
+		require(row[1].phase == 0, "lost the distinct runner-up");
+		require(std::abs(row[1].corr - all.front()[3*i+1].corr) < 1e-6, "a duplicate replaced the runner-up");
+	}
+	require(merged != 0, "no converged duplicates were merged");
 }
 
 } // namespace
@@ -237,6 +285,7 @@ int main(int argc, char* argv[]) {
 		const std::string nickel(argv[1]);
 		emsphinx::Runtime runtime(argc, argv);
 		testVariants();
+		testDistinctRanks();
 		testWarning(nickel);
 		testSimilarity(nickel);
 		testIndexing(nickel, argv[2] == std::string("1"));
