@@ -111,6 +111,10 @@ nregions      integer      number of tiles for `adaptive histogram equalization`
 
 .. _adaptive histogram equalization: https://doi.org/10.1016/S0734-189X(87)80186-X
 
+The circular mask is centered on the detector. A positive ``circmask``
+specifies the radius in input pattern pixels. The projection scales this
+radius with the pattern and combines only pixels inside the circle.
+
 Camera Calibration
 ************************************
 
@@ -132,11 +136,17 @@ version can be off by that much, so fit it again.
 See the `EMsoft tutorial paper`_ for pattern center calibration and the
 `EMsoft EBSD forward model paper`_ for the camera geometry.
 
-``IndexEBSD --fit input.nml`` fits the pattern center to up to 512 patterns, spread
-evenly over the scan or the area selected by ``roimask``. It prints the
-``pctr`` line to use and doesn't change any files. The score it maximizes is
+``IndexEBSD --fit input.nml`` samples up to 512 patterns spread evenly over
+the scan or the area selected by ``roimask``. It prints the fitted ``pctr``
+line and leaves the input file unchanged. You can omit ``datafile`` when
+fitting. The score it maximizes is
 normalized by the patterns inside the detector window, so it differs from
 the scores in the output of a scan.
+
+Both mean scores use the fitted patterns that also matched at the starting
+center. If only some matched, the fit reports how many were compared.
+If none matched, the starting score is unavailable and the fitted score
+uses all fitted patterns.
 
 -  The fit starts from ``pctr`` and looks up to about 15% of the detector
    distance away. ``delta`` and ``thetac`` aren't fitted, so they must be right.
@@ -421,7 +431,8 @@ when available. You can also fit before entering scan dimensions or output
 files. In that case the fit samples the entire pattern file.
 
 Compare the starting and fitted coordinates, the estimated standard errors
-and the two mean scores. A low score can indicate a wrong center or a
+and the two mean scores. **N/A** means none of the fitted patterns matched
+at the starting center. A low fitted score can indicate a wrong center or a
 missing phase. **Accept** applies the fitted coordinates in the same
 convention. **Cancel** stops a running fit or discards its result.
 

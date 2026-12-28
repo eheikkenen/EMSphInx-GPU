@@ -47,10 +47,14 @@ class PatternCenterFitDialog final : public wxDialog {
 			center[i]->SetLabel(wxString::Format("%.8g", fit.center[i]));
 			errors[i]->SetLabel(wxString::Format("%.4g", fit.error[i]));
 		}
-		startScore->SetLabel(wxString::Format("%.5f", fit.startScore));
+		startScore->SetLabel(fit.startScore ? wxString::Format("%.5f", *fit.startScore) : wxString("N/A"));
 		score->SetLabel(wxString::Format("%.5f", fit.score));
 		progress->Hide();
-		status->SetLabel(wxString::Format("Fitted %u patterns at bandwidth %d.", unsigned(fit.patterns), fit.bandwidth));
+		auto summary = wxString::Format("Fitted %u patterns at bandwidth %d.", unsigned(fit.patterns), fit.bandwidth);
+		if(!fit.startScore) summary += "\nNone of the fitted patterns matched at the start.";
+		else if(fit.compared < fit.patterns)
+			summary += wxString::Format("\nBoth mean scores use the same %u patterns.", unsigned(fit.compared));
+		status->SetLabel(summary);
 		accept->Enable();
 		GetSizer()->Fit(this);
 		Layout();

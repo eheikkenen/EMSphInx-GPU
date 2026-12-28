@@ -37,6 +37,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -182,15 +183,17 @@ void fitPatternCenter(const Namelist& nml, const std::string& settings) {
 	const auto fit = emsphinx::ebsd::fitPatternCenter(nml, options);
 	std::cerr << '\n';
 	std::cout << "Fitted " << fit.patterns << " patterns at bandwidth " << fit.bandwidth << '\n';
-	auto print = [](const char* name, const double* v, double score) {
+	if(!fit.startScore) std::cout << "Starting score unavailable. None of the fitted patterns matched at the start.\n";
+	else if(fit.compared < fit.patterns) std::cout << "Both mean scores use the same " << fit.compared << " patterns.\n";
+	auto print = [](const char* name, const double* v, std::optional<double> score = std::nullopt) {
 		std::cout << '\t' << name << std::defaultfloat << std::setprecision(6);
 		for(int i = 0; i < 3; ++i) std::cout << std::setw(12) << v[i];
-		if(score >= 0) std::cout << "    mean score " << std::fixed << std::setprecision(4) << score;
+		if(score) std::cout << "    mean score " << std::fixed << std::setprecision(4) << *score;
 		std::cout << '\n';
 	};
 	print("start         ", nml.pctr, fit.startScore);
 	print("fit           ", fit.center.data(), fit.score);
-	print("standard error", fit.error.data(), -1);
+	print("standard error", fit.error.data());
 	if(fit.score < emsphinx::ebsd::poorFit) {
 		std::cerr << "\nwarning: the patterns match the master pattern poorly, so this pattern center may be wrong.\n"
 		          << "If the scan has other phases, list all of their files in masterfile, or select an area of one phase with roimask.\n";

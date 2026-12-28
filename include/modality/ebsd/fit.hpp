@@ -18,6 +18,7 @@
 #include <cmath>
 #include <functional>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -38,8 +39,10 @@ struct FitOptions {
 struct PatternCenterFit {
 	std::array<double, 3> center;//in the convention of the namelist
 	std::array<double, 3> error;//estimated standard error of each value
-	double startScore, score;//mean normalized correlation (at most 1) of the same patterns before and after the fit
+	std::optional<double> startScore;//unavailable if no fitted pattern matched at the start
+	double score;//mean normalized correlation on the paired patterns, or all fitted patterns if none pair
 	size_t patterns;//number of patterns that were fit
+	size_t compared;//number of patterns common to both scores
 	int bandwidth;
 };
 
@@ -48,6 +51,22 @@ inline constexpr double poorFit = 0.4;
 inline constexpr int minFitBandwidth = 113;
 
 namespace detail {
+
+inline double meanFitScore(const std::vector<double>& scores) {
+	return std::accumulate(scores.begin(), scores.end(), 0.0) / scores.size();
+}
+
+// The fit remains usable even when there is no before/after comparison.
+inline void summarizeFitScores(PatternCenterFit& result, const std::vector<double>& all,
+                               const std::vector<double>& paired, const std::vector<double>& start) {
+	if(all.empty() || paired.size() != start.size() || paired.size() > all.size())
+		throw std::logic_error("inconsistent pattern center score counts");
+	result.patterns = all.size();
+	result.compared = paired.size();
+	result.score = meanFitScore(paired.empty() ? all : paired);
+	result.startScore.reset();
+	if(!start.empty()) result.startScore = meanFitScore(start);
+}
 
 class PatternCenterFitter {
 	using Real = double;
@@ -265,10 +284,6 @@ class PatternCenterFitter {
 		return scores;
 	}
 
-	static Real mean(const std::vector<Real>& values) {
-		return std::accumulate(values.begin(), values.end(), Real(0)) / values.size();
-	}
-
 	//@brief    : find the maximum of a quadratic function by least squares
 	//@param x  : positions
 	//@param y  : value at each position
@@ -399,7 +414,7 @@ class PatternCenterFitter {
 				for(size_t i = 0; i < units.size(); ++i) {
 					units[i] = scatter(next++);
 					scores.push_back(evaluate(offset(center, units[i], box), false));
-					means.push_back(mean(scores.back()));
+					means.push_back(meanFitScore(scores.back()));
 					report(from + (to - from) * (i + 1) / units.size());
 				}
 
@@ -425,25 +440,21 @@ class PatternCenterFitter {
 			PatternCenterFit result;
 			prepare(center, true);
 			const auto scores = evaluate(center, true);
-			result.patterns = used.size();
 			// Compare both positions on the same patterns, the ones that also have a match at the start.
 			matches = initial;
 			std::vector<size_t> matched;
-			std::vector<Real> fitted;
+			std::vector<Real> paired, startScores;
 			for(size_t k = 0; k < used.size(); ++k) {
 				if(matches[used[k]].phase < 0) continue;
 				matched.push_back(used[k]);
-				fitted.push_back(scores[k]);
+				paired.push_back(scores[k]);
 			}
 			if(!matched.empty()) {
-				used = matched;
+				used.swap(matched);
 				prepare(start, true);
-				result.startScore = mean(evaluate(start, true));
-				result.score = mean(fitted);
-			} else {
-				result.startScore = 0;
-				result.score = mean(scores);
+				startScores = evaluate(start, true);
 			}
+			summarizeFitScores(result, scores, paired, startScores);
 			result.bandwidth = int(bw);
 			result.center = geometry(center).getPatternCenter(vendor);
 			const auto moved = geometry(offset(center, error, box)).getPatternCenter(vendor);

@@ -23,6 +23,20 @@ void require(bool condition, const std::string& message) {
 constexpr size_t width = 77, height = 71, columns = 12, rows = 10;
 constexpr double truth[3] = {0.47, 0.60, 0.62};//EDAX convention
 
+void testFitScores() {
+	using emsphinx::ebsd::detail::summarizeFitScores;
+	emsphinx::ebsd::PatternCenterFit fit{};
+	const std::vector<double> fitted{0.25, 0.75, 0.5};
+	summarizeFitScores(fit, fitted, {0.75, 0.5}, {0, 0.25});
+	require(fit.patterns == 3 && fit.compared == 2, "lost the fit or comparison count");
+	require(fit.startScore == 0.125 && fit.score == 0.625, "compared different sets of patterns");
+	summarizeFitScores(fit, fitted, {0.25}, {0});
+	require(fit.startScore == 0, "discarded a measured zero");
+	summarizeFitScores(fit, fitted, {}, {});
+	require(fit.patterns == 3 && fit.compared == 0 && !fit.startScore && fit.score == 0.5,
+	        "reported an invented start score or lost the fitted score");
+}
+
 Geometry<double> detector(const Namelist& nml, double sampleTilt) {
 	Geometry<double> g;
 	g.sampleTilt(sampleTilt);
@@ -152,12 +166,13 @@ void testFit(Namelist nml, bool gpu) {
 	require(fit.bandwidth == 113, "a low bandwidth was not raised");
 	// The fit leaves out a quarter of the patterns inside the region of interest.
 	require(fit.patterns >= 70 && fit.patterns <= columns * (rows - 1) * 3 / 4, "wrong number of patterns");
-	require(fit.score > fit.startScore && fit.score < 1, "the fit didn't raise the score");
+	require(fit.startScore && fit.compared > 0 && fit.compared <= fit.patterns, "missing paired comparison");
+	require(fit.score > *fit.startScore && fit.score < 1, "the fit didn't raise the score");
 
 	g.setPatternCenter(nml.ven, fit.center.data());
 	const auto found = g.getPatternCenter("EDAX");
 	std::cout << nml.ven << ": " << found[0] << ' ' << found[1] << ' ' << found[2] << " +- " << fit.error[0] << ' ' << fit.error[1]
-	          << ' ' << fit.error[2] << ", score " << fit.startScore << " -> " << fit.score << '\n';
+	          << ' ' << fit.error[2] << ", score " << *fit.startScore << " -> " << fit.score << '\n';
 	require(std::abs(found[0] - truth[0]) < 0.004 && std::abs(found[1] - truth[1]) < 0.004, "wrong pattern center");
 	require(std::abs(found[2] / truth[2] - 1) < 0.0015, "wrong detector distance");
 	for(double e : fit.error) require(e > 0, "missing standard error");
@@ -216,6 +231,7 @@ int main(int argc, char* argv[]) {
 		nml.roi.from_string("0, 0, " + std::to_string(columns) + ", " + std::to_string(rows - 1));
 		nml.dataFile = "";//a fit has no output
 		nml.vendorFile = nml.ipfName = nml.qualName = "";
+		testFitScores();
 		testConventions(nml);
 		simulate(argv[1], nml);
 		testIndexing(nml);
