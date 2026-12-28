@@ -38,7 +38,7 @@ struct FitOptions {
 struct PatternCenterFit {
 	std::array<double, 3> center;//in the convention of the namelist
 	std::array<double, 3> error;//estimated standard error of each value
-	double startScore, score;//mean normalized correlation (at most 1) before and after the fit
+	double startScore, score;//mean normalized correlation (at most 1) of the same patterns before and after the fit
 	size_t patterns;//number of patterns that were fit
 	int bandwidth;
 };
@@ -424,14 +424,26 @@ class PatternCenterFitter {
 
 			PatternCenterFit result;
 			prepare(center, true);
-			result.score = mean(evaluate(center, true));
+			const auto scores = evaluate(center, true);
+			result.patterns = used.size();
+			// Compare both positions on the same patterns, the ones that also have a match at the start.
 			matches = initial;
-			used.erase(std::remove_if(used.begin(), used.end(), [&](size_t i) { return matches[i].phase < 0; }), used.end());
-			if(!used.empty()) {
+			std::vector<size_t> matched;
+			std::vector<Real> fitted;
+			for(size_t k = 0; k < used.size(); ++k) {
+				if(matches[used[k]].phase < 0) continue;
+				matched.push_back(used[k]);
+				fitted.push_back(scores[k]);
+			}
+			if(!matched.empty()) {
+				used = matched;
 				prepare(start, true);
 				result.startScore = mean(evaluate(start, true));
-			} else result.startScore = 0;
-			result.patterns = used.size();
+				result.score = mean(fitted);
+			} else {
+				result.startScore = 0;
+				result.score = mean(scores);
+			}
 			result.bandwidth = int(bw);
 			result.center = geometry(center).getPatternCenter(vendor);
 			const auto moved = geometry(offset(center, error, box)).getPatternCenter(vendor);

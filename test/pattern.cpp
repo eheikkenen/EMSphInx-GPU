@@ -87,6 +87,18 @@ void checkNamelistRoundTrip() {
 	check(parsed.pctr[0] == original.pctr[0] && parsed.scanSteps[1] == original.scanSteps[1],
 	      "saving a namelist lost calibration precision");
 
+	// Fitting the pattern center needs no output file, indexing does.
+	const auto complete = original.to_string();
+	const auto output = complete.find(" datafile ");
+	check(output != std::string::npos, "missing output file");
+	for(const char* line : {"", " datafile = '',"}) {
+		auto settings = complete;
+		settings.replace(output, settings.find('\n', output) - output, line);
+		parsed.from_string(settings, {}, false);
+		check(parsed.dataFile.empty() && parsed.patFile == original.patFile, "wrong settings without an output file");
+		expectError([&] { parsed.from_string(settings); });
+	}
+
 	// File access errors must reach the caller, not be misreported as bad numeric dimensions.
 	auto text = original.to_string();
 	const auto dims = text.find(" scandims ");

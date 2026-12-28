@@ -240,7 +240,7 @@ int main(int argc, char* argv[]) {
 		std::ifstream input(path);
 		if(!input) throw std::runtime_error("cannot open namelist " + path);
 		const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-		const auto warning = nml.from_string(contents);
+		const auto warning = nml.from_string(contents, {}, !fit);//a fit has no output file
 		if(!warning.empty()) std::cout << "warning: unused namelist parameters: " << warning << '\n';
 
 		if(fit) {
