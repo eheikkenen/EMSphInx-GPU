@@ -29,20 +29,23 @@ CPU tools and run the tests, including a complete synthetic indexing scan.
 
 Use ``gui-release`` for the wxWidgets desktop application. The optional
 ``cuda-release`` and ``cuda-gui-release`` presets require the NVIDIA CUDA
-toolkit with cuFFT. Use the CPU presets on Apple Silicon. All tools require
+toolkit with cuFFT. Apple Silicon supports both CPU presets and
+the accelerated ``metal-release`` and ``metal-gui-release`` presets.
+All tools require
 double-precision FFTW. The bundled build leaves x86 SIMD extensions off
 by default.
 
 The default build downloads SHTfile, FFTW and HDF5. The repository
-README covers local dependencies and manual CPU builds with CMake 3.17
+build reference in ``documentation/reference.md`` covers local dependencies and manual CPU builds with CMake 3.17
 or newer. See ``documentation/platform-validation.md`` in the source
 tree for native build commands and platform checks.
 
-Contribute
-----------
+Project origins
+---------------
 
-- Issue Tracker: https://github.com/EMsoft-org/EMSphInx/issues
-- Source Code: https://github.com/EMsoft-org/EMSphInx
+This manual describes an independent development fork of
+`EMsoft-org/EMSphInx <https://github.com/EMsoft-org/EMSphInx>`_.
+Report problems specific to this fork to its maintainers.
 
 
 License

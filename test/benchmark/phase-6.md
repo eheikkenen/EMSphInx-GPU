@@ -1,5 +1,7 @@
 # Phase 6 GPU search and rotation grids on Linux
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 **Keep double precision and the default rotation grid.** The main
 improvement was a reduction of about 1.57 GiB in peak host memory for
 12 workers. Full-scan indexing time was similar to [phase 5](phase-5.md).

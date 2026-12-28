@@ -1,5 +1,7 @@
 # Phase 9.3 Windows and WSL2 indexing performance
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 **Native Windows processed 10.4% more alpha patterns per second than
 WSL2** in a full scan on this workstation. Beta throughput was within
 0.05%. The earlier 27% Windows slowdown for alpha disappeared after the

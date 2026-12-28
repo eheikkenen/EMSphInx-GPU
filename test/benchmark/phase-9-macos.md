@@ -1,5 +1,7 @@
 # Phase 9 on Apple Silicon
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 The native CPU and desktop builds ran on an Apple M4 with 10 CPU cores
 and 24 GiB of memory, macOS 15.7.3 (24G419), Apple Clang 17.0.0
 (1700.0.13.5), CMake 4.2.3, Unix Makefiles and Python 3.9.6.
@@ -131,7 +133,7 @@ starts, cancellation is cooperative. An individual FFT plan, transform
 or I/O call can delay it. The final output replacement runs to completion
 once started.
 
-## Titanium scan 852
+## Titanium scan
 
 All 12 transfer checksums passed. Each master used the same 548 × 431 scan
 of 120 × 120 16-bit UP2 patterns, bandwidth 113, side 225, 12 workers,

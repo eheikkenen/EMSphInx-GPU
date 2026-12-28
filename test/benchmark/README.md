@@ -8,6 +8,19 @@ Build the CPU tools and tests as described in the [main README](../../ReadMe.md)
 Use a fresh working directory for every benchmark. The scripts leave the
 source scan, saved outputs and normal FFTW cache alone.
 
+## Historical titanium results
+
+The early Linux and cross-platform reports used titanium masters that
+were replaced on 22 December 2026. The earlier beta master failed a cubic
+symmetry check. Retain the timing and comparison results as records of
+those runs. Do not infer phase fractions or use those maps as references
+for the current detector geometry, scoring or masters.
+
+For a new comparison, record the exact master checksums, pattern center,
+mask, bandwidth and software revision. Establish a fresh baseline with
+the same input files. The included nickel example is independent of the
+private titanium scan.
+
 ## Check CPU refinement
 
 Add `--refine-cpu portable`, `--refine-cpu avx2` or `--refine-cpu avx512`
@@ -31,7 +44,7 @@ the full indexer to measure patterns per second.
 
 ## Check a Metal build
 
-On macOS, build the [Metal preset](../../ReadMe.md#metal-indexing-on-macos)
+On macOS, build the [Metal preset](../../documentation/reference.md#metal-indexing-on-macos)
 and use a CPU result from the same solver revision, input and settings.
 For example, to compare an entire refined, normalized scan, run
 

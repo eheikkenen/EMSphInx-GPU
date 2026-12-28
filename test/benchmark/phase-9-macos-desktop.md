@@ -1,5 +1,7 @@
 # Apple Silicon desktop and refinement follow-up
 
+> **Earlier validation.** These results describe the revisions listed below. The detector geometry has since changed. See [baseline guidance](README.md#historical-titanium-results).
+
 On December 24, 2026, `platform/macos` advanced from `7b135fb` to
 `refactor/indexebsd-core` at `7f33aff`. The [earlier results](phase-9-macos.md)
 cover the previous optimizer. The reference scans and comparison limits

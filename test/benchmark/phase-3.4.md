@@ -1,5 +1,7 @@
 # Phase 3.4 GPU indexing baseline
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 **Start phase 3.5 with the separable inverse FFT.** At bandwidth 113, cuFFT
 accounted for 82.3% of summed worker kernel duration. Spectrum assembly
 accounted for 9.7%. Keep 12 workers and batch size 48 as the comparison

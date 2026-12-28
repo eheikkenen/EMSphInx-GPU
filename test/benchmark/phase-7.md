@@ -1,5 +1,7 @@
 # Phase 7 bandwidth and double-precision GPU indexing
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 **Bandwidth 120 was faster than 113 on both titanium searches.** The
 largest relative gain was for beta. The bandwidth change also moved
 some orientations and changed which patterns produced matches. Keep

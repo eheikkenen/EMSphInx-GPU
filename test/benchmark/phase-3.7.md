@@ -1,5 +1,7 @@
 # Phase 3.7 indexing results
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 **The full scan reached 3,253 patterns/s, a 45.6% throughput gain over
 [Phase 3.6](phase-3.6.md).** The [comparison tool](README.md#comparing-existing-results)
 reported zero differences in phase, symmetry-aware orientation, correlation

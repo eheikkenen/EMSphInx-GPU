@@ -1,5 +1,7 @@
 # Phases 4.3–4.5 · Titanium indexing on Linux
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 Two-phase indexing assigned **235,628 pixels to alpha Ti and 560 to beta Ti**
 across a 548 × 431 experimental scan. Every pixel had a top match. The
 [comparison tool](README.md#comparing-existing-results) found zero differences
@@ -113,7 +115,7 @@ especially where the phase scores are close.
   as files, read-only destinations and unsupported vendor formats failed
   before indexing. Forced write limits during ANG, CTF and HDF5 export
   preserved previous outputs and left no staging folders. The
-  [save guarantees and memory costs](../../ReadMe.md#saving-results) apply.
+  [save guarantees and memory costs](../../documentation/reference.md#saving-results) apply.
 * **Builds.** The Linux Release builds passed all 21 CPU and 25 CUDA tests
   plus seven Python profiling tests. A source archive with Git disabled
   built against local SHTfile, FFTW and HDF5 sources and passed six selected

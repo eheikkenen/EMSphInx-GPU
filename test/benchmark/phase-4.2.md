@@ -1,5 +1,7 @@
 # Phases 4.1 and 4.2 indexing results
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 The [compiled CUDA backend](../../src/cuda) and [shared indexing runner](../../include/modality/ebsd/run.hpp)
 preserved the full [Phase 3.7](phase-3.7.md) scan. The
 [comparison tool](README.md#comparing-existing-results) reported zero phase,

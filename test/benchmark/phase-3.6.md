@@ -1,5 +1,7 @@
 # Phase 3.6 indexing results
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 **Indexing took 65.1 seconds less on the 236,188-pattern scan.** Throughput
 increased by 61.6% over [phase 3.5](phase-3.5.md). The comparison reported
 zero differences in phase, symmetry-aware orientation, correlation metric

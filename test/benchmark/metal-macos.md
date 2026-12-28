@@ -1,5 +1,7 @@
 # Metal indexing on Apple Silicon
 
+> **Earlier validation.** These results describe the revisions listed below. The detector geometry has since changed. See [baseline guidance](README.md#historical-titanium-results).
+
 Both full titanium scans passed the existing CPU comparison limits.
 Each search covered all 236,188 patterns with its own master. Every point
 had the same phase and indexed status as the CPU result. The ANG file,
@@ -120,8 +122,8 @@ The CLI, solver and numerical comparison code were unchanged. Each pair
 had identical input namelists. Metal used a copy of the corresponding CPU
 plans. The input files passed the scan's SHA-256 manifest.
 
-The two masters were indexed separately against every pattern in titanium
-scan 852. Each run read 548 × 431 patterns, 120 × 120 pixels, 16 bits per
+The two masters were indexed separately against every pattern in the titanium
+scan. Each run read 548 × 431 patterns, 120 × 120 pixels, 16 bits per
 pixel, with the corresponding 20 kV master. All runs used bandwidth 113,
 grid side 225, normalized correlation, double-precision pattern transforms,
 portable double-precision refinement and 12 workers. Automatic batch size
@@ -157,7 +159,7 @@ the CLI warned that no device was available and used FFTW successfully.
 
 ## How to reproduce the comparison
 
-Build the [Metal preset](../../ReadMe.md#metal-indexing-on-macos). Set
+Build the [Metal preset](../../documentation/reference.md#metal-indexing-on-macos). Set
 `SCAN_ROOT` to the private scan directory and `CPU_ROOT` to the directory
 containing the saved `full-alpha` and `full-beta` runs. Each CPU folder
 in this example contains `result.h5`, `fftw.wisdom` and `input.nml`.

@@ -1,5 +1,7 @@
 # Phase 5 single-phase indexing on Linux
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 **Keep double precision for indexing.** Faster CPU transforms and refinement
 reduced the work per pattern. With 12 workers the GPU already stayed busy,
 so indexing time changed by less than 0.3% in either direction.

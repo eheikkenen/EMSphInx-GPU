@@ -7,14 +7,14 @@ local. The small indexing test needs only the files already in Git.
 
 The checks below have run on Windows x64, Linux x86-64 under WSL2 and
 [Apple Silicon macOS](../test/benchmark/phase-9-macos.md). The macOS
-build uses native arm64 CPU indexing. GPU correlation uses NVIDIA CUDA.
+build supports CPU and Metal indexing. Linux and Windows support CPU and NVIDIA CUDA.
 
 ## Build configurations
 
 Use CMake 3.21 or newer for presets, Git for the fetched sources and
 Python 3.8 or newer for the benchmark tests. CMake obtains SHTfile,
 FFTW and HDF5 on the first build. The default CPU build uses double
-precision and static libraries. The [README](../ReadMe.md) covers local
+precision and static libraries. The [build reference](reference.md) covers local
 dependency sources and installed libraries.
 
 | Preset | Executables | Configuration |
@@ -22,6 +22,8 @@ dependency sources and installed libraries.
 | `cpu-release` | CLI tools and tests | Release |
 | `cpu-debug` | CLI tools and tests | Debug |
 | `gui-release` | CPU tools, tests and wxWidgets application | Release |
+| `metal-release` | Apple Silicon Metal tools and tests | Release |
+| `metal-gui-release` | Metal tools, tests and wxWidgets application | Release |
 | `cuda-release` | CUDA tools and tests | Release |
 | `cuda-gui-release` | CUDA tools, tests and wxWidgets application | Release |
 
@@ -226,6 +228,10 @@ on the platform branch and rerun the original test and suite.
 Keep raw scans, results, build logs and personal paths out of commits.
 
 ### Phase 10 integrated branch checks
+
+These historical tables compare the revisions and inputs named below.
+The Phase 7 titanium maps predate the [master corrections](../test/benchmark/README.md#historical-titanium-results).
+Use fresh references for the current geometry and masters.
 
 We tested the Windows and Apple Silicon changes together with the build
 cleanup in `31a1727`. Linux ran under WSL2 with installed wxWidgets.

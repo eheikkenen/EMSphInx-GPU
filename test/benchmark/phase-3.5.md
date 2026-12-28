@@ -1,5 +1,7 @@
 # Phase 3.5 indexing results
 
+> **Historical benchmark.** These runs used [superseded titanium masters](README.md#historical-titanium-results). Use them only for comparisons within this report.
+
 **The full scan indexed 2.45 times as many patterns per second** on
 Linux under WSL2 with CUDA and Kokkos. Both runs used the same namelist
 for a 548 × 431 titanium scan at bandwidth 113, with 120 × 120 patterns,
