@@ -158,6 +158,34 @@ static bool testBatchedInverse(int n) {
     return true;
 }
 
+// The workers' streams don't wait for the default stream, where cuFFT sets up
+// new plans. Starting a transform before that is done can crash. Another busy
+// thread, like the other workers in a scan, makes most plans finish late.
+static bool testPlanSetup() {
+    emsphinx::cuda::Stream stream;
+    emsphinx::cuda::DeviceBuffer<char> buffer;
+    constexpr size_t bytes = size_t(1) << 28;
+    if(stream.create(cudaStreamNonBlocking) != cudaSuccess || buffer.reserve(bytes) != cudaSuccess) return false;
+    std::atomic<bool> stop{false};
+    std::thread other([&] {
+        while(!stop) {
+            for(int i = 0; i < 4; ++i) cudaMemsetAsync(buffer.get(), i, bytes, stream.get());
+            cudaStreamSynchronize(stream.get());
+        }
+    });
+    bool pass = true;
+    int length[] = {32}, spectrum[] = {17};
+    for(int i = 0; i < 40 && pass; ++i) {
+        emsphinx::accelerator::CufftPlan plan;
+        const auto result = i % 2 ? plan.plan3d(32, CUFFT_Z2D)
+                                  : plan.planMany(1, length, spectrum, 1, 17, length, 1, 32, CUFFT_Z2D, 32, true);
+        pass = result == CUFFT_SUCCESS && cudaStreamQuery(cudaStreamLegacy) == cudaSuccess;
+    }
+    stop = true;
+    other.join();
+    return pass;
+}
+
 // Workers of different sizes submit back to back on the shared queue. Every
 // result has to match the one found while no other worker was running.
 static bool testSharedQueue() {
@@ -183,7 +211,9 @@ static bool testSharedQueue() {
                 std::vector<float> values(size_t(n) * n * (n / 2 + 1));
                 for(auto& v : values) v = 2 + dist(gen);
                 if(scale.reserve(values.size()) != cudaSuccess || scales[i].reserve(values.size()) != cudaSuccess ||
-                   cudaMemcpy(scales[i].get(), values.data(), values.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess)
+                   cudaMemcpyAsync(scales[i].get(), values.data(), values.size() * sizeof(float),
+                                   cudaMemcpyHostToDevice, plan->stream.get()) != cudaSuccess ||
+                   cudaStreamSynchronize(plan->stream.get()) != cudaSuccess)
                     throw std::runtime_error("Failed to upload scales");
             }
         }
@@ -281,6 +311,11 @@ int main() {
     fft::vector<double>().swap(grid);
     if(grid.capacity() != 0) return 1;
 #if defined(EMSPHINX_USE_CUFFT) && defined(EM_USE_D)
+    int devices = 0;
+    if(cudaGetDeviceCount(&devices) == cudaSuccess && devices > 0 && !testPlanSetup()) {
+        std::cerr << "A new FFT plan was returned before its setup was done\n";
+        return 1;
+    }
     if(!testSharedQueue()) {
         std::cerr << "Shared FFT queue setup or peak comparison failed\n";
         return 1;

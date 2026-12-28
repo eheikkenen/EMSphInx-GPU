@@ -210,14 +210,14 @@ public:
 			result = cufftSetAutoAllocation(handle, 0);
 			if(result != CUFFT_SUCCESS) return result;
 		}
-		return cufftMakePlanMany(handle, rank, dimensions, inputShape, inputStride, inputDistance,
-		                         outputShape, outputStride, outputDistance, type, batch, &workSize);
+		return finish(cufftMakePlanMany(handle, rank, dimensions, inputShape, inputStride, inputDistance,
+		                                outputShape, outputStride, outputDistance, type, batch, &workSize));
 	}
 
 	cufftResult plan3d(int n, cufftType type) {
 		auto result = cufftCreate(&handle);
 		if(result != CUFFT_SUCCESS) return result;
-		return cufftMakePlan3d(handle, n, n, n, type, &workSize);
+		return finish(cufftMakePlan3d(handle, n, n, n, type, &workSize));
 	}
 
 	void reset() noexcept {
@@ -229,6 +229,14 @@ public:
 	size_t workspaceBytes() const noexcept { return workSize; }
 
 private:
+	// cuFFT can return while the setup of a new plan is still running on the
+	// default stream, which nonblocking streams don't wait for. A transform that
+	// starts before it is done can fail with an illegal address.
+	static cufftResult finish(cufftResult result) {
+		if(result != CUFFT_SUCCESS) return result;
+		return cudaStreamSynchronize(cudaStreamLegacy) == cudaSuccess ? CUFFT_SUCCESS : CUFFT_SETUP_FAILED;
+	}
+
 	size_t workSize = 0;
 	cufftHandle handle = 0;
 };
