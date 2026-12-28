@@ -71,7 +71,7 @@ double-precision values. At `d5d2e6e` both coordinate displays populate
 when reopening an EMsoft namelist. The EDAX and EMsoft coordinates
 round-tripped exactly in their respective conventions.
 
-## Titanium 852
+## Titanium
 
 All 12 transfer checksums passed. These tests use the supplied SHT files
 as fixed inputs for software comparisons. A reported distortion in

@@ -40,6 +40,14 @@ void exercise(const fs::path& dir) {
 	check(!fileExists(data.string()) && fileSize(data.string()) == -1, "missing input appears valid");
 	fs::create_directory(map.parent_path());
 	std::ofstream(data) << "previous";
+	expectError([&] { OutputFiles::write(data, {data.string()}, [](auto& out) {out << "same file";}); });
+	expectError([&] {
+		OutputFiles::write(data, {}, [](auto& out) {
+			out << "incomplete";
+			out.setstate(std::ios::badbit);
+		});
+	});
+	check(read(data) == "previous", "failed write replaced the old file");
 	check(fileExists(data.string()) && fileSize(data.string()) == 8, "incorrect input size");
 	{
 		OutputFiles files;

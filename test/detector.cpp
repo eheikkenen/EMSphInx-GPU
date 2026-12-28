@@ -98,6 +98,10 @@ int main(int argc, char* argv[]) {
 			testMask(w, h, 0);
 		}
 		testMask(64, 48, 17);
+		Geometry rectangle;
+		rectangle.cameraSize(640, 480, 50);
+		const auto half = rectangle.rescale(2.0);
+		require(half.w == 320 && half.h == 240 && half.pX == 100 && half.pY == 100, "rescale changed aspect ratio");
 		const size_t size = 60, dim = 65;
 		const double pi = std::acos(-1.0);
 		// Use several distances in one process. The norm of the first must not be kept for the others.

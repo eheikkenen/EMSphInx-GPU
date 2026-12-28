@@ -294,8 +294,8 @@ outputs from the same input and settings. The tool compares the best match
 and each additional rank. Use the rank exactly as written in the HDF5
 group name, including leading zeros. The tool checks scan dimensions,
 material names, TSL symmetries and the region selected by the saved
-`roimask`. As in IndexEBSD, an omitted or empty selection means the
-whole scan. Only selected pixels contribute to the differences.
+`roimask`. An omitted or blank ROI means the whole scan. An explicit
+ROI selecting no pixels is an error. Only selected pixels contribute to the differences.
 Zero-valued measurements inside the selection still count.
 
 | Measurement | Maximum allowed difference per selected pixel |

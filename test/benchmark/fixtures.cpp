@@ -39,7 +39,7 @@ void writeScan(const char* path, double degrees = 0, int phase = 0,
 
 // Integer intensities keep the input independent of math libraries and CPUs.
 // Shift three intersecting bands between successive detector patterns.
-void writePatterns() {
+void writePatterns(bool mixed = false) {
 	std::ofstream file("input data/synthetic β.up2", std::ios::binary);
 	file.exceptions(std::ios::badbit | std::ios::failbit);
 	const int32_t header[] = {1, 64, 64, 16};
@@ -50,7 +50,8 @@ void writePatterns() {
 				const int a = std::abs(2*x - 3*y + 20 + 5*p);
 				const int b = std::abs(4*x + y - 140 - 6*p);
 				const int c = std::abs(x + 3*y - 116 + 3*p);
-				const uint16_t pixel = 4000 + 37*x + 71*y + 16000/(1+a) + 21000/(1+b) + 13000/(1+c);
+				const uint16_t pixel = mixed && (p == 0 || p == 4) ? p * 1000 :
+					4000 + 37*x + 71*y + 16000/(1+a) + 21000/(1+b) + 13000/(1+c);
 				file.write(reinterpret_cast<const char*>(&pixel), sizeof(pixel));
 			}
 		}
@@ -87,6 +88,26 @@ void writeIndexReference() {
 }
 
 int main(int argc, char** argv) {
+	if(argc == 2 && std::string(argv[1]) == "--mixed") {
+		writePatterns(true);
+		return 0;
+	}
+	if(argc == 2 && std::string(argv[1]) == "--check-mixed") {
+		const H5::H5File file("mixed.h5", H5F_ACC_RDONLY);
+		uint64_t selected = 0, unmatched = 0;
+		file.openDataSet("EMheader/SelectedPatterns").read(&selected, H5::PredType::NATIVE_UINT64);
+		file.openDataSet("EMheader/UnmatchedPatterns").read(&unmatched, H5::PredType::NATIVE_UINT64);
+		if(selected != 4 || unmatched != 2) return 1;
+		// Check all pixels, including the ones deliberately ignored by compare_ebsd.
+		const xtal::OrientationMap<float> map("mixed.h5", "Scan 1");
+		if(map.width != 3 || map.height != 2) return 1;
+		for(size_t i = 0; i < 6; ++i) {
+			const bool indexed = i == 1 || i == 3;
+			if(map.phase[i] != (indexed ? 0 : 255)) return 1;
+			if(indexed ? !(map.metric[i] > 0) : (map.metric[i] != 0 || map.imQual[i] != 0)) return 1;
+		}
+		return 0;
+	}
 	if(argc == 2 && std::string(argv[1]) == "--index") {
 		writePatterns();
 		writeIndexReference();

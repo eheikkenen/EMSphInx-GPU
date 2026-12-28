@@ -42,6 +42,7 @@
 #include "portability/runtime.hpp"
 
 #include "util/png.hpp"
+#include "util/output_files.hpp"
 
 int main(int argc, char *argv[]) {
 	emsphinx::Runtime runtime(argc, argv);
@@ -55,6 +56,10 @@ int main(int argc, char *argv[]) {
 			std::cout << "\tsterOut   - optional location to write stereographic image (*.png)\n";
 			return EXIT_FAILURE;
 		}
+
+		emsphinx::io::OutputFiles outputs;
+		const auto squarePath = outputs.add(argv[2], {argv[1]});
+		const auto stereoPath = argc == 4 ? outputs.add(argv[3], {argv[1]}) : std::string{};
 
 		//read in the master spectrum
 		emsphinx::MasterSpectra<double> spec;
@@ -72,9 +77,9 @@ int main(int argc, char *argv[]) {
 		//convert from doubles to 8 bit
 		std::pair<double*, double*> minMaxNh = std::minmax_element(sqMp.nh.data(), sqMp.nh.data() + sqMp.nh.size());
 		std::pair<double*, double*> minMaxSh = std::minmax_element(sqMp.sh.data(), sqMp.sh.data() + sqMp.sh.size());
-		double vMin = std::min(*minMaxNh.first , *minMaxNh.first );
-		double delt = std::max(*minMaxNh.second, *minMaxNh.second) - vMin;
-		double fact = 255.0 / delt;
+		double vMin = std::min(*minMaxNh.first , *minMaxSh.first );
+		double delt = std::max(*minMaxNh.second, *minMaxSh.second) - vMin;
+		double fact = delt > 0 ? 255.0 / delt : 0;
 		std::vector<uint8_t> nh8(dim * dim), sh8(dim * dim);
 		std::transform(sqMp.nh.begin(), sqMp.nh.end(), nh8.begin(), [fact, vMin](const double& v) {return (uint8_t)std::round((v - vMin) * fact);});
 		std::transform(sqMp.sh.begin(), sqMp.sh.end(), sh8.begin(), [fact, vMin](const double& v) {return (uint8_t)std::round((v - vMin) * fact);});
@@ -85,7 +90,7 @@ int main(int argc, char *argv[]) {
 			std::copy(nh8.begin() + r * dim, nh8.begin() + (r+1) * dim, hconcat.begin() + r * dim * 2       );
 			std::copy(sh8.begin() + r * dim, sh8.begin() + (r+1) * dim, hconcat.begin() + r * dim * 2 + dim );
 		}
-		emsphinx::png::write(hconcat.data(), dim * 2, dim, 1, argv[2]);//write square legendre image
+		emsphinx::png::write(hconcat.data(), dim * 2, dim, 1, squarePath);//write square legendre image
 
 		//reinterpolate square lambert master pattern
 		//we could synthesize directly onto the lambert grid but this is a little easier with existing code
@@ -124,9 +129,9 @@ int main(int argc, char *argv[]) {
 			//convert to 8 bit w/ alpha channel
 			minMaxNh = std::minmax_element(sqMp.nh.data(), sqMp.nh.data() + sqMp.nh.size());
 			minMaxSh = std::minmax_element(sqMp.sh.data(), sqMp.sh.data() + sqMp.sh.size());
-			vMin = std::min(*minMaxNh.first , *minMaxNh.first );
-			delt = std::max(*minMaxNh.second, *minMaxNh.second) - vMin;
-			fact = 255.0 / delt;
+			vMin = std::min(*minMaxNh.first , *minMaxSh.first );
+			delt = std::max(*minMaxNh.second, *minMaxSh.second) - vMin;
+			fact = delt > 0 ? 255.0 / delt : 0;
 			nh8.resize(dim * dim * 2);
 			sh8.resize(dim * dim * 2);
 			std::fill(nh8.begin(), nh8.end(), 0x00);
@@ -151,7 +156,7 @@ int main(int argc, char *argv[]) {
 				std::copy(nh8.begin() + r * dim * 2, nh8.begin() + (r+1) * dim * 2, hconcat.begin() + r * dim * 4           );
 				std::copy(sh8.begin() + r * dim * 2, sh8.begin() + (r+1) * dim * 2, hconcat.begin() + r * dim * 4 + dim * 2 );
 			}
-			emsphinx::png::write(hconcat.data(), dim * 2, dim, 2, argv[3]);//write square legendre image
+			emsphinx::png::write(hconcat.data(), dim * 2, dim, 2, stereoPath);
 		}
 
 		//now read in the raw SHT file and print header information
@@ -252,6 +257,7 @@ int main(int argc, char *argv[]) {
 			}
 		}
 
+		outputs.publish();
 	} catch(std::exception& e) {
 		std::cerr << e.what() << '\n';
 		return EXIT_FAILURE;

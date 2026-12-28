@@ -65,6 +65,45 @@ namespace emsphinx {
 		namespace detail {
 			class PatternCenterFitter;
 
+			// File order can differ from scan order, and a fit samples scattered pixels.
+			// For a failed group we only know where the group started.
+			inline std::runtime_error patternFailure(const char* operation, size_t pixel, size_t width,
+			                                         size_t count, const std::exception& error) {
+				std::string message = std::string(operation) + " failed";
+				if(count > 1) message += " for a group of " + std::to_string(count) + " patterns starting";
+				return std::runtime_error(message + " at row " + std::to_string(pixel / width + 1) +
+				                          ", column " + std::to_string(pixel % width + 1) + ". " + error.what());
+			}
+
+			struct PatternGroup {
+				const size_t* indices;
+				size_t count, width;
+
+				// A declined batch requests individual searches. An exception means
+				// the search failed. A completed search can still have no match.
+				template<class Real, class Pixel>
+				bool index(Indexer<Real>& worker, const Pixel* images, Result<Real>* results, size_t ranks,
+				           bool refine, const std::atomic<bool>* stop) const {
+					if constexpr(accelerator::supported<Real>) {
+						try {
+							if(worker.tryIndexBatch(images, count, results, ranks, refine)) return true;
+						} catch(const std::exception& error) {
+							throw patternFailure("Indexing", indices[0], width, count, error);
+						}
+					}
+					for(size_t i = 0; i < count; ++i) {
+						if(stop && stop->load()) return false;
+						try {
+							// indexImage resets all ranks, including partial batch results.
+							worker.indexImage(images + i * worker.wrk.size(), results + i * ranks, ranks, refine);
+						} catch(const std::exception& error) {
+							throw patternFailure("Indexing", indices[i], width, 1, error);
+						}
+					}
+					return true;
+				}
+			};
+
 			struct ScanOutputs {
 				io::OutputFiles files;
 				std::string data, vendor, ipf, quality;
@@ -75,7 +114,7 @@ namespace emsphinx {
 					   && hkl::getFileType(nml.vendorFile) != hkl::FileType::Ctf)
 						throw std::runtime_error("unsupported vendor output: " + nml.vendorFile);
 					auto inputs = nml.masterFiles;
-					inputs.insert(inputs.end(), {nml.patFile, nml.pSymFile, nml.scanFile});
+					inputs.insert(inputs.end(), {nml.patFile, nml.pSymFile, nml.scanFile, nml.namelistPath});
 					auto prepare = [&](const std::string& name) {
 						return name.empty() ? std::string{} : files.add(nml.opath + name, inputs);
 					};
@@ -125,7 +164,7 @@ namespace emsphinx {
 
 			template<class Pixel> size_t indexBatch(size_t id, size_t count, const RunOptions& options);
 			size_t writeBatch(const std::vector<size_t>& indices, const Result<Real>* results);
-			void save(H5::H5File& file, const detail::ScanOutputs& output, std::time_t start, std::time_t end, double seconds);
+			void save(H5::H5File& file, const detail::ScanOutputs& output, std::time_t start, std::time_t end, double seconds, uint64_t unmatched);
 		};
 
 		template <typename Real>
@@ -169,17 +208,13 @@ namespace emsphinx {
 			if(pat->numPat() < numScanPts) throw std::runtime_error("not enough patterns for scan");
 			if(pat->width() != nml.patDims[0] || pat->height() != nml.patDims[1]) throw std::runtime_error("detector/pattern size mismatch");
 
-			// Reserve outputs only after all input files opened successfully.
-			checkStop();
-			if(outputs) pending = std::make_unique<detail::ScanOutputs>(nml);
 			checkStop();
 			//build mask and convert from 0/1 to 0/3 if needed (for old style indexing bitmask)
-			idxMask = nml.roi.buildMask(nml.scanDims[0], nml.scanDims[1]);
+			idxMask = nml.roi.indexMask(nml.scanDims[0], nml.scanDims[1]);
 			numIdx = std::count_if(idxMask.cbegin(), idxMask.cend(), [](const uint8_t& v){return v != 0;});
-			if(0 == numIdx) {
-				std::fill(idxMask.begin(), idxMask.end(), 1);
-				numIdx = idxMask.size();
-			}
+			// Reserve outputs only after the inputs and scan selection are valid.
+			checkStop();
+			if(outputs) pending = std::make_unique<detail::ScanOutputs>(nml);
 			if(nml.refine) {
 				for(char& v : idxMask) {
 					if(v == 1) v = 3;
@@ -210,6 +245,8 @@ namespace emsphinx {
 
 			//create orientation map from input scan dimensions and add phases from master patterns
 			xtal::OrientationMap<Real> newOm(nml.scanDims[0], nml.scanDims[1], nml.scanSteps[0], nml.scanSteps[1]);
+			// Pixels outside the ROI never reach writeBatch. Phase zero is a real match.
+			std::fill(newOm.phase.begin(), newOm.phase.end(), uint_fast8_t(-1));
 			for(const MasterSpectra<Real>& mp : phases) newOm.phsList.push_back(mp.phase()); 
 			newOm.calib.sTlt  = phases.front().getSig();
 			newOm.calib.cTlt  = geom.dTlt;
@@ -321,12 +358,21 @@ namespace emsphinx {
 					default: throw std::runtime_error("unsupported pattern pixel type");
 				}
 			};
+			uint64_t unmatched = 0;
 			auto result = detail::runBatches(schedule, options, work, [&](std::time_t start, std::time_t end, double seconds) {
+				// Count only the best match after all workers finish. Masked pixels
+				// and empty runner-up ranks are not missing matches.
+				const auto& phase = om.front().phase;
+				for(size_t i = 0; i < phase.size(); ++i)
+					if(idxMask[i] && phase[i] == uint_fast8_t(-1)) ++unmatched;
 				io::writeHdf5(output->data, [&](H5::H5File& file) {
-					save(file, *output, start, end, seconds);
+					save(file, *output, start, end, seconds, unmatched);
 				});
 			});
-			if(!result.cancelled) output->files.publish();
+			if(!result.cancelled) {
+				output->files.publish();
+				result.unmatched = unmatched;
+			}
 			return result;
 		}
 
@@ -352,7 +398,7 @@ namespace emsphinx {
 		}
 
 		template <typename Real>
-		void IndexingData<Real>::save(H5::H5File& file, const detail::ScanOutputs& output, std::time_t s, std::time_t e, double t) {
+		void IndexingData<Real>::save(H5::H5File& file, const detail::ScanOutputs& output, std::time_t s, std::time_t e, double t, uint64_t unmatched) {
 			namelist.writeFileHeader(file);
 			{//write indexing start / stop times
 				std::stringstream ss;
@@ -363,9 +409,14 @@ namespace emsphinx {
 				std::string endStr = ss.str();
 				ss.str("");
 				double rate = t > 0 ? double(numIdx) / t : 0;
-				file.openGroup("EMheader").createDataSet("StartTime", H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(startStr, H5::StrType(0, H5T_VARIABLE));
-				file.openGroup("EMheader").createDataSet("StopTime" , H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(endStr  , H5::StrType(0, H5T_VARIABLE));
-				file.openGroup("EMheader").createDataSet("PatPerS"  , H5::PredType::NATIVE_DOUBLE , H5::DataSpace(H5S_SCALAR)).write(&rate   , H5::PredType::NATIVE_DOUBLE );
+				const uint64_t selected = numIdx;
+				auto header = file.openGroup("EMheader");
+				const auto& countType = H5::PredType::NATIVE_UINT64;
+				header.createDataSet("SelectedPatterns", countType, H5::DataSpace(H5S_SCALAR)).write(&selected, countType);
+				header.createDataSet("UnmatchedPatterns", countType, H5::DataSpace(H5S_SCALAR)).write(&unmatched, countType);
+				header.createDataSet("StartTime", H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(startStr, H5::StrType(0, H5T_VARIABLE));
+				header.createDataSet("StopTime" , H5::StrType(0, H5T_VARIABLE), H5::DataSpace(H5S_SCALAR)).write(endStr  , H5::StrType(0, H5T_VARIABLE));
+				header.createDataSet("PatPerS"  , H5::PredType::NATIVE_DOUBLE , H5::DataSpace(H5S_SCALAR)).write(&rate   , H5::PredType::NATIVE_DOUBLE );
 			}
 
 			//choose IPF reference direction and hsl function
@@ -441,43 +492,26 @@ namespace emsphinx {
 				}
 				const bool index = mask & 0x01;
 				const bool refine = mask & 0x02;
-				if constexpr(accelerator::supported<Real>) {
-					if(index) {
-						auto* first = results.data() + k * ranks;
-						try {
-							if(worker.tryIndexBatch(reinterpret_cast<const Pixel*>(buffer + k * bytes),
-							                        end - k, first, ranks, refine)) {
-								k = end;
-								continue;
-							}
-						} catch(const std::exception&) {
-							// Retry individually to isolate a bad pattern.
-						}
-						std::fill_n(first, (end - k) * ranks, empty);
-					}
-				}
-
-				for(; k < end; ++k) {
-					if(options.cancelled()) return 0; // Discard the incomplete batch, including its preview.
-					auto* input = reinterpret_cast<Pixel*>(buffer + k * bytes);
-					auto* row = results.data() + k * ranks;
-					if(index) {
-						try {
-							worker.indexImage(input, row, ranks, refine);
-						} catch(const std::exception&) {
-							std::fill_n(row, ranks, Result<Real>{0, 0, -1, {1, 0, 0, 0}});
-						}
-					} else if(refine) {
+				if(index) {
+					const detail::PatternGroup group{indices.data() + k, end - k, om.front().width};
+					if(!group.index(worker, reinterpret_cast<const Pixel*>(buffer + k * bytes),
+					                results.data() + k * ranks, ranks, refine, options.stop)) return 0;
+				} else if(refine) {
+					for(; k < end; ++k) {
+						if(options.cancelled()) return 0;
+						auto* input = reinterpret_cast<Pixel*>(buffer + k * bytes);
+						auto* row = results.data() + k * ranks;
 						const size_t i = indices[k];
 						row->phase = om[0].phase[i];
 						std::copy_n(om[0].qu[i].data(), 4, row->qu);
 						try {
 							worker.refineImage(input, *row);
-						} catch(const std::exception&) {
-							// Keep the input orientation when refinement fails.
+						} catch(const std::exception& error) {
+							throw detail::patternFailure("Refinement", i, om.front().width, 1, error);
 						}
 					}
 				}
+				k = end;
 			}
 			return writeBatch(indices, results.data());
 		}

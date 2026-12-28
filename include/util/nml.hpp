@@ -96,6 +96,8 @@ namespace nml {
 			//@return   : token with specified key (throws if not found)
 			Value const& at(const std::string nm) const;
 
+			bool contains(const std::string& name) const {return count(ToLower(name)) != 0;}
+
 			//@brief    : attempt to parse a bool from a list of namelist parameters
 			//@param nm : key to search for
 			//@return   : parsed bool (throws if not found)

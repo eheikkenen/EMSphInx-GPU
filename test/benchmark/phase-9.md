@@ -12,7 +12,7 @@ Each entry covers one run of all 236,188 patterns with one master.
 Throughput uses the indexer's timer, which excludes startup, FFT planning
 and output. Percentages use WSL2 throughput as the denominator.
 
-| Titanium 852, bandwidth 113 | WSL2 pat/s | Windows pat/s | Windows change | WSL2 index s | Windows index s |
+| Titanium, bandwidth 113 | WSL2 pat/s | Windows pat/s | Windows change | WSL2 index s | Windows index s |
 |---|---:|---:|---:|---:|---:|
 | Alpha | 3,365.9 | 3,717.1 | +10.4% | 70.171 | 63.541 |
 | Beta | 1,586.7 | 1,587.5 | +0.05% | 148.851 | 148.781 |
@@ -92,7 +92,7 @@ toolchains from the effect of the operating system.
 ## Reproducing the comparison
 
 1. Use the [platform validation guide](../../documentation/platform-validation.md)
-   and verify the local Titanium 852 files on each system. The UP2 scan,
+   and verify the local Titanium files on each system. The UP2 scan,
    two 20 kV masters and both namelists matched by SHA-256 here.
 2. Build Release on both systems. Windows used `1f4f0fc` and WSL2 used
    `e701454`, which adds documentation only. Both used double precision,

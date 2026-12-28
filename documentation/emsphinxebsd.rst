@@ -182,6 +182,10 @@ scandims.dy     real         height of grid pixel in microns
 roimask         string\*     string representation of region of interest to index (or empty to index everything)
 =============== ============ ===================================================================================
 
+An empty or omitted ROI indexes the whole scan. An explicit region must
+select at least one pixel, including after inversion. Pixels outside the
+region and uniform patterns have phase 255 (unindexed) in HDF5.
+
 The ROI string is a series of (x,y) image coordinates (integer pixels)
 with 3 shapes defined:
 
@@ -241,6 +245,17 @@ vendorfile     file         optional location to write vendor file (.ang or .ctf
 ipfmap         file         optional location to write Z reference IPF map (.png)
 qualmap        file         optional location to write (normalized) spherical cross correlation map (.png)
 ============== ============ ==============================================================================
+
+After a successful run, the desktop status bar and command line report how
+many selected patterns matched. A blank pattern counts as unmatched.
+Pixels outside the region of interest and missing runner-up orientations
+do not enter the count. The HDF5 file records the totals in
+``EMheader/SelectedPatterns`` and ``EMheader/UnmatchedPatterns``.
+
+An unexpected indexing error stops the run before it replaces any output.
+The message identifies the scan row and column, counting from one. For a
+grouped search the message gives the group size and its first position.
+An unavailable accelerator can still fall back to individual searches.
 
 Parameter Wizard
 ------------------------------------
@@ -333,10 +348,11 @@ Master Pattern Library
 ************************************
 
 In desktop packages that include the `EMsoft SHTdatabase <https://github.com/EMsoft-org/SHTdatabase>`_,
-click **Load bundled** to add the 600 EBSD masters to the searchable list.
+click **Load bundled** to add the included EBSD masters to the searchable list.
 Search for **alpha-titanium** or **beta-Titanium**, for example, and select
 the entry matching the accelerating voltage of the scan. The library
-includes 10, 15, 20, 25 and 30 kV. Bundled entries are loaded on demand
+includes 10, 15, 20, 25 and 30 kV. The 20 kV titanium pair is included
+only when the package contains the corrected masters. Bundled entries are loaded on demand
 each time you use the wizard. Your own files remain in the saved library.
 Please cite the references identified by the masters you use.
 

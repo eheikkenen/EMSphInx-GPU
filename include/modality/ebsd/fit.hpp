@@ -89,6 +89,7 @@ class PatternCenterFitter {
 	ThreadPool pool;
 
 	std::vector<char> raw;
+	std::vector<size_t> sampledPixels;//source scan positions in the same order as raw
 	std::vector<Match> matches;
 	std::vector<size_t> used;//patterns that contribute to the fit
 	size_t width = 0, height = 0;//size of the rescaled patterns
@@ -155,6 +156,7 @@ class PatternCenterFitter {
 		const size_t bytes = scan.pat->imBytes();
 		const size_t count = std::min({options.patterns, pixels.size(), std::max(minPatterns, size_t(2000000000) / bytes)});
 		raw.resize(count * bytes);
+		sampledPixels.resize(count);
 		matches.resize(count);
 		images.resize(count);
 		const size_t stride = std::max<size_t>(1, count / survey);
@@ -162,7 +164,8 @@ class PatternCenterFitter {
 		for(size_t first = 0; first < stride; ++first) {
 			for(size_t i = first; i < count; i += stride, ++k) {
 				checkStop();
-				scan.pat->read(raw.data() + k * bytes, pixels[(2 * i + 1) * pixels.size() / (2 * count)]);
+				sampledPixels[k] = pixels[(2 * i + 1) * pixels.size() / (2 * count)];
+				scan.pat->read(raw.data() + k * bytes, sampledPixels[k]);
 			}
 		}
 	}
@@ -184,21 +187,11 @@ class PatternCenterFitter {
 				const size_t first = chunk * group, size = std::min(group, count - first);
 				const Result<Real> empty{0, 0, -1, {}};
 				std::vector<Result<Real>> results(size * ranks, empty);
-				bool done = false;
-				try {
-					done = worker.tryIndexBatch(patterns + first * pixels, size, results.data(), ranks, true);
-				} catch(const std::exception&) {
-					// Retry individually to isolate a bad pattern.
-				}
+				const PatternGroup batch{sampledPixels.data() + first, size, scan.om.front().width};
+				if(!batch.index(worker, patterns + first * pixels, results.data(), ranks, true, options.stop))
+					throw SetupCancelled{};
 				for(size_t i = 0; i < size; ++i) {
 					auto* row = results.data() + i * ranks;
-					if(!done) {
-						try {
-							worker.indexImage(patterns + (first + i) * pixels, row, ranks, true);
-						} catch(const std::exception&) {
-							*row = empty;
-						}
-					}
 					Match& match = matches[first + i];
 					match = Match{};
 					if(row->phase < 0 || !(row->corr > 0)) continue;

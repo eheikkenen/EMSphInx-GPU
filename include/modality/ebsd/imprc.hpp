@@ -50,9 +50,20 @@ namespace emsphinx {
 			bool                                     doBkg;
 			bool                                     doAhe;
 			bool                                     msk  ;//is there a mask (or are all pixels good)
+			size_t                                   first;//first pixel inside the mask
 			gaussian::BckgSub2D<Real>                bkg  ;
 			AdaptiveHistogramEqualizer<Real,uint8_t> ahe  ;
 			std::vector<uint8_t>                     work ;//work space for 8 bit conversion (this could be eliminated with some reordering of operations, but it doesn't seem worth it)
+
+			// Test raw detector values before background subtraction and AHE.
+			// Interpolating empty histogram tiles can give a uniform image contrast.
+			template <typename Pixel>
+			bool hasContrast(const Pixel* image) const {
+				const char* mask = msk ? getMask() : nullptr;
+				for(size_t i = first + 1; i < nPix; ++i)
+					if((!mask || mask[i]) && image[i] != image[first]) return true;
+				return false;
+			}
 
 			// Independent extrema let the compiler vectorize the 16-bit scan.
 			template <typename Pixel>
@@ -141,6 +152,9 @@ namespace emsphinx {
 					bkg = gaussian::BckgSub2D<Real>::CircMask((int)w, (int)h, r);
 			}
 
+			first = 0;
+			if(msk) while(first < nPix && !getMask()[first]) ++first;
+
 			//only build AHE calculator if needed
 			doAhe = n > 0;
 			if(doAhe) {
@@ -157,6 +171,10 @@ namespace emsphinx {
 		//@param im: image to process (modified)
 		template <typename Real>
 		void PatternProcessor<Real>::process(uint8_t * const im) {
+			if(!hasContrast(im)) {
+				std::fill_n(im, nPix, uint8_t(0));
+				return;
+			}
 			if(doBkg) {
 				bkg.fit(im);//determine background
 				bkg.subtract(im);//in place background subtract
@@ -172,6 +190,10 @@ namespace emsphinx {
 		template <typename Real>
 		template <typename TPix>
 		void PatternProcessor<Real>::process(TPix const * const im, Real * const buf) {
+			if(!hasContrast(im)) {
+				std::fill_n(buf, nPix, Real(0));
+				return;
+			}
 			if(doBkg) {//background subtraction (+ potentially ahe)
 				bkg.fit(im);//determine background
 				bkg.subtract(im, buf);//in place background subtract

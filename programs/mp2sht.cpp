@@ -35,6 +35,7 @@
 #include <fstream>
 
 #include "idx/master.hpp"
+#include "util/output_files.hpp"
 #include "sht_file.hpp"
 #include "portability/runtime.hpp"
 
@@ -120,17 +121,15 @@ int main(int argc, char *argv[]) {
 		std::string doi = "https://doi.org/10.1016/j.ultramic.2019.112841";
 		std::string note = "created with mp2sht";
 		char emVers[8] = "5_0_0_0";
-		std::string cprm = form + '\0';
-		cprm += "\0";//material name e.g. gamma
-		cprm += "\0";//structure symbol e.g. L1_2
-		cprm += "\0";//references
-		cprm += "\0";//note
+		const auto cprm = form + std::string(5, '\0'); // formula and four empty fields
 		shtFile.initFileEMsoft(iprm, fprm, doi.c_str(), note.c_str(), (double*)spec.data());//initialize header + harmonics
 		shtFile.addDataEMsoft(iprm + 3, fprm + 4, aTy.data(), aCd.data(), emVers, cprm.c_str());//add crystal + simulation data
-		std::ofstream os(argv[2], std::ios::out | std::ios::binary);
-		shtFile.write(os);
+		emsphinx::io::OutputFiles::write(argv[2], {argv[1]}, [&](auto& out) {shtFile.write(out);});
 
 		return EXIT_SUCCESS;
+	} catch(const H5::Exception& error) {
+		std::cerr << error.getDetailMsg() << '\n';
+		return EXIT_FAILURE;
 	} catch (std::exception& e) {
 		std::cout << e.what() << '\n';
 		return EXIT_FAILURE;

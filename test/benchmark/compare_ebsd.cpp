@@ -83,24 +83,10 @@ struct Scan {
 		metric = field(data, "Metric", n);
 		iq = field(data, "IQ", n);
 
-		// Match IndexEBSD's full-scan fallback when the mask selects no points.
 		emsphinx::RoiSelection roi;
 		auto parameters = file.openGroup("NMLparameters/IndexEBSD");
-		if(parameters.nameExists("roimask")) {
-			const auto selection = stringValue(parameters, "roimask");
-			// RoiSelection assumes a nonempty polygon has a first coordinate.
-			if(!selection.empty()) {
-				std::istringstream coordinates(selection);
-				if(coordinates.peek() == 'i') coordinates.get();
-				if(coordinates.peek() == 'e') coordinates.get();
-				int first;
-				if(!(coordinates >> first)) throw std::runtime_error("invalid ROI");
-			}
-			roi.from_string(selection);
-		}
-		mask = roi.buildMask(width, height);
-		if(std::count(mask.begin(), mask.end(), 1) == 0)
-			std::fill(mask.begin(), mask.end(), 1);
+		if(parameters.nameExists("roimask")) roi.from_string(stringValue(parameters, "roimask"));
+		mask = roi.indexMask(width, height);
 	}
 
 	void orientation(size_t i, double* q) const {

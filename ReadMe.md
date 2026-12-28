@@ -14,6 +14,9 @@ The *EMSphInx* code was developed with support from an ONR Vannevar Bush Faculty
 ## Master Pattern Database
 The [master pattern database](https://github.com/EMsoft-org/SHTdatabase)
 provides SHT files for indexing. File format 1.1 requires EMSphInx 0.2 or later.
+For 20 kV titanium, use the corrected alpha and beta pair. The original
+beta file lacks cubic symmetry. See the [packaging guide](documentation/packaging.md#master-pattern-database)
+for the expected files.
 
 ## Build and test
 
@@ -172,16 +175,27 @@ HDF5 inputs are read by batch, including chunked datasets. The reader
 preserves the native unsigned 8-bit, unsigned 16-bit or float pixel type.
 An incomplete read raises an error before the cursor advances.
 
+`PatternRepack scan.up2 patterns.h5` converts an EDAX UP1 or UP2 file
+or an Oxford EBSP file to HDF5. Set `patfile = 'patterns.h5'` and
+`patdset = 'patterns'` in the namelist. The converter preserves detector
+row order and writes the manufacturer so indexing uses the same convention.
+
 For custom C++ readers, derive from `SequentialPatternFile` and implement
 `readBatch` for ordered data, or implement `PatternFile::extract` for
 reordered data.
 
 ### Saving results
 
-Before reading the masters, both clients check the output paths and reserve
+After validating the inputs and region, both clients check the output paths and reserve
 temporary files alongside the destinations. Use existing, writable folders
 and distinct filenames for the HDF5, vendor and PNG outputs. An output
-cannot be a symbolic link or overwrite a pattern file or master.
+cannot be a symbolic link or overwrite an input, including the open namelist.
+`IndexEBSD -t` creates a new template only if `IndexEBSD.nml` does not exist.
+
+An empty ROI means the full scan. A specified ROI must include at least one
+pixel. HDF5 uses phase 255 for skipped pixels and for uniform patterns.
+The saved settings reflect edits made before indexing. Before sharing
+experimental results, check the embedded file paths, user and host metadata.
 
 The runner finishes all writes before replacing any result. It publishes
 the primary HDF5 file last and attempts to restore earlier files if a rename

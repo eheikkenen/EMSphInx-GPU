@@ -96,7 +96,7 @@ class IndexingFrame : public wxFrame {
 		enum class Activity { Load, Index, Citations, Wizard };
 		Activity activity = Activity::Index;
 		emsphinx::ebsd::Namelist loaded;
-		std::string warnings, references;
+		std::string warnings, references, indexSummary;
 		wxString previousStatus;
 		void displayRefs();
 		wxWeakRef<wxDialog> psymDialog;
@@ -263,6 +263,7 @@ void IndexingFrame::loadNamelist() {
 		});
 		// Keep resolved inputs independent if the user picks a replacement file.
 		loaded.ipath.clear();
+		loaded.namelistPath = path;
 		resolve(loaded.patFile);
 		resolve(loaded.pSymFile);
 		for(auto& file : loaded.masterFiles) resolve(file);
@@ -283,8 +284,15 @@ void IndexingFrame::saveNamelist() {
 	if(!m_sumPan->applyEdits(nml)) return;
 	wxFileDialog svDlg(this, _("Save Namelist file"), "", "", "Namelist files (*.nml)|*.nml", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
 	if(svDlg.ShowModal() == wxID_CANCEL) return;//cancel
-	std::ofstream os(std::filesystem::u8path(svDlg.GetPath().ToStdString(wxConvUTF8)));
-	os << nml.to_string();
+	try {
+		const auto path = svDlg.GetPath().ToStdString(wxConvUTF8);
+		auto inputs = nml.masterFiles;
+		inputs.insert(inputs.end(), {nml.patFile, nml.pSymFile, nml.scanFile});
+		emsphinx::io::OutputFiles::write(std::filesystem::u8path(path), inputs, [&](auto& out) {out << nml.to_string();});
+		nml.namelistPath = path;
+	} catch(const std::exception& error) {
+		wxMessageBox(wxString::FromUTF8(error.what()), "Error Saving Namelist", wxOK | wxICON_ERROR, this);
+	}
 }
 
 //@brief: run the indexing wizard
@@ -433,18 +441,20 @@ void IndexingFrame::mp2sht() {
 		prgDlg.Show();
 		prgDlg.Update(0);
 
-		//do work in thread
-		std::atomic<int> status;
-		status.store(0);
-		std::thread work([&dlg,&status,this](){
+		// Read controls on the UI thread and report errors there after joining.
+		const auto input = dlg.getInput(), output = dlg.getOutput();
+		const auto formula = dlg.getFormula(), name = dlg.getName(), symbol = dlg.getSSyb();
+		const size_t bw = dlg.getBw();
+		std::string failure;
+		std::atomic<int> status{0};
+		std::thread work([=, &status, &failure](){
 			try {
 				//read the master pattern
 				status.store(0);
-				emsphinx::MasterPattern<double> mp(dlg.getInput());
+				emsphinx::MasterPattern<double> mp(input);
 
 				//do the harmonic transform
 				status.store(1);
-				const size_t bw = dlg.getBw();
 				const bool nrm = true;
 				emsphinx::MasterSpectra<double> spec(mp, bw, nrm);
 
@@ -460,7 +470,7 @@ void IndexingFrame::mp2sht() {
 				fprm[3] = 0.0f;
 
 				//read in crystal data
-				H5::H5File file = H5::H5File(dlg.getInput().c_str(), H5F_ACC_RDONLY);//read only access
+				H5::H5File file(input, H5F_ACC_RDONLY);
 				file.openGroup("CrystalData").openDataSet("SpaceGroupNumber" ).read(iprm + 3, H5::PredType::NATIVE_INT32); iprm[0] = iprm[3];//effective space group
 				file.openGroup("CrystalData").openDataSet("SpaceGroupSetting").read(iprm + 4, H5::PredType::NATIVE_INT32);
 				file.openGroup("CrystalData").openDataSet("LatticeParameters").read(fprm + 4, H5::PredType::NATIVE_FLOAT);
@@ -499,21 +509,20 @@ void IndexingFrame::mp2sht() {
 				std::string doi = "https://doi.org/10.1016/j.ultramic.2019.112841";
 				std::string note = "created with EMSphinxEBSD";
 				char emVers[8] = "5_0_0_0";
-				std::string cprm = dlg.getFormula() + '\0';
-				dlg.getName() += "\0";//material name e.g. gamma
-				dlg.getSSyb() += "\0";//structure symbol e.g. L1_2
-				cprm += "\0";//references
-				cprm += "\0";//note
+				const auto cprm = formula + std::string(5, '\0');
 				shtFile.initFileEMsoft(iprm, fprm, doi.c_str(), note.c_str(), (double*)spec.data());//initialize header + harmonics
 				shtFile.addDataEMsoft(iprm + 3, fprm + 4, aTy.data(), aCd.data(), emVers, cprm.c_str());//add crystal + simulation data
-				std::ofstream os(dlg.getOutput(), std::ios::out | std::ios::binary);
-				shtFile.write(os);
-			} catch (std::runtime_error& e) {
-				wxMessageDialog msgDlg(this, e.what(), "Error Converting Master Pattern");
-				msgDlg.ShowModal();
+				// The pinned SHTfile reader stops at the first null separator.
+				auto& crystal = shtFile.mpData.xtals.back();
+				crystal.setName(name);
+				crystal.setStructSym(symbol);
+				emsphinx::io::OutputFiles::write(output, {input}, [&](auto& out) {shtFile.write(out);});
+			} catch(const H5::Exception& error) {
+				failure = error.getDetailMsg();
+			} catch(const std::exception& error) {
+				failure = error.what();
 			} catch (...) {
-				wxMessageDialog msgDlg(this, "unhandled exception", "Error Converting Master Pattern");
-				msgDlg.ShowModal();
+				failure = "Unknown error converting the master pattern";
 			}
 			status.store(-1);
 		});
@@ -523,7 +532,7 @@ void IndexingFrame::mp2sht() {
 		while(vStat != -1) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 			switch(vStat) {
-				case 0: break;
+				case 0: prgDlg.Update(0); break;
 				case 1: prgDlg.Update(10, "Computing spherical harmonic transform"); break;
 				case 2: prgDlg.Update(90, "Reading simulation metadata"); break;
 				case 3: prgDlg.Update(95, "Writing output"); break;
@@ -532,6 +541,8 @@ void IndexingFrame::mp2sht() {
 		}
 		work.join();
 		prgDlg.Update(100);
+		if(!failure.empty())
+			wxMessageBox(wxString::FromUTF8(failure), "Error Converting Master Pattern", wxOK | wxICON_ERROR, this);
 	}
 }
 
@@ -566,22 +577,21 @@ void IndexingFrame::sht2im() {
 		xtal::Diagram::Type t = xtal::Diagram::Type::Stereo;
 		xtal::Diagram nh(mp.toLambert(), clr, t);
 
-		if(mp.pointGroup().zMirror()) {//hemispheres are identical
-			//select location to save north/south hemisphere
-			wxFileDialog svDlgNh(this, _("Output File"), "", "", "scalable vector graphics (*.svg)|*.svg", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
-			if(svDlgNh.ShowModal() == wxID_CANCEL) return;//cancel
-			nh.getHemi(true).write(svDlgNh.GetPath().ToStdString(wxConvUTF8));
-		} else {//hemispheres are different
-			//select location to save north hemisphere
-			wxFileDialog svDlgNh(this, _("Northern Hemisphere"), "", "", "scalable vector graphics (*.svg)|*.svg", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
-			if(svDlgNh.ShowModal() == wxID_CANCEL) return;//cancel
-			nh.getHemi(true).write(svDlgNh.GetPath().ToStdString(wxConvUTF8));
-
-			//select location to save north hemisphere
-			wxFileDialog svDlgSh(this, _("Southern Hemisphere"), "", "", "scalable vector graphics (*.svg)|*.svg", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
-			if(svDlgSh.ShowModal() == wxID_CANCEL) return;//cancel
-			nh.getHemi(false).write(svDlgSh.GetPath().ToStdString(wxConvUTF8));
-		}
+		emsphinx::io::OutputFiles outputs;
+		const auto save = [&](bool north, const wxString& title) {
+			wxFileDialog dialog(this, title, "", "", "scalable vector graphics (*.svg)|*.svg", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
+			if(dialog.ShowModal() == wxID_CANCEL) return false;
+			const auto path = dialog.GetPath().ToStdString(wxConvUTF8);
+			std::ofstream out(outputs.add(path, {opDlg.GetPath().ToStdString(wxConvUTF8)}));
+			out << nh.getHemi(north);
+			out.close();
+			if(!out) throw std::runtime_error("failed to write " + path);
+			return true;
+		};
+		const bool mirror = mp.pointGroup().zMirror();
+		if(!save(true, mirror ? _("Output File") : _("Northern Hemisphere"))) return;
+		if(!mirror && !save(false, _("Southern Hemisphere"))) return;
+		outputs.publish();
 	} catch (std::exception& e) {
 		wxMessageDialog msgDlg(this, e.what(), "Error Creating Diagram");
 		msgDlg.ShowModal();
@@ -826,7 +836,7 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 		if(activity == Activity::Citations) return displayRefs();
 		if(activity == Activity::Wizard) return showWizard(loaded);
 		if(activity == Activity::Index) {
-			m_statBar->SetStatusText("Indexing Complete");
+			m_statBar->SetStatusText("Indexing Complete. " + wxString::FromUTF8(indexSummary));
 			return showRefs(false);
 		}
 		if(psymDialog) psymDialog->Close();
@@ -917,7 +927,9 @@ void IndexingFrame::startIdx() {
 			if(scan.droppedThreads) text << ", limited by memory";
 			post(std::min(100, int(progress.fraction() * 100 + 0.5)), text.str());
 		};
-		return !scan.run(options).cancelled;
+		const auto result = scan.run(options);
+		indexSummary = result.matchSummary(); // Read by the UI after joining this worker.
+		return !result.cancelled;
 	});
 }
 

@@ -527,6 +527,12 @@ namespace emsphinx {
 		prc->process(im, wrk.data());
 		const auto t1 = profile ? Clock::now() : Clock::time_point{};
 		sum2 = prj->unproject(wrk.data(), sph.data(), &iq);
+		// A zero-contrast projection contains the window alone. Do not match
+		// its shape against the crystal, including in a mixed GPU batch.
+		if(sum2 == Real(0)) {
+			std::fill(gln.begin(), gln.end(), std::complex<Real>{});
+			return Real(0);
+		}
 		const auto t2 = profile ? Clock::now() : Clock::time_point{};
 #if defined(EM_USE_F)
 		if(shtF) {

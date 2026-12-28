@@ -53,6 +53,18 @@ public:
 	OutputFiles() = default;
 	OutputFiles(const OutputFiles&) = delete;
 	OutputFiles& operator=(const OutputFiles&) = delete;
+
+	// Close and check the stream before replacing an existing file.
+	template<class Write>
+	static void write(const fs::path& path, const std::vector<std::string>& inputs, Write writer) {
+		OutputFiles files;
+		std::ofstream out(files.add(path, inputs), std::ios::binary);
+		writer(out);
+		out.close();
+		if(!out) throw std::runtime_error("failed to write " + path.string());
+		files.publish();
+	}
+
 	~OutputFiles() {
 		if(keepBackups) return;
 		std::error_code ignored;

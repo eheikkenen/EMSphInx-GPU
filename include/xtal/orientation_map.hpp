@@ -545,7 +545,8 @@ namespace xtal {
 					}
 
 					//read indexing quality
-					grp.openDataSet("CI").read(p0, H5::PredType::NATIVE_FLOAT);
+				// EMSphInx stores Metric. Older EMsoft maps call this field CI.
+				grp.openDataSet(grp.nameExists("Metric") ? "Metric" : "CI").read(p0, H5::PredType::NATIVE_FLOAT);
 					for(size_t i = 0; i < phase.size(); i++) metric[i] = (Real) p0[i];
 
 					//read image quality

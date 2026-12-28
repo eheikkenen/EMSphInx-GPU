@@ -36,6 +36,7 @@
 #define _EBSD_NML_
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <vector>
 #include <string>
@@ -85,6 +86,11 @@ namespace emsphinx {
 			std::string              qualName       ;//output confidence map (cross correlation)
 
 			std::string              namelistFile   ;//namelist file used for building (actual file contents)
+			std::string              namelistPath   ;//protect the settings file when publishing results
+
+		private:
+			std::string loadedSettings; // Canonical values before any wizard or API edits.
+		public:
 
 			//@brief: clear inputs files
 			void clearInputs() {ipath = patFile = patName = pSymFile = ""; masterFiles.clear();}
@@ -180,6 +186,9 @@ namespace emsphinx {
 		
 		//@brief: initialize / reset values with defaults
 		void Namelist::clear() {
+			namelistFile.clear();
+			namelistPath.clear();
+			loadedSettings.clear();
 			clearInputs ();
 			clearImPrc  ();
 			clearPctr   ();
@@ -232,7 +241,9 @@ namespace emsphinx {
 			std::istringstream iss(nml);
 			nml::NameList nameList;
 			nameList.read(iss); 
-			return parse_nml(nameList, readScan, outputs);
+			auto unused = parse_nml(nameList, readScan, outputs);
+			loadedSettings = to_string();
+			return unused;
 		}
 
 		//@brief    : parse indexing values from a namelist file
@@ -240,10 +251,15 @@ namespace emsphinx {
 		//@return   : warning string (list of unused namelist values)
 		std::string Namelist::parse_nml(nml::NameList& nml, const ScanReader& readScan, const bool outputs) {
 			//parse inputs first
-			try {     ipath       =         nml.getString ("ipath"     );} catch (...) {ipath   .clear();}//if ipath isn't found we'll just use cwd
-			try {     pSymFile    =         nml.getString ("psymfile"  );} catch (...) {pSymFile.clear();}//if pSymFile isn't found no operators will be checked
-			          masterFiles =         nml.getStrings("masterfile");
-			          patFile     = ipath + nml.getString("patfile"   );
+			// Only missing optional keys may use defaults. A malformed value
+			// must not silently change a destination or disable pseudosymmetry.
+			auto optionalString = [&](const char* key) {
+				return nml.contains(key) ? nml.getString(key) : std::string{};
+			};
+			ipath       = optionalString("ipath");
+			pSymFile    = optionalString("psymfile");
+			masterFiles = nml.getStrings("masterfile");
+			patFile     = ipath + nml.getString("patfile");
 			// Match PatternFile::Read by extension. Probing the pattern file here
 			// can block the GUI on macOS while the system waits for file access.
 			if(xtal::detail::isH5(patFile)) patName = nml.getString("patdset");
@@ -267,13 +283,15 @@ namespace emsphinx {
 				if(3 != dims.size() && 4 != dims.size()) throw std::runtime_error("expected a filename or dimensions + resolution for 'scandims' in namelist");
 
 				//sanity check scan dimensions
-				if(dims[0] != (uint32_t) dims[0] || dims[1] != (uint32_t) dims[1]) throw std::runtime_error("scan dimensinos must be non-negative integers");
-				scanDims [0] = (uint32_t) dims[0];
-				scanDims [1] = (uint32_t) dims[1];
+				for(size_t i = 0; i < 2; ++i) {
+					if(!(dims[i] >= 1 && dims[i] <= std::numeric_limits<int32_t>::max()) || dims[i] != std::floor(dims[i]))
+						throw std::runtime_error("scan dimensions must be positive integers");
+					scanDims[i] = static_cast<int32_t>(dims[i]);
+				}
 				scanSteps[0] = dims[2];
 				scanSteps[1] = dims.back();
 			}
-			roi.from_string(nml.getString("roimask"));
+			roi.from_string(optionalString("roimask"));
 
 			//parse pattern info
 			{
@@ -307,11 +325,11 @@ namespace emsphinx {
 			batchSize = (size_t) nml.getInt ("batchsize");//number of patterns per work item (should be large enough that the task is significant but small enough that there are enough jobs for load balancing)
 
 			//parse outputs
-			try {opath      = nml.getString("opath"     );} catch (...) {opath     .clear();}//if ipath isn't found we'll just use cwd
-			try {dataFile   = nml.getString("datafile"  );} catch (...) {if(outputs) throw; dataFile.clear();}
-			try {vendorFile = nml.getString("vendorfile");} catch (...) {vendorFile.clear();}//if vendorfile isn't found we won't make an vendor file
-			try {ipfName    = nml.getString("ipfmap"    );} catch (...) {ipfName   .clear();}//if ipfName    isn't found we won't make an ipf     map
-			try {qualName   = nml.getString("qualmap"   );} catch (...) {qualName  .clear();}//if qualName   isn't found we won't make a  quality map
+			opath      = optionalString("opath");
+			dataFile   = optionalString("datafile");
+			vendorFile = optionalString("vendorfile");
+			ipfName    = optionalString("ipfmap");
+			qualName   = optionalString("qualmap");
 
 			//check for unused inputs
 			sanityCheck(outputs);
@@ -590,7 +608,9 @@ namespace emsphinx {
 		//@brief: write the original namelist and provenance to an open file
 		void Namelist::writeFileHeader(H5::H5File& file) const {
 			//reconstruct namelist
-			std::string str = namelistFile.empty() ? to_string() : namelistFile;//original string if parsed from file, to_string if built programatically
+			// Preserve the original file and comments only if it still describes this run.
+			std::string str = to_string();
+			if(!namelistFile.empty() && str == loadedSettings) str = namelistFile;
 			std::istringstream iss(str);
 			nml::NameList nameList;
 			nameList.read(iss);
@@ -641,9 +661,14 @@ namespace emsphinx {
 			if(circRad < -1) throw std::runtime_error("circular mask radius must be >= -1");
 			if(nRegions < 0 || nRegions > std::min(patDims[0], patDims[1])) throw std::runtime_error("unreasonable AHE nregions");
 			const double detW = delta * patDims[0] / 1000;//this is the width of the detector in mm (should be ~30)
-			if(detW < 5 || detW > 90) throw std::runtime_error("unreasonable EBSD detector width (should be [5, 90] mm)");
-			if(thetac < -60 || thetac > 60) throw std::runtime_error("unreasonable camera tilt (should be [-60, 60] degrees)");
+			if(!std::isfinite(detW) || detW < 5 || detW > 90) throw std::runtime_error("unreasonable EBSD detector width (should be [5, 90] mm)");
+			if(!std::isfinite(thetac) || thetac < -60 || thetac > 60) throw std::runtime_error("unreasonable camera tilt (should be [-60, 60] degrees)");
+			if(!std::isfinite(pctr[0]) || !std::isfinite(pctr[1]) || !std::isfinite(pctr[2]) || pctr[2] <= 0)
+				throw std::runtime_error("pctr must have finite coordinates and a positive detector distance");
 			if(scanDims[0] < 1 || scanDims[1] < 1) throw std::runtime_error("non-positive scan dimensions");
+			// A fit can run before the scan page has supplied the physical step sizes.
+			if(outputs) for(double step : scanSteps)
+				if(!std::isfinite(step) || step < 0) throw std::runtime_error("scan step sizes must be finite and non-negative");
 			if(bw < 16 || bw > 512) throw std::runtime_error("unreasonable bandwidth (should be [16, 512])");
 			if(nThread < 0) throw std::runtime_error("negative thread count");
 			if(batchSize < 0) throw std::runtime_error("negative batch size");
