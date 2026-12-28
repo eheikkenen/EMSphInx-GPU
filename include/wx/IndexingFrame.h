@@ -60,6 +60,10 @@
 #include <wx/splitter.h>
 #include <wx/progdlg.h>
 #include <wx/msgdlg.h>
+#include <wx/clipbrd.h>
+#include <wx/dialog.h>
+#include <wx/textctrl.h>
+#include <wx/weakref.h>
 
 #ifdef __WXMAC__
 #include "MacFileAccess.h"
@@ -71,6 +75,7 @@
 
 #include "modality/ebsd/nml.hpp"
 #include "modality/ebsd/idx.hpp"
+#include "modality/ebsd/pseudosymmetry.hpp"
 #include "util/timer.hpp"
 
 ///////////////////////////////////////////////////////////////////////////
@@ -94,6 +99,8 @@ class IndexingFrame : public wxFrame {
 		std::string warnings, references;
 		wxString previousStatus;
 		void displayRefs();
+		wxWeakRef<wxDialog> psymDialog;
+		void showPseudosymmetry(const wxString& message);
 #ifdef __WXMAC__
 		emsphinx::mac::FileAccess access;
 #endif
@@ -111,6 +118,7 @@ class IndexingFrame : public wxFrame {
 			IdxExit  = -  2,
 			IdxMessage = -3,
 			IdxAccess = -4,
+			IdxPseudosymmetry = -5,
 			IdxCmplt =  101,
 		};
 
@@ -272,6 +280,7 @@ void IndexingFrame::loadNamelist() {
 
 //@brief: save the current settings to a namelist file
 void IndexingFrame::saveNamelist() {
+	if(!m_sumPan->applyEdits(nml)) return;
 	wxFileDialog svDlg(this, _("Save Namelist file"), "", "", "Namelist files (*.nml)|*.nml", wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
 	if(svDlg.ShowModal() == wxID_CANCEL) return;//cancel
 	std::ofstream os(std::filesystem::u8path(svDlg.GetPath().ToStdString(wxConvUTF8)));
@@ -280,6 +289,7 @@ void IndexingFrame::saveNamelist() {
 
 //@brief: run the indexing wizard
 void IndexingFrame::runWizard() {
+	if(!m_sumPan->applyEdits(nml)) return;
 #ifdef __WXMAC__
 	// Restoring the wizard reads the pattern and selected masters. Let the
 	// user stop a pending macOS access request before constructing any panels.
@@ -581,6 +591,7 @@ void IndexingFrame::sht2im() {
 void IndexingFrame::WizardClosed(wxCloseEvent& event) {
 	EbsdNamelistWizard* wizard = (EbsdNamelistWizard*) event.GetEventObject();
 	if(wizard->isFinished()) {
+		if(psymDialog) psymDialog->Close();
 		m_sumPan->setNamelist(wizard->getNamelist());
 		nml = wizard->getNamelist();
 		wxImage im = wizard->getMap();
@@ -755,6 +766,34 @@ void IndexingFrame::OnClose(wxCloseEvent& event) {
 	}
 }
 
+void IndexingFrame::showPseudosymmetry(const wxString& message) {
+	auto* dialog = new wxDialog(this, wxID_ANY, "Pseudosymmetry warning", wxDefaultPosition,
+	                            wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+	psymDialog = dialog;
+	auto* text = new wxTextCtrl(dialog, wxID_ANY, message, wxDefaultPosition, dialog->FromDIP(wxSize(640, 265)),
+	                            wxTE_MULTILINE | wxTE_READONLY | wxTE_WORDWRAP);
+	auto* copy = new wxButton(dialog, wxID_ANY, "Copy to Clipboard");
+	auto* close = new wxButton(dialog, wxID_CLOSE);
+	auto* buttons = new wxBoxSizer(wxHORIZONTAL);
+	buttons->Add(copy);
+	buttons->AddStretchSpacer();
+	buttons->Add(close);
+	auto* layout = new wxBoxSizer(wxVERTICAL);
+	layout->Add(text, 1, wxEXPAND | wxALL, 10);
+	layout->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+	dialog->SetSizerAndFit(layout);
+	copy->Bind(wxEVT_BUTTON, [text](wxCommandEvent&) {
+		wxClipboardLocker clipboard;
+		if(!clipboard) return;
+		wxTheClipboard->SetData(new wxTextDataObject(text->GetValue()));
+	});
+	close->Bind(wxEVT_BUTTON, [dialog](wxCommandEvent&) { dialog->Close(); });
+	dialog->SetEscapeId(wxID_CLOSE);
+	dialog->Bind(wxEVT_CLOSE_WINDOW, [dialog](wxCloseEvent&) { dialog->Destroy(); });
+	dialog->CentreOnParent();
+	dialog->Show();
+}
+
 void IndexingFrame::OnThread(wxCommandEvent& event) {
 	const int status = event.GetInt();
 	const bool done = status == IdxCmplt || status == IdxExit || status == IdxError || status == IdxAccess;
@@ -769,6 +808,7 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 		return;
 	}
 
+	if(status == IdxPseudosymmetry) return showPseudosymmetry(event.GetString());
 	if(!done) m_statBar->SetStatusText(event.GetString());
 	if(status == IdxMessage) return;
 	if(activity == Activity::Index) {
@@ -789,6 +829,7 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 			m_statBar->SetStatusText("Indexing Complete");
 			return showRefs(false);
 		}
+		if(psymDialog) psymDialog->Close();
 		nml = std::move(loaded);
 		m_sumPan->setNamelist(nml);
 		m_statBar->SetStatusText("Namelist Loaded");
@@ -823,15 +864,12 @@ void IndexingFrame::OnThread(wxCommandEvent& event) {
 }
 
 void IndexingFrame::startIdx() {
-	//update namelist
-	m_sumPan->EnableEditing(false);//disable the parameter panel
-	if(m_sumPan->updateNamelist(&nml)) nml.namelistFile.clear();
+	if(!m_sumPan->applyEdits(nml)) return;
 
 	//make sure we have a scan (most parameters are sanity checked during indexing, but rescaling an empty image throws)
 	if(nml.scanDims[0] < 1 || nml.scanDims[1] < 1) {
 		wxMessageDialog msgDlg(this, "Empty scan (0 pixels)", "Error Indexing");
 		msgDlg.ShowModal();//make sure user sees message (since it will be overwritten with "Indexing Stopped")
-		m_sumPan->EnableEditing(true);//disable the parameter panel
 		return;
 	}
 
@@ -845,6 +883,7 @@ void IndexingFrame::startIdx() {
 	}
 
 	// Keep the RGB storage stable until the last worker has stopped.
+	if(psymDialog) psymDialog->Close();
 	imPaint = imOrig.Copy();
 	auto* pixels = reinterpret_cast<char*>(imPaint.GetData());
 	startWorker(Activity::Index, [this, settings = nml, pixels] {
@@ -861,6 +900,8 @@ void IndexingFrame::startIdx() {
 		options.interval = std::chrono::milliseconds(250);
 		options.stop = &stopRequested;
 		emsphinx::ebsd::IndexingData<double> scan(settings, pixels, &previewMutex, options);
+		const auto warning = emsphinx::ebsd::pseudosymmetryWarning(settings, scan.phases, scan.risks);
+		if(!warning.empty()) post(IdxPseudosymmetry, wxString::FromUTF8(warning).Trim());
 		options.progress = [&](const emsphinx::ebsd::IndexingProgress& progress) {
 			std::ostringstream text;
 			Timer::Timer::PrintSeconds(progress.seconds, text);

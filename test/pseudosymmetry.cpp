@@ -1,0 +1,296 @@
+// Check that pseudosymmetric rotations are found, completed and used by both search paths.
+#include "portability/runtime.hpp"
+#include "idx/indexer.hpp"
+#include "idx/pseudosymmetry.hpp"
+#include "modality/ebsd/pseudosymmetry.hpp"
+
+#include <iostream>
+#include <random>
+
+using Quat = xtal::Quat<double>;
+using Complex = std::complex<double>;
+using emsphinx::BackProjector;
+using emsphinx::ImageProcessor;
+using emsphinx::Indexer;
+using emsphinx::MasterSpectra;
+using emsphinx::Result;
+using emsphinx::pseudosymmetryVariants;
+using emsphinx::strongestPseudosymmetry;
+namespace sphere = emsphinx::sphere;
+namespace square = emsphinx::square;
+
+namespace {
+
+void require(bool condition, const char* message) {
+	if(!condition) throw std::runtime_error(message);
+}
+
+const double root = std::sqrt(0.5);
+const Quat cube(0.5, 0.5, 0.5, 0.5);//120 degrees about [111]
+
+void testWarning(const std::string& file) {
+	using emsphinx::ebsd::pseudosymmetryWarning;
+	emsphinx::ebsd::Namelist nml;
+	nml.masterFiles = {"input/crystal.sht"};
+	std::vector<MasterSpectra<double>> phases;
+	phases.emplace_back(file);
+	auto phase = phases.front().phase();
+	phase.name.clear();
+	phases.front().setPhase(phase);
+	const emsphinx::Pseudosymmetry<double> low{0.699, cube}, high{0.7, cube};
+	require(pseudosymmetryWarning(nml, phases, {}).empty(), "warned with psymfile set");
+	require(pseudosymmetryWarning(nml, phases, {low}).empty(), "warned below the threshold");
+	const std::string warning =
+		"pseudosymmetry warning: crystal.sht has a pseudosymmetric rotation of 120 degrees about [1, 1, 1] (Cartesian).\n"
+		"Normalized autocorrelation: 0.70 (warning threshold: 0.70). Patterns may be misindexed by this rotation.\n";
+	const std::string block = warning +
+		"\nTo test pseudosymmetric orientations during indexing, save the following as pseudosymmetry.txt:\n"
+		"qu\n1\n0.500000 0.500000 0.500000 0.500000\n\n";
+	require(pseudosymmetryWarning(nml, phases, {high}, "dir\\scan.nml") ==
+	        block + "and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "command line warning changed");
+	require(pseudosymmetryWarning(nml, phases, {high}) ==
+	        block + "and select it as psymfile under Input Files.\n\n", "wrong desktop instructions");
+	nml.masterFiles.push_back("second.sht");
+	phases.emplace_back(file);
+	require(pseudosymmetryWarning(nml, phases, {high, low}) ==
+	        warning + "Pseudosymmetric orientations can only be tested in single-phase scans (psymfile).\n\n",
+	        "offered a rotation file in a multi-phase scan with one warning");
+}
+
+double nearest(const Quat& q, const xtal::PointGroup& group) {
+	return emsphinx::detail::nearestTurn(q, reinterpret_cast<const Quat*>(group.rotOps<double>()), group.numRotOps());
+}
+
+void testDistinctRanks() {
+	struct Ranking : Indexer<double> { using Indexer<double>::insertVariant; };
+	const xtal::PointGroup group("4/mmm");
+	const Quat first = Quat(1, 2, 3, 4).normalize();
+	const Quat second = first * cube;
+	const Quat equivalent = second * Quat(root, 0, 0, root);
+	Result<double> ranks[3];
+	std::fill_n(ranks, 3, Result<double>{0, 0, -1, {}});
+	auto add = [&](const Quat& q, double score) {
+		Result<double> match{score, 0, 0, {}};
+		xtal::qu2zyz(q.data(), match.qu);
+		Ranking::insertVariant(ranks, 3, match, group, 0.016);
+	};
+	add(first, 0.8);
+	add(second, 0.7);
+	add(-equivalent, 0.6);
+	require(ranks[1].corr == 0.7 && ranks[2].phase == -1, "kept a lower-scoring equivalent");
+	add(first * cube.conj(), 0.5);
+	add(equivalent, 0.9);
+	require(ranks[0].corr == 0.9 && ranks[1].corr == 0.8 && ranks[2].corr == 0.5, "replacing a duplicate displaced a distinct match");
+	add(first * Quat(std::cos(0.001), 0, 0, std::sin(0.001)), 0.9);
+	require(ranks[1].corr == 0.9, "lost a real tie between distinct orientations");
+}
+
+void testVariants() {
+	auto count = [](const char* group, const Quat& turn) {
+		return pseudosymmetryVariants(std::vector<Quat>{turn}, xtal::PointGroup(group)).size();
+	};
+	require(count("4/mmm", cube) == 2, "a tetragonal crystal has two cubic pseudosymmetries");
+	require(count("-42m", cube) == 2, "wrong rotations without inversion symmetry");
+	require(count("mmm", Quat(std::sqrt(0.75), 0, 0, 0.5)) == 2, "60 and -60 degrees are different here");
+	require(count("-3m1", Quat(std::sqrt(0.75), 0, 0, 0.5)) == 1, "60 and -60 degrees are equivalent here");
+	require(count("m3m", cube) == 0 && count("m3m", Quat(1, 0, 0, 0)) == 0, "kept a symmetry of the crystal");
+
+	// The direction, sign, length and choice of equivalent turn must not matter.
+	const xtal::PointGroup group("4/mmm");
+	const auto expected = pseudosymmetryVariants(std::vector<Quat>{cube}, group);
+	for(const Quat& q : {cube.conj(), -cube, cube * 3.0, Quat(root, 0, 0, root) * cube, Quat(root, root, 0, 0)}) {
+		const auto found = pseudosymmetryVariants(std::vector<Quat>{q, cube}, group);
+		require(found.size() == expected.size(), "equivalent turns were counted twice");
+		const auto alone = pseudosymmetryVariants(std::vector<Quat>{q}, group);
+		require(alone.size() == expected.size(), "an equivalent turn gave other rotations");
+		for(const Quat& v : expected) {
+			require(std::any_of(alone.begin(), alone.end(), [&](const Quat& k) { return nearest(k.conj() * v, group) < 0.01; }),
+			        "an equivalent turn missed a rotation");
+		}
+	}
+	bool failed = false;
+	try { pseudosymmetryVariants(std::vector<Quat>{Quat(0, 0, 0, 0)}, group); } catch(const std::runtime_error&) { failed = true; }
+	require(failed, "accepted an empty rotation");
+}
+
+// Nickel with a slight tetragonal distortion. Its cubic rotations become pseudosymmetric.
+MasterSpectra<double> distortedNickel(const std::string& file, uint16_t bw, double strength) {
+	MasterSpectra<double> master(file);
+	master.resize(bw);
+	master.removeDC();
+	auto phase = master.phase();
+	phase.pg = xtal::PointGroup("4/mmm");
+	master.setPhase(phase);
+	double power = 0;
+	for(size_t i = 0; i < size_t(bw) * bw; ++i) power += std::norm(master.data()[i]);
+	master.data()[2] += strength * std::sqrt(power);//l = 2, m = 0: no cubic pattern has this term
+	return master;
+}
+
+void testSimilarity(const std::string& file) {
+	const auto cubic = strongestPseudosymmetry(MasterSpectra<double>(file));
+	require(cubic.similarity > 0 && cubic.similarity < 0.3, "nickel has no strong pseudosymmetry");
+	const auto exact = strongestPseudosymmetry(distortedNickel(file, 88, 0));
+	require(exact.similarity > 0.98 && exact.similarity <= 1.0001, "missed a cubic symmetry");
+	const auto distorted = strongestPseudosymmetry(distortedNickel(file, 88, 0.3));
+	require(distorted.similarity < exact.similarity - 0.02, "similarity ignored a distortion");
+	for(const auto& look : {exact, distorted}) {
+		require(nearest(look.turn, xtal::PointGroup("m3m")) < 1 && nearest(look.turn, xtal::PointGroup("4/mmm")) > 45, "wrong rotation");
+	}
+	// Polar directions are swapped by the Laue class, which must not count.
+	auto master = distortedNickel(file, 88, 0.3);
+	auto phase = master.phase();
+	phase.pg = xtal::PointGroup("4mm");
+	master.setPhase(phase);
+	require(nearest(strongestPseudosymmetry(master).turn, xtal::PointGroup("4/mmm")) > 45, "reported a polar pseudosymmetry");
+}
+
+struct Input : ImageProcessor<double> {
+	size_t size;
+	explicit Input(size_t n) : size(n) {}
+	size_t numPix() const override { return size; }
+	void process(const float* p, double* out) override { std::copy_n(p, size, out); }
+	void process(const uint8_t*, double*) override { throw std::logic_error("expected floats"); }
+	void process(const uint16_t*, double*) override { throw std::logic_error("expected floats"); }
+	std::unique_ptr<ImageProcessor<double>> clone() const override { return std::make_unique<Input>(*this); }
+};
+
+struct Projection : BackProjector<double> {
+	size_t size;
+	explicit Projection(size_t n) : size(n) {}
+	double unproject(double* p, double* out, double* iq) override {
+		std::copy_n(p, size, out);
+		*iq = 1;
+		return 1;
+	}
+	std::unique_ptr<BackProjector<double>> clone() const override { return std::make_unique<Projection>(*this); }
+};
+
+// Index rotated copies of the distorted master, seen through a window that
+// covers part of the sphere, and compare them with the known orientations.
+void testIndexing(const std::string& file, bool gpu) {
+	const uint16_t bw = 53;
+	const auto master = distortedNickel(file, bw, 0.12);
+	const auto group = master.pointGroup();
+	const size_t dim = bw + 2;
+	square::DiscreteSHT<double> sht(dim, bw, square::Layout::Legendre);
+	std::vector<double> sphere(dim * dim * 2), window(dim * dim * 2, 0);
+	std::fill_n(window.begin(), dim * dim, 1.0);
+	std::vector<Complex> squared(size_t(bw) * bw), mask(size_t(bw) * bw), turned(size_t(bw) * bw);
+	sht.synthesize(master.data(), sphere.data());
+	for(double& v : sphere) v *= v;
+	sht.analyze(sphere.data(), squared.data());
+	sht.analyze(window.data(), mask.data());
+	std::vector<std::unique_ptr<sphere::PhaseCorrelator<double>>> phases;
+	phases.push_back(std::make_unique<sphere::NormalizedCorrelator<double>>(
+		bw, master.data(), squared.data(), master.mirror(), master.nFold(), mask.data()));
+	Indexer<double> plain(bw, std::make_unique<Input>(sphere.size()), std::make_unique<Projection>(sphere.size()), phases);
+
+	constexpr size_t count = 200;
+	std::mt19937_64 random(7);
+	std::normal_distribution<double> normal;
+	std::vector<Quat> truth;
+	std::vector<float> patterns;
+	for(size_t i = 0; i < count; ++i) {
+		const Quat q = Quat(normal(random), normal(random), normal(random), normal(random)).normalize();
+		double eu[3];
+		xtal::qu2zyz(q.data(), eu);
+		emsphinx::wigner::rotateHarmonics<double>(bw, master.data(), turned.data(), eu);
+		sht.synthesize(turned.data(), sphere.data());
+		for(size_t j = 0; j < sphere.size(); ++j) patterns.push_back(float(sphere[j] * window[j]));
+		truth.push_back(q);
+	}
+
+	// The same fixed rotation relates every result to its known orientation.
+	// Take it from the first pattern that agrees with most of the others.
+	auto wrong = [&](const std::vector<Result<double>>& results, size_t ranks) {
+		auto orientation = [&](size_t i) { return Quat(results[i*ranks].qu[0], results[i*ranks].qu[1], results[i*ranks].qu[2], results[i*ranks].qu[3]).conj(); };
+		size_t best = count;
+		const auto* ops = reinterpret_cast<const Quat*>(group.rotOps<double>());
+		for(size_t i = 0; i < 10; ++i) {
+			for(size_t s = 0; s < group.numRotOps(); ++s) {
+				const Quat frame = orientation(i) * ops[s] * truth[i].conj();
+				size_t misses = 0;
+				for(size_t j = 0; j < count; ++j) misses += nearest((frame * truth[j]).conj() * orientation(j), group) > 2;
+				best = std::min(best, misses);
+			}
+		}
+		return best;
+	};
+	auto index = [&](Indexer<double>& indexer, bool refine) {
+		const size_t ranks = 1 + indexer.pSym.front().size();
+		std::vector<Result<double>> results(count * ranks);
+		for(size_t i = 0; i < count; ++i) indexer.indexImage(patterns.data() + i * sphere.size(), results.data() + i * ranks, ranks, refine);
+		return results;
+	};
+	const size_t before = wrong(index(plain, true), 1);
+	std::cout << "wrong of " << count << " without a check: " << before << '\n';
+	require(before > count / 20 && before < count * 2 / 3, "the test patterns do not cause wrong picks");
+
+	plain.pSymGroups.front() = group;
+	std::vector<std::vector<Result<double>>> all;
+	for(const Quat& turn : {cube, cube.conj()}) {
+		plain.pSym.front() = pseudosymmetryVariants(std::vector<Quat>{turn}, group);
+		const auto indexer = plain.clone();//workers must inherit the rotations
+		require(indexer->pSym.front().size() == 2, "a copied indexer lost its rotations");
+		for(bool refine : {true, false}) all.push_back(index(*indexer, refine));
+		const size_t after = wrong(all.back(), 3);
+		std::cout << "wrong with a check: " << after << '\n';
+		require(after == 0, "a pseudosymmetric orientation was kept");
+		for(bool refine : {true, false}) {
+			std::vector<Result<double>> batch(count * 3, {0, 0, -1, {}});
+			require(indexer->tryIndexBatch(patterns.data(), count, batch.data(), 3, refine) == gpu, "wrong use of the grouped search");
+			if(gpu) all.push_back(std::move(batch));
+		}
+	}
+	for(const auto& results : all) {
+		require(wrong(results, 3) == 0, "a search path kept a pseudosymmetric orientation");
+		for(size_t i = 0; i < count; ++i) {
+			const auto* r = &results[i*3];
+			require(r[0].corr >= r[1].corr && r[1].corr >= r[2].corr, "matches are out of order");
+			require(r[0].phase == 0 && r[1].phase == 0 && r[2].phase == 0, "a pseudosymmetric orientation is missing");
+			for(size_t j = 0; j < 3; ++j) require(std::abs(r[j].corr - all.front()[i*3+j].corr) < 1e-6, "search paths disagree");
+		}
+	}
+
+	// Starts 1.12 degrees away can refine back to the original peak. Include
+	// the true alternatives too, so a duplicate cannot hide the runner-up.
+	const double half = 0.56 * std::acos(-1.0) / 180;
+	const Quat smallTurn(std::cos(half), 0, 0, std::sin(half));
+	plain.pSym.front() = pseudosymmetryVariants(std::vector<Quat>{smallTurn, cube}, group);
+	const auto worker = plain.clone();
+	const size_t ranks = 1 + worker->pSym.front().size();
+	const size_t sample = 12;
+	std::vector<Result<double>> results(sample * ranks, {0, 0, -1, {}});
+	if(!worker->tryIndexBatch(patterns.data(), sample, results.data(), ranks, false)) {
+		require(!gpu, "duplicate check missed the grouped search");
+		for(size_t i = 0; i < sample; ++i)
+			worker->indexImage(patterns.data() + i * sphere.size(), results.data() + i * ranks, ranks, false);
+	}
+	size_t merged = 0;
+	for(size_t i = 0; i < sample; ++i) {
+		const auto* row = &results[i * ranks];
+		if(row[ranks-1].phase == -1) ++merged;
+		require(row[1].phase == 0, "lost the distinct runner-up");
+		require(std::abs(row[1].corr - all.front()[3*i+1].corr) < 1e-6, "a duplicate replaced the runner-up");
+	}
+	require(merged != 0, "no converged duplicates were merged");
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+	try {
+		if(argc != 3) throw std::runtime_error("expected the nickel master pattern and whether to use the GPU");
+		const std::string nickel(argv[1]);
+		emsphinx::Runtime runtime(argc, argv);
+		testVariants();
+		testDistinctRanks();
+		testWarning(nickel);
+		testSimilarity(nickel);
+		testIndexing(nickel, argv[2] == std::string("1"));
+	} catch(const std::exception& error) {
+		std::cerr << error.what() << '\n';
+		return 1;
+	}
+}

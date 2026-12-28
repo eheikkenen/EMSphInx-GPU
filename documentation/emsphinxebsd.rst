@@ -94,6 +94,7 @@ Input Files
 patfile          file          EBSD patterns to index (*.up1,* .up2, *.ebsp, or* .h5)
 patdset          string        path to patterns within hdf5 file (ignored for other formats)
 masterfile       file list     spherical master pattern files to index against (.sht), first file is phase 0 in output, second file is phase 1, etc.
+psymfile         file          pseudosymmetric rotations to check (optional, single phase only), see `Pseudosymmetry`_
 ================ ============= =========================================
 
 Pattern Processing
@@ -187,7 +188,7 @@ Indexing Parameters
 |          |          |53, 63, 68, 74, 88, 95, 113, 120, 123, 158, 172, 203, 221 and 263.             |
 +----------+----------+-------------------------------------------------------------------------------+
 | normed   | boolean  |should normalized or unnormalized cross correlation be used for indexing -     |
-|          |          |normalization is slightly slower but is suggested when pseudo-symmetry is      |
+|          |          |normalization is slightly slower but is suggested when pseudosymmetry is       |
 |          |          |anticipated or to index against multiple phases                                |
 +----------+----------+-------------------------------------------------------------------------------+
 | refine   | boolean  |should newtons method refinement be used - slower but improves precision       |
@@ -483,11 +484,55 @@ areas and grain boundaries, and inspect changes in orientation and
 the number of unindexed pixels. The initial grid spacing is 360° / N.
 Newton refinement can locate peaks between grid points.
 
+Pseudosymmetry
+************************************
+
+Some master patterns nearly match themselves after a rotation that isn't a
+symmetry of the crystal. Their patterns can be indexed in the
+pseudosymmetric orientation by mistake. When you start indexing without
+a ``psymfile``, both the desktop app and ``IndexEBSD`` check each master
+pattern. They warn when the normalized autocorrelation for a
+pseudosymmetric rotation reaches 0.7 or more, where 1 is a true symmetry.
+Indexing continues while the warning is open.
+
+For a single phase, the warning includes the strongest rotation. In the
+desktop app, **Copy to Clipboard** copies the whole warning. Save just the
+rotation block in a text file. The first line is ``qu``, the second is the
+number of rotations and each remaining line is a quaternion ``w x y z`` in
+Cartesian crystal coordinates::
+
+    qu
+    1
+    0.5 0.5 0.5 0.5
+
+In the desktop app, select the file under **Input Files** in ``psymfile``
+and start indexing again. Use **Save As** to keep the setting in a
+namelist. Clear the field to resume automatic warnings. On the command
+line, set ``psymfile`` in the namelist to the file name relative to ``ipath``.
+
+One rotation is enough for each pseudosymmetry. The program adds the
+opposite rotation and the variants that follow from the crystal's symmetry.
+It ignores turns within 1° of a crystal symmetry, including the identity.
+If no usable rotations remain, indexing stops before writing any results.
+Supply a different rotation or clear ``psymfile`` to resume automatic warnings.
+After indexing a pattern it refines every candidate and keeps the best.
+This always uses refinement and works with one master pattern at a time.
+
+The output reserves an extra scan for each candidate. If several candidates
+refine to the same orientation within about 1% of a grid step, including
+crystal symmetry equivalents, only the highest score counts. Distinct
+matches are ranked by score. Unused ranks have phase 255.
+
+``Pseudosymmetry Margin`` in the first scan is the lead of the best match
+over the next distinct match. Zero means a tie. A missing runner-up or
+an unindexed pixel gives ``NaN``. Pixels with a small margin are ambiguous.
+An inaccurate pattern center can make the wrong candidate score higher.
+
 Normalization
 ************************************
 
 Using normalized spherical cross correlation is slightly slower but is
-suggested when pseudo-symmetry is anticipated or to index against
+suggested when pseudosymmetry is anticipated or to index against
 multiple phases.
 
 Refinement

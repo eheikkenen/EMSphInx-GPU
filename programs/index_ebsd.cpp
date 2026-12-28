@@ -42,6 +42,7 @@
 
 #include "util/timer.hpp"
 #include "modality/ebsd/idx.hpp"
+#include "modality/ebsd/pseudosymmetry.hpp"
 #include "portability/runtime.hpp"
 
 namespace {
@@ -82,7 +83,7 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 #else
 	std::cout << "\tFFT Backend          : FFTW\n";
 #endif
-	std::cout << "\tCPU refinement       : " << (!nml.refine ? "off" :
+	std::cout << "\tCPU refinement       : " << (!nml.refine && idxData.pseudosymmetric.empty() ? "off" :
 		emsphinx::runtimeOptions().tableRefine ? "reference table" : emsphinx::sphere::detail::refineName()) << '\n';
 	const bool mixed = idxData.usesMixedSht();
 	std::cout << "\tPattern SHT precision: " << (mixed ? "float" : "double") << '\n';
@@ -121,6 +122,7 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 	std::cout << "Indexing with\n";
 	std::cout << "\tBandwidth            : " << nml.bw << '\n';
 	std::cout << "\tSide Length          : " << idxData.gridSide << '\n';
+	if(!nml.pSymFile.empty()) std::cout << "\tPseudosymmetry       : " << idxData.pseudosymmetric.size() << " rotations from \"" << nml.pSymFile << "\"\n";
 	std::cout << "\tROI Mask             : " << ( !nml.roi.hasShape() ? "entire scan" : nml.roi.to_string() )<< '\n';
 	std::cout << "\tThread Count         : " << idxData.threadCount << '\n';
 	if(idxData.droppedThreads) {
@@ -132,6 +134,7 @@ void printSettings(const char* program, const Namelist& nml, const IndexingData<
 		std::cout << "\tWorker CPU mask      : 0x" << std::hex << idxData.workerMask << std::dec << '\n';
 	std::cout << "\tBatch Size           : " << idxData.batchSize << '\n';
 	std::cout << std::endl;
+
 }
 
 void printProgress(const emsphinx::ebsd::IndexingProgress& progress) {
@@ -213,6 +216,7 @@ int main(int argc, char* argv[]) {
 
 		IndexingData<double> scan(nml);
 		printSettings(argv[0], nml, scan);
+		std::cerr << emsphinx::ebsd::pseudosymmetryWarning(nml, scan.phases, scan.risks, path);
 		emsphinx::ebsd::RunOptions options;
 		options.progress = printProgress;
 		const auto result = scan.run(options);

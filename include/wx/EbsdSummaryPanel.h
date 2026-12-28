@@ -36,6 +36,7 @@
 #define _EBSD_SUM_H_
 
 #include <wx/propgrid/propgrid.h>
+#include <wx/msgdlg.h>
 #include <wx/sizer.h>
 #include <wx/statbox.h>
 #include <wx/panel.h>
@@ -156,12 +157,13 @@ class EbsdSummaryPanel : public ValidityPanel {
 			m_propNreg->SetValue(WXVARIANT(nrg ));
 		}
 
-		void setInputs(std::vector<std::string> mp, wxString pf, wxString aux) {
+		void setInputs(const std::vector<std::string>& mp, wxString pf, wxString aux, wxString psym) {
 			wxArrayString arr;
 			for(const std::string& str : mp) arr.Add(wxString::FromUTF8(str));
 			m_propMP     ->SetValue(WXVARIANT(arr));
 			m_propPatFile->SetValue(WXVARIANT(pf ));
 			m_propPatDset->SetValue(WXVARIANT(aux));
+			m_propPsym   ->SetValue(WXVARIANT(psym));
 		}
 
 		void setOutputs(wxString df, wxString vf, wxString ipf, wxString ci) {
@@ -181,8 +183,27 @@ class EbsdSummaryPanel : public ValidityPanel {
 			setPctr(nml.pctr[0], nml.pctr[1], nml.pctr[2], nml.ven);
 			setImPrc(nml.circRad, nml.gausBckg, nml.nRegions);
 			setTltDlt(nml.thetac, nml.delta);
-			setInputs(nml.masterFiles, wxString::FromUTF8(nml.patFile), wxString::FromUTF8(nml.patName));
+			setInputs(nml.masterFiles, wxString::FromUTF8(nml.patFile), wxString::FromUTF8(nml.patName), wxString::FromUTF8(nml.pSymFile));
 			setOutputs(wxString::FromUTF8(nml.dataFile), wxString::FromUTF8(nml.vendorFile), wxString::FromUTF8(nml.ipfName), wxString::FromUTF8(nml.qualName));
+			m_propGrid->ClearModifiedStatus();
+		}
+
+		// A menu shortcut can run while a property is still being edited.
+		bool applyEdits(emsphinx::ebsd::Namelist& nml) {
+			if(!m_propGrid->ClearSelection(true)) return false;
+			if(!m_propGrid->IsAnyModified()) return true;
+			auto edited = nml;
+			try {
+				if(updateNamelist(&edited)) {
+					edited.namelistFile.clear();
+					nml = std::move(edited);
+				}
+			} catch(const std::exception& error) {
+				wxMessageBox(wxString::FromUTF8(error.what()), "Invalid settings", wxOK | wxICON_ERROR, this);
+				return false;
+			}
+			m_propGrid->ClearModifiedStatus();
+			return true;
 		}
 
 		bool updateNamelist(emsphinx::ebsd::Namelist* nml) const {
@@ -237,6 +258,7 @@ class EbsdSummaryPanel : public ValidityPanel {
 			
 			vStr  = m_propPatFile->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->patFile) {chg = true; nml->patFile = vStr;}
 			vStr  = m_propPatDset->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->patName) {chg = true; nml->patName = vStr;}
+			vStr  = m_propPsym   ->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->pSymFile) {chg = true; nml->pSymFile = vStr;}
 
 			vStr = m_propDatafile->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->dataFile  ) {chg = true; nml->dataFile   = vStr;}
 			vStr = m_propVenFile ->DoGetValue().GetString().ToStdString(wxConvUTF8); if(vStr != nml->vendorFile) {chg = true; nml->vendorFile = vStr;}
@@ -300,7 +322,9 @@ EbsdSummaryPanel::EbsdSummaryPanel( wxWindow* parent, wxWindowID id, const wxPoi
 	m_propPatFile  = m_propGrid->AppendIn(m_propInData  , new wxFileProperty       ( wxT("patfile"            ), wxPG_LABEL      ) );
 	m_propPatDset  = m_propGrid->AppendIn(m_propInData  , new wxStringProperty     ( wxT("patdset"            ), wxPG_LABEL      ) );
 	m_propMP       = m_propGrid->AppendIn(m_propInData  , new wxArrayStringProperty( wxT("masterfile"         ), wxPG_LABEL      ) );
-	// m_propPsym     = m_propGrid->AppendIn(m_propInData  , new wxFileProperty       ( wxT("psymfile"           ), wxPG_LABEL      ) );
+	m_propPsym     = m_propGrid->AppendIn(m_propInData  , new wxFileProperty       ( wxT("psymfile"           ), wxPG_LABEL      ) );
+	// Editing just the basename leaves the directory in the value when cleared.
+	m_propPsym->SetAttribute(wxPG_FILE_SHOW_FULL_PATH, true);
 
 	//build pattern processing
 	m_patProc      = m_propGrid->Append  (                new wxPropertyCategory   ( wxT("Pattern Processing" ), wxPG_LABEL      ) );

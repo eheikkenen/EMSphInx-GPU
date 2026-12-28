@@ -44,6 +44,7 @@
 
 #include "idx/base.hpp"
 #include "idx/master.hpp"
+#include "idx/pseudosymmetry.hpp"
 #include "portability/options.hpp"
 #include "sht/square_sht.hpp"
 #include "sht/sht_xcorr.hpp"
@@ -91,7 +92,8 @@ namespace emsphinx {
 		const size_t                                                    dim ;//side length of square legendre grid for spherical harmonic transformer
 		const std::array<Real, 4>                                       quNp;//quaternion to rotate detector such that is centered around the north pole (correction in orientation is then required)
 		Real                                                            sum2;//sumsq of the back projected image in sph (integral over the window of sph^2 * dOmega)
-		std::vector <std::vector< xtal::Quat<Real> > >                  pSym;//psuedosymmetric orientations to check for each phase	
+		std::vector <std::vector< xtal::Quat<Real> > >                  pSym;//pseudosymmetric rotations to check for each phase (all distinct variants, see pseudosymmetry.hpp)
+		std::vector<xtal::PointGroup> pSymGroups;//proper crystal rotations for comparing refined matches
 		
 		//per-worker scratch buffers
 		std::vector<Result<Real>> batchResults;
@@ -132,6 +134,7 @@ namespace emsphinx {
 		//@param    ref: true/false to use newton's method refinement/triquadratic interpolation
 		//@template Pix: pixel type of image (will be cast to Real)
 		//@note        : multiple results can be written (currently there is an additional result per psuedosymmetric orientation to check)
+		//@note        : phases with pseudosymmetric rotations are always refined
 		template <typename Pix>
 		void indexImage(Pix* pat, Result<Real>*const res, const size_t n, const bool ref);
 
@@ -177,6 +180,45 @@ namespace emsphinx {
 				if(pos == results + n) return;
 				std::move_backward(pos, results + n - 1, results + n);
 				*pos = match;
+			}
+
+			// Distinct starts can converge on the same peak. Compare crystal-to-sample
+			// rotations modulo the crystal's proper rotations, at the angular precision
+			// of refinement (about 1% of a grid step). Keep the higher score.
+			static void insertVariant(Result<Real>* results, size_t n, const Result<Real>& match,
+			                          const xtal::PointGroup& group, Real toleranceDegrees) {
+				if(!n || !(match < results[n - 1])) return;
+				const auto* ops = reinterpret_cast<const xtal::Quat<Real>*>(group.rotOps<Real>());
+				xtal::Quat<Real> candidate, previous;
+				xtal::zyz2qu(match.qu, candidate.data());
+				for(size_t i = 0; i < n && results[i].phase >= 0; ++i) {
+					if(results[i].phase != match.phase) continue;
+					xtal::zyz2qu(results[i].qu, previous.data());
+					if(detail::nearestTurn(previous.conj() * candidate, ops, group.numRotOps()) > toleranceDegrees) continue;
+					if(!(match < results[i])) return;
+					n = i + 1; // Replace the duplicate without displacing any lower distinct matches.
+					break;
+				}
+				insertMatch(results, n, match);
+			}
+
+			//@brief        : refine the pseudosymmetric orientations of a match and rank them along with it
+			//@param results: matches of the pattern so far, best first
+			//@param n      : number of matches to keep
+			//@param match  : refined match (with ZYZ euler angle stored in qu[0,1,2])
+			//@param gln    : spectra of the pattern
+			void checkPseudosymmetry(Result<Real>* results, size_t n, const Result<Real>& match, std::complex<Real> const * gln) {
+				if(pSym[match.phase].empty()) return;
+				xtal::Quat<Real> found;
+				xtal::zyz2qu(match.qu, found.data());//rotates from the crystal to the sample
+				for(const xtal::Quat<Real>& turn : pSym[match.phase]) {
+					Real eu[3];
+					const xtal::Quat<Real> start = found * turn;//turn the crystal, then orient it
+					xtal::qu2zyz(start.data(), eu);
+					Result<Real> r = refine(match.phase, gln, eu);
+					r.iq = match.iq;
+					insertVariant(results, n, r, pSymGroups[match.phase], Real(0.01) * 180 / mBw);
+				}
 			}
 
 			void toSampleFrame(Result<Real>* results, size_t n) const {
@@ -262,7 +304,13 @@ namespace emsphinx {
 #endif
 		if(!source && !usesMixedSht()) sht.cacheLegendre();
 		stageStats.enabled = options.profileStages;
-		pSym.resize(corrs.size());
+		if(source) {
+			pSym = source->pSym;
+			pSymGroups = source->pSymGroups;
+		} else {
+			pSym.resize(corrs.size());
+			pSymGroups.resize(corrs.size());
+		}
 		xc.reserve(corrs.size());
 		for(const auto& ptr : corrs) xc.push_back(ptr->clone());
 	}
@@ -310,32 +358,15 @@ namespace emsphinx {
 		const Real iq = computeHarmonics(pat);//do image processing, back project to sphere, and compute spherical harmonic transform
 
 		//loop over phases
-		xtal::Quat<Real> q0;
-		Real eu[3];
 		for(size_t p = 0; p < pSym.size(); p++) {
 			//compute cross correlation with phase
-			Result<Real> r = correlate(p, gln.data(), ref);
+			//refine the match if pseudosymmetry is checked, so that all orientations compete on equal terms
+			Result<Real> r = correlate(p, gln.data(), ref || !pSym[p].empty());
 			r.iq = iq;
 			r.phase = (int)p;
 
 			insertMatch(res, n, r);
-
-			//check pseudo symmetric misorientations
-			xtal::zyz2qu(r.qu, q0.data());//convert to quaternion
-			for(const xtal::Quat<Real>& q : pSym[p]) {
-				//compute psuedo-symmetric orientation (order may be wrong here)
-				//q0 is the quaternion to rotate from crystal -> sample
-				//psuedo sym is in crystal frame
-				//q may need to be conjugated depending on how they are input
-				xtal::Quat<Real> qp = q0 * q;//first apply psuedo symmetry (q) then registered orientation (q0)
-				xtal::qu2zyz(qp.data(), eu);//convert back to to euler angles
-
-				//do refinement
-				r = refine(p, gln.data(), eu);
-				r.iq = iq;
-
-				insertMatch(res, n, r);
-			}
+			checkPseudosymmetry(res, n, r, gln.data());
 		}
 
 		toSampleFrame(res, n);
@@ -344,15 +375,19 @@ namespace emsphinx {
 	template <typename Real>
 	template <typename Pix>
 	bool Indexer<Real>::tryIndexBatch(const Pix* images, size_t count, Result<Real>* results, size_t ranks, bool ref) {
+		if(pipelineFailed || xc.empty() || !count) return false;
+		// Only single-phase scans can check pseudosymmetry, which adds a result per rotation.
+		const auto& pseudosymmetric = pSym.front();
+		if(ranks != xc.size() + (xc.size() > 1 ? 1 : pseudosymmetric.size())) return false;
+		ref = ref || !pseudosymmetric.empty();
 		if(!ref && !accelerator::supportsScalar<Real>) return false;
-		if(pipelineFailed || xc.empty() || !count || ranks != xc.size() + (xc.size() > 1)) return false;
 		// All phases use the same spectra. Choose a width that fits every
 		// phase, and fall back as a group if any needs individual indexing.
 		size_t width = count;
 		batchPhases.clear();
 		for(size_t p = 0; p < xc.size(); ++p) {
 			auto* phase = dynamic_cast<sphere::NormalizedCorrelator<Real>*>(xc[p].get());
-			if(!phase || !pSym[p].empty()) return false;
+			if(!phase || (p && !pSym[p].empty())) return false;
 			width = std::min(width, size_t(phase->batchWidth()));
 			if(!width) return false;
 			batchPhases.push_back(phase);
@@ -384,6 +419,7 @@ namespace emsphinx {
 					}
 					row[p] = Result<Real>{0, 0, -1, {}};
 					insertMatch(row, p + 1, match);
+					checkPseudosymmetry(row, ranks, match, spectra[slot].data() + j * stride);
 				}
 				toSampleFrame(row, ranks);
 			}
