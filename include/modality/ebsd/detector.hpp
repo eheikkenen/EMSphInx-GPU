@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <memory>
 #include <array>
+#include <string>
 
 #include "H5Cpp.h"
 
@@ -117,6 +118,17 @@ namespace emsphinx {
 			//@param zStar: bruker z^*
 			//@param note : camera and pixel size need to be set first
 			void patternCenterBruker(const Real xStar, const Real yStar, const Real zStar);
+
+			//@brief       : set pattern center in the convention of a vendor
+			//@param vendor: "EMsoft", "EDAX" (or "tsl"), "Oxford" or "Bruker"
+			//@param pctr  : the three parameters of the pattern center
+			//@param note  : camera and pixel size need to be set first
+			void setPatternCenter(const std::string& vendor, double const * const pctr);
+
+			//@brief       : get pattern center in the convention of a vendor
+			//@param vendor: "EMsoft", "EDAX" (or "tsl"), "Oxford" or "Bruker"
+			//@return      : the three parameters of the pattern center
+			std::array<double, 3> getPatternCenter(const std::string& vendor) const;
 
 			//@brief      : build a detector using electron channeling pattern parameters
 			//@param dim  : size (sidelength) of ECP in pixels
@@ -217,6 +229,11 @@ namespace emsphinx {
 			//@return   : sqrt(integral of pat^2) (properly weighted on the sphere), 0 if sum == false
 			Real unproject(Real * const pat, Real * const sph, Real * const iq = NULL);
 
+			//@brief    : compute the norm of a spherical function within the detector window, without its mean
+			//@param sph: function on the square legendre grid
+			//@return   : sqrt(integral of (sph - mean)^2) over the window
+			Real windowNorm(Real const * const sph) const;
+
 			//@brief : get a copy of the stored back projector
 			//@return: unique pointer to copy of current projector
 			std::unique_ptr<emsphinx::BackProjector<Real> > clone() const {return std::unique_ptr<BackProjector>(new BackProjector(*this));}
@@ -311,6 +328,36 @@ namespace emsphinx {
 			cX = (xStar - Real(0.5)) * w;
 			cY = (Real(0.5) - yStar) * h;
 			sDst = zStar * h * pX;
+		}
+
+		//@brief       : set pattern center in the convention of a vendor
+		//@param vendor: "EMsoft", "EDAX" (or "tsl"), "Oxford" or "Bruker"
+		//@param pctr  : the three parameters of the pattern center
+		//@param note  : camera and pixel size need to be set first
+		template <typename Real>
+		void Geometry<Real>::setPatternCenter(const std::string& vendor, double const * const pctr) {
+			if("EMsoft" == vendor) {
+				patternCenter      (pctr[0], pctr[1], pctr[2]);
+			} else if("EDAX" == vendor || "tsl" == vendor) {
+				patternCenterTSL   (pctr[0], pctr[1], pctr[2]);
+			} else if("Oxford" == vendor) {
+				patternCenterOxford(pctr[0], pctr[1], pctr[2]);
+			} else if("Bruker" == vendor) {
+				patternCenterBruker(pctr[0], pctr[1], pctr[2]);
+			} else throw std::runtime_error("unknown vendor for pattern center `" + vendor + "'");
+		}
+
+		//@brief       : get pattern center in the convention of a vendor
+		//@param vendor: "EMsoft", "EDAX" (or "tsl"), "Oxford" or "Bruker"
+		//@return      : the three parameters of the pattern center
+		template <typename Real>
+		std::array<double, 3> Geometry<Real>::getPatternCenter(const std::string& vendor) const {
+			if("EMsoft" == vendor) return {cX, cY, sDst};
+			const double x = cX / w + 0.5;
+			if("EDAX" == vendor || "tsl" == vendor) return {x, (cY + h / 2.0) / w, sDst / (w * pX)};
+			if("Oxford" == vendor) return {x, 0.5 + cY / h, sDst / (w * pX)};
+			if("Bruker" == vendor) return {x, 0.5 - cY / h, sDst / (h * pX)};
+			throw std::runtime_error("unknown vendor for pattern center `" + vendor + "'");
 		}
 
 		//@brief      : build a detector using electron channeling pattern parameters
@@ -748,7 +795,7 @@ namespace emsphinx {
 					Kokkos::View<Real*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> > hSph(sph, sphN);
 					Kokkos::deep_copy(hSph, sphere);
 
-					static const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
+					const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
 					return var;
 				}
 #endif
@@ -778,7 +825,7 @@ namespace emsphinx {
 				for(size_t i = 0; i < pLut->iPts.size(); i++) sph[pIpt[i].idx] = iVal[i];
 
 				//compute sum if needed
-				static const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
+				const Real var = std::sqrt(pLut->omgW / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));//standard deviation within window (since we normalized to 1)
 				return var;
 			}
 
@@ -789,6 +836,22 @@ namespace emsphinx {
 		template <typename Real>
 		void BackProjector<Real>::mask(Real * const sph) {
 			for(const image::BiPix<Real>& p: pLut->iPts) sph[p.idx] = 1;
+		}
+
+		//@brief    : compute the norm of a spherical function within the detector window, without its mean
+		//@param sph: function on the square legendre grid
+		//@return   : sqrt(integral of (sph - mean)^2) over the window
+		template <typename Real>
+		Real BackProjector<Real>::windowNorm(Real const * const sph) const {
+			const auto& pts = pLut->iPts;
+			Real mean = 0, sumSq = 0;
+			for(size_t i = 0; i < pts.size(); i++) mean += sph[pts[i].idx] * pLut->omeg[i];
+			mean /= pLut->omgW;
+			for(size_t i = 0; i < pts.size(); i++) {
+				const Real v = sph[pts[i].idx] - mean;
+				sumSq += v * v * pLut->omeg[i];
+			}
+			return std::sqrt(sumSq / pLut->omgS * emsphinx::Constants<Real>::pi * Real(4));
 		}
 	}//ebsd
 

@@ -267,6 +267,7 @@ See the [desktop guide](documentation/emsphinxebsd.rst) for the wizard,
 namelist fields and indexing workflow. Run a command-line tool without
 arguments to print its usage. `MasterXcorr` predicts pseudosymmetry, and
 `IndexEBSD` warns about it and can [check for it](documentation/emsphinxebsd.rst#pseudosymmetry).
+`IndexEBSD --fit input.nml` [fits the pattern center](documentation/emsphinxebsd.rst#camera-calibration).
 The [packaging guide](documentation/packaging.md) covers versioned desktop
 builds, the six-pattern example and the bundled [EBSD master patterns](https://github.com/EMsoft-org/SHTdatabase).
 In the wizard, choose **Load bundled** on the Master Pattern Selection page

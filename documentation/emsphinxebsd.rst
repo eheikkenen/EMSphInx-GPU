@@ -127,6 +127,21 @@ Detector width is the number of columns in a pattern times ``delta``.
 See the `EMsoft tutorial paper`_ for pattern center calibration and the
 `EMsoft EBSD forward model paper`_ for the camera geometry.
 
+``IndexEBSD --fit input.nml`` fits the pattern center to 512 patterns, spread
+evenly over the scan or the area selected by ``roimask``. It prints the
+``pctr`` line to use and doesn't change any files. The score it maximizes is
+normalized by the patterns inside the detector window, so it differs from
+the scores in the output of a scan.
+
+-  The fit starts from ``pctr`` and looks up to about 15% of the detector
+   distance away. ``delta`` and ``thetac`` aren't fitted, so they must be right.
+-  List every phase of the scan in ``masterfile``. Patterns of a missing
+   phase match the wrong master pattern and can give a wrong pattern center.
+-  The fit uses the scan's own settings, but at least bandwidth 113. Lower
+   bandwidths don't locate the pattern center as well.
+-  The standard errors don't include errors in the camera tilt or the
+   master pattern.
+
 .. _EMsoft tutorial paper: https://doi.org/10.1184/R1/7792505
 .. _EMsoft EBSD forward model paper: https://doi.org/10.1017/S1431927613001840
 

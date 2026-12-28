@@ -92,6 +92,12 @@ namespace emsphinx {
 				//@note     : implementations should be thread safe (only for other extract calls)
 				virtual std::vector<size_t> extract(char * const out, const size_t cnt) const = 0;
 
+				//@brief    : read a single pattern without reading the ones before it
+				//@param out: location to write
+				//@param i  : index of the pattern
+				//@note     : don't mix this with extract, they can share one position in the file
+				virtual void read(char * const out, const size_t i) const = 0;
+
 				//@brief     : get pattern info from a file without reading entire thing
 				//@param name: file name to get info from
 				//@param w   : location to write width  (-1 if the file have width  information)
@@ -152,6 +158,12 @@ namespace emsphinx {
 					next += count;
 					return indices;
 				}
+
+				void read(char* out, size_t i) const final {
+					std::lock_guard<std::mutex> lock(mut);
+					if(i >= num) throw std::runtime_error("pattern index out of range");
+					readBatch(out, i, 1);
+				}
 		};
 
 		class BufferedPatternFile : public SequentialPatternFile {
@@ -170,15 +182,20 @@ namespace emsphinx {
 				char* data() {return buffer.data();}
 		};
 
-		// Raw and UP files are read in order from an owned stream.
+		// Raw and UP files are read from an owned stream, usually in order.
 		class IfStreamedPatternFile : public SequentialPatternFile {
 			mutable std::ifstream input;
+			mutable size_t position = 0;//pattern at the current position of the stream
+			std::streamoff begin = 0;//start of the first pattern
 
-			void readBatch(char* out, size_t, size_t count) const override {
+			void readBatch(char* out, size_t first, size_t count) const override {
 				const size_t bytes = count * imBytes();
+				if(first != position && !input.seekg(begin + std::streamoff(first) * std::streamoff(imBytes())))
+					throw std::runtime_error("cannot find a pattern in the file");
 				if(bytes > std::numeric_limits<std::streamsize>::max() ||
 				   !input.read(out, static_cast<std::streamsize>(bytes)))
 					throw std::runtime_error("incomplete pattern data");
+				position = first + count;
 			}
 
 			public:
@@ -188,6 +205,7 @@ namespace emsphinx {
 					const std::streamoff length = input.tellg();
 					if(offset < 0 || length < offset || !input.seekg(offset))
 						throw std::runtime_error("cannot read pattern data from " + name);
+					begin = offset;
 					num = (length - offset) / imBytes();
 					flp = flip;
 				}
@@ -235,6 +253,8 @@ namespace emsphinx {
 			mutable std::ifstream                       ifs;//underlying file
 			        std::vector<size_t>                 idx;//order of patterns in file (usually close to 0,1,2,3,... but not always)
 			mutable std::vector<size_t>::const_iterator nxt;//next pattern to extract
+			std::streamoff                              begin = 0;//start of the first pattern in the file
+			std::streamoff                              block = 0;//bytes from one pattern to the next
 
 			public:
 				//@brief     : open an oxford pattern file and get order
@@ -254,6 +274,16 @@ namespace emsphinx {
 				//@return   : vector of the indices of each pattern extracted (e.g. {0,2,1,3} for the first 4 patterns but out of order)
 				//@note     : implementations should be thread safe (only for other extract calls)
 				std::vector<size_t> extract(char * const out, const size_t cnt) const override {return extract(out, cnt, NULL, NULL);}
+
+				void read(char * const out, const size_t i) const override {
+					{
+						std::lock_guard<std::mutex> lock(mut);
+						nxt = std::find(idx.cbegin(), idx.cend(), i);
+						if(nxt == idx.cend()) throw std::runtime_error("pattern index out of range");
+						if(!ifs.seekg(begin + (nxt - idx.cbegin()) * block)) throw std::runtime_error("cannot find a pattern in the file");
+					}
+					extract(out, 1);
+				}
 
 				//@brief    : extract the next batch of patterns into a buffer
 				//@param out: location to write
@@ -705,6 +735,8 @@ namespace emsphinx {
 			flp = false;
 
 			//move to first pattern
+			begin = offset;
+			block = blockBytes;
 			nxt = idx.cbegin();
 			ifs.seekg(offset);
 		}

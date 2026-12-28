@@ -155,9 +155,10 @@ namespace emsphinx {
 			//@brief: write the original namelist and provenance to an open file
 			void writeFileHeader(H5::H5File& file) const;
 
-			//@brief: sanity check some basic values
-			//@note : throws an exception if check fails
-			void sanityCheck() const;
+			//@brief        : sanity check some basic values
+			//@param outputs: true/false if the settings do/don't need an output file
+			//@note         : throws an exception if check fails
+			void sanityCheck(const bool outputs = true) const;
 		};
 
 	}//ebsd
@@ -628,7 +629,7 @@ namespace emsphinx {
 
 		//@brief: sanity check some basic values
 		//@note : throws an exception if check fails
-		void Namelist::sanityCheck() const {
+		void Namelist::sanityCheck(const bool outputs) const {
 			if(patFile.empty()) throw std::runtime_error("missing input pattern file");
 			if(masterFiles.empty()) throw std::runtime_error("no master pattern files");
 			for(const std::string& str : masterFiles) {
@@ -645,7 +646,7 @@ namespace emsphinx {
 			if(bw < 16 || bw > 512) throw std::runtime_error("unreasonable bandwidth (should be [16, 512])");
 			if(nThread < 0) throw std::runtime_error("negative thread count");
 			if(batchSize < 0) throw std::runtime_error("negative batch size");
-			if(dataFile.empty()) throw std::runtime_error("missing output data file");
+			if(outputs && dataFile.empty()) throw std::runtime_error("missing output data file");
 		}
 
 	}//ebsd
