@@ -57,17 +57,18 @@ void writePatterns() {
 	}
 }
 
-// Stored Euler angles (radians), normalized score and IQ from Linux FFTW
-// with double precision. These are regression values for synthetic input.
-// The fifth pattern used to stop at a score of 0.4310, short of its maximum.
+// Stored Euler angles (radians), normalized score and IQ from Windows FFTW
+// with double precision. These are regression values for synthetic input. The
+// bands don't belong to a crystal, so no orientation is the right one, and a
+// small change to the projection can lead to a completely different match.
 void writeIndexReference() {
 	const double expected[][5] = {
-		{1.0805311203,   2.44519114494,  1.11523663998,  0.405366510153, 0.735131263733},
-		{3.25696611404,  2.23938465118,  4.48912620544,  0.373178601265, 0.742178320885},
-		{0.472672492266, 2.43104815483,  3.40556931496,  0.362465649843, 0.748850822449},
-		{5.08637619019,  0.841411232948, 2.54415011406,  0.38266441226,  0.749007642269},
-		{5.15750646591,  0.8631477952,   0.868160068989, 0.44156396389,  0.74293833971},
-		{5.10226392746,  0.857069134712, 0.909335494041, 0.469543606043, 0.7307908535}
+		{3.65072870255,  1.05374550819, 4.78619194031, 0.409645318985, 0.735131263733},
+		{0.464485108852, 2.44128274918, 3.40046477318, 0.367460876703, 0.742178320885},
+		{0.474554926157, 2.42995905876, 3.39372181892, 0.353315114975, 0.748850822449},
+		{5.66708993912,  1.63923299313, 2.87447047234, 0.407497376204, 0.749007642269},
+		{6.23952865601,  2.06902289391, 3.88251519203, 0.4021294415,   0.74293833971},
+		{6.21917581558,  2.0492181778,  5.46936702728, 0.429655045271, 0.7307908535}
 	};
 	xtal::OrientationMap<double> scan(3, 2);
 	scan.phsList.resize(1);

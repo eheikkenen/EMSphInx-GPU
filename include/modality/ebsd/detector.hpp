@@ -153,6 +153,7 @@ namespace emsphinx {
 			//@param pix: [optional] location to store interpolation pixel
 			//@param flp: [optional] is the image to interpolate from flipped vertically
 			//@return   : true / false if the direction lies inside / outside the detector
+			//@note     : with pix, directions within half a pixel of the edge (or circular mask) are outside too
 			bool interpolatePixel(Real const * const n, image::BiPix<Real> * const pix = NULL, const bool flp = false) const;
 
 			//@brief  : get the sample direction the points toward the specified pixel
@@ -445,12 +446,19 @@ namespace emsphinx {
 			if(circ) {
 				const Real dX = (X - Real(0.5)) * w;//horizontal distance from center in pixels
 				const Real dY = (Y - Real(0.5)) * h;//vertical distance from center in pixels
-				const Real r = Real(std::min(w, h)) / 2;//radius of circular mask
+				Real r = Real(std::min(w, h)) / 2;//radius of circular mask
+				if(pix != NULL) r -= Real(0.5);//the same border as below, pixels across the edge of the mask don't hold a pattern
 				if(r * r < dX * dX + dY * dY) return false;
 			}
 
 			//if we made it this far we're in frame, compute relative contribution from neighboring pixels
-			if(pix != NULL) pix->bilinearCoeff(X, Y, w, h);
+			//pixel centers are half a pixel inside the edges of the detector, so there is nothing to interpolate in the outer half pixel
+			if(pix != NULL) {
+				const Real i = X * w - Real(0.5);//position relative to the center of the first pixel
+				const Real j = Y * h - Real(0.5);
+				if(i < 0 || j < 0 || i > w - 1 || j > h - 1) return false;
+				pix->bilinearCoeff(i / std::max<size_t>(w - 1, 1), j / std::max<size_t>(h - 1, 1), w, h);
+			}
 			return true;
 		}
 

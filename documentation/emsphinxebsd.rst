@@ -124,6 +124,11 @@ thetac    real      Camera elevation angle in degrees
 ========= ========= ========================================================
 
 Detector width is the number of columns in a pattern times ``delta``.
+Pattern centers are relative to the outer edges of the detector, and the
+center of the first pixel is half a pixel inside them, as in EMsoft. Older
+versions put the first pixel center on the edge, which stretched the patterns
+by about 1 to 3%. A pattern center that gave good results with an older
+version can be off by that much, so fit it again.
 See the `EMsoft tutorial paper`_ for pattern center calibration and the
 `EMsoft EBSD forward model paper`_ for the camera geometry.
 
