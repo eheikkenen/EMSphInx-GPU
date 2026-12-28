@@ -2,6 +2,7 @@
 #include "portability/runtime.hpp"
 #include "idx/indexer.hpp"
 #include "idx/pseudosymmetry.hpp"
+#include "modality/ebsd/pseudosymmetry.hpp"
 
 #include <iostream>
 #include <random>
@@ -26,6 +27,35 @@ void require(bool condition, const char* message) {
 
 const double root = std::sqrt(0.5);
 const Quat cube(0.5, 0.5, 0.5, 0.5);//120 degrees about [111]
+
+void testWarning(const std::string& file) {
+	using emsphinx::ebsd::pseudosymmetryWarning;
+	emsphinx::ebsd::Namelist nml;
+	nml.masterFiles = {"input/crystal.sht"};
+	std::vector<MasterSpectra<double>> phases;
+	phases.emplace_back(file);
+	auto phase = phases.front().phase();
+	phase.name.clear();
+	phases.front().setPhase(phase);
+	const emsphinx::Pseudosymmetry<double> low{0.699, cube}, high{0.7, cube};
+	require(pseudosymmetryWarning(nml, phases, {}).empty(), "warned with psymfile set");
+	require(pseudosymmetryWarning(nml, phases, {low}).empty(), "warned below the threshold");
+	const std::string warning =
+		"pseudosymmetry warning: crystal.sht has a pseudosymmetric rotation of 120 degrees about [1, 1, 1] (Cartesian).\n"
+		"Normalized autocorrelation: 0.70 (warning threshold: 0.70). Patterns may be misindexed by this rotation.\n";
+	const std::string block = warning +
+		"\nTo test pseudosymmetric orientations during indexing, save the following as pseudosymmetry.txt:\n"
+		"qu\n1\n0.500000 0.500000 0.500000 0.500000\n\n";
+	require(pseudosymmetryWarning(nml, phases, {high}, "dir\\scan.nml") ==
+	        block + "and set in scan.nml:\n psymfile = 'pseudosymmetry.txt',\n\n", "command line warning changed");
+	require(pseudosymmetryWarning(nml, phases, {high}) ==
+	        block + "and select it as psymfile under Input Files.\n\n", "wrong desktop instructions");
+	nml.masterFiles.push_back("second.sht");
+	phases.emplace_back(file);
+	require(pseudosymmetryWarning(nml, phases, {high, low}) ==
+	        warning + "Pseudosymmetric orientations can only be tested in single-phase scans (psymfile).\n\n",
+	        "offered a rotation file in a multi-phase scan with one warning");
+}
 
 double nearest(const Quat& q, const xtal::PointGroup& group) {
 	return emsphinx::detail::nearestTurn(q, reinterpret_cast<const Quat*>(group.rotOps<double>()), group.numRotOps());
@@ -207,6 +237,7 @@ int main(int argc, char* argv[]) {
 		const std::string nickel(argv[1]);
 		emsphinx::Runtime runtime(argc, argv);
 		testVariants();
+		testWarning(nickel);
 		testSimilarity(nickel);
 		testIndexing(nickel, argv[2] == std::string("1"));
 	} catch(const std::exception& error) {

@@ -489,19 +489,26 @@ Pseudosymmetry
 
 Some master patterns nearly match themselves after a rotation that isn't a
 symmetry of the crystal. Their patterns can be indexed in the
-pseudosymmetric orientation by mistake. ``IndexEBSD`` computes the
-autocorrelation of each master pattern at startup and warns when a
+pseudosymmetric orientation by mistake. When you start indexing without
+a ``psymfile``, both the desktop app and ``IndexEBSD`` check each master
+pattern. They warn when the normalized autocorrelation for a
 pseudosymmetric rotation reaches 0.7 or more, where 1 is a true symmetry.
+Indexing continues while the warning is open.
 
-To check pseudosymmetric orientations, list the rotations in a text file
-and give its name in the ``psymfile`` line of the namelist, relative to
-``ipath``. The warning prints both for the strongest rotation. The first
-line of the file is ``qu``, the second is the number of rotations and each
-other line is a quaternion ``w x y z`` in Cartesian crystal coordinates::
+For a single phase, the warning includes the strongest rotation. In the
+desktop app, **Copy to Clipboard** copies the whole warning. Save just the
+rotation block in a text file. The first line is ``qu``, the second is the
+number of rotations and each remaining line is a quaternion ``w x y z`` in
+Cartesian crystal coordinates::
 
     qu
     1
     0.5 0.5 0.5 0.5
+
+In the desktop app, select the file under **Input Files** in ``psymfile``
+and start indexing again. Use **Save As** to keep the setting in a
+namelist. Clear the field to resume automatic warnings. On the command
+line, set ``psymfile`` in the namelist to the file name relative to ``ipath``.
 
 One rotation is enough for each pseudosymmetry. The program adds the
 opposite rotation and the variants that follow from the crystal's symmetry.
