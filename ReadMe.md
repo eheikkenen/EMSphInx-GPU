@@ -7,12 +7,30 @@ EBSD, TKD, ECP and X-ray Laue patterns. This independent development fork
 of [EMsoft-org/EMSphInx](https://github.com/EMsoft-org/EMSphInx) focuses
 on EBSD indexing, desktop usability and CPU and GPU performance.
 
-The [0.3.0 release candidate](RELEASE_NOTES.md) includes a desktop app,
-command-line tools and a six-pattern nickel example. Choose the CPU build
-for general use or the CUDA build for a supported NVIDIA GPU. Apple
-Silicon builds also support Metal. See the [package guide](documentation/packaging.md)
-for installation and the [desktop guide](documentation/emsphinxebsd.rst)
-for scan setup.
+## [Download EMSphInx](https://github.com/eheikkenen/EMSphInx-GPU/releases)
+
+Choose one package from the [0.3.0-rc.1 prerelease][release]. Each includes
+the desktop app, seven command-line tools and a six-pattern nickel example.
+
+| Platform | CPU | GPU |
+|---|---|---|
+| Windows x64 | [CPU ZIP][windows-cpu] | [NVIDIA CUDA installer (EXE)][windows-cuda] |
+| Ubuntu 24.04 x86-64 | [CPU DEB][ubuntu-cpu] | [NVIDIA CUDA DEB][ubuntu-cuda] |
+| macOS 15+ on Apple Silicon | [CPU DMG][mac-cpu] | [Metal DMG][mac-metal] |
+
+If you're unsure, choose the CPU build. CUDA requires a supported NVIDIA
+GPU and a compatible driver.
+
+[Installation guide](documentation/packaging.md) · [Desktop guide](documentation/emsphinxebsd.rst) · [Release notes](RELEASE_NOTES.md) · [SHA-256 checksums][checksums]
+
+[release]: https://github.com/eheikkenen/EMSphInx-GPU/releases/tag/0.3.0-rc.1
+[windows-cpu]: https://github.com/eheikkenen/EMSphInx-GPU/releases/download/0.3.0-rc.1/EMSphInx-0.3.0-rc.1-gbef9c76-Windows-x64-CPU.zip
+[windows-cuda]: https://github.com/eheikkenen/EMSphInx-GPU/releases/download/0.3.0-rc.1/EMSphInx-0.3.0-rc.1-gbef9c76-Windows-x64-CUDA-Setup.exe
+[ubuntu-cpu]: https://github.com/eheikkenen/EMSphInx-GPU/releases/download/0.3.0-rc.1/EMSphInx-0.3.0-rc.1-gbef9c76-Ubuntu24.04-x86_64-CPU.deb
+[ubuntu-cuda]: https://github.com/eheikkenen/EMSphInx-GPU/releases/download/0.3.0-rc.1/EMSphInx-0.3.0-rc.1-gbef9c76-Ubuntu24.04-x86_64-CUDA.deb
+[mac-cpu]: https://github.com/eheikkenen/EMSphInx-GPU/releases/download/0.3.0-rc.1/EMSphInx-0.3.0-rc.1-gbef9c76-macOS-arm64-CPU.dmg
+[mac-metal]: https://github.com/eheikkenen/EMSphInx-GPU/releases/download/0.3.0-rc.1/EMSphInx-0.3.0-rc.1-gbef9c76-macOS-arm64-Metal.dmg
+[checksums]: https://github.com/eheikkenen/EMSphInx-GPU/releases/download/0.3.0-rc.1/SHA256SUMS
 
 ## Try the example
 
