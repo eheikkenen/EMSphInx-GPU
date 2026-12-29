@@ -18,8 +18,7 @@ the desktop app, seven command-line tools and a six-pattern nickel example.
 | Ubuntu 24.04 x86-64 | [CPU DEB][ubuntu-cpu] | [NVIDIA CUDA DEB][ubuntu-cuda] |
 | macOS 15+ on Apple Silicon | [CPU DMG][mac-cpu] | [Metal DMG][mac-metal] |
 
-If you're unsure, choose the CPU build. CUDA requires a supported NVIDIA
-GPU and a compatible driver.
+CUDA requires a supported NVIDIA GPU and a compatible driver.
 
 [Installation guide](documentation/packaging.md) · [Desktop guide](documentation/emsphinxebsd.rst) · [Release notes](RELEASE_NOTES.md) · [SHA-256 checksums][checksums]
 
