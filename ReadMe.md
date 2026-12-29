@@ -8,9 +8,11 @@ of [EMsoft-org/EMSphInx](https://github.com/EMsoft-org/EMSphInx) focuses
 on EBSD indexing, desktop usability and CPU and GPU performance.
 
 The [0.3.0 release candidate](RELEASE_NOTES.md) includes a desktop app,
-command-line tools and a six-pattern nickel example. See the
-[package guide](documentation/packaging.md) for supported configurations
-and the [desktop guide](documentation/emsphinxebsd.rst) for scan setup.
+command-line tools and a six-pattern nickel example. Choose the CPU build
+for general use or the CUDA build for a supported NVIDIA GPU. Apple
+Silicon builds also support Metal. See the [package guide](documentation/packaging.md)
+for installation and the [desktop guide](documentation/emsphinxebsd.rst)
+for scan setup.
 
 ## Try the example
 
@@ -75,5 +77,5 @@ The *EMSphInx* code was developed with support from an ONR Vannevar Bush Faculty
 See the [GPL version 2 text](license.txt) and the license notice in each
 source file. Many EMSphInx files permit version 2 or later. The bundled
 [miniz code](include/miniz/LICENSE) uses the MIT license. See the
-[redistribution notes](documentation/redistribution.md) for the linked
-libraries and the outstanding CUDA licensing question.
+[redistribution notes](documentation/redistribution.md) for the licenses
+and sources of the libraries used by each build.

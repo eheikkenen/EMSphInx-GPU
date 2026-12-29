@@ -197,12 +197,10 @@ and verify that existing outputs remain intact with no new
 
 ## Optional experimental scan
 
-The private transfer folder contains two namelists, two master files,
-a UP2 scan, a companion OSC file, a verifier and HDF5 references.
-Copy the folder to writable local storage and run its `verify.py` with
-Python. The folder's README includes the sample and full-scan commands.
-The following examples check the first 12 patterns at bandwidth 113.
-Replace the data path with the local copy. The output directory must be new.
+For a larger comparison, use a scan, validated masters and HDF5 references
+from your own dataset. The examples below assume separate alpha and beta
+titanium namelists at bandwidth 113. They check the first 12 patterns.
+Substitute your paths and filenames. The output directory must be new.
 
 ```powershell
 $data = "C:\Data\Titanium"

@@ -3,7 +3,8 @@
 The versioned desktop build includes EMSphInxEBSD, seven command-line
 tools, notices and a six-pattern nickel example with expected results.
 The wizard lets users add their own EBSD master patterns.
-See the [redistribution review](redistribution.md) before sharing binaries.
+See the [redistribution notes](redistribution.md) for dependency licenses
+and the matching source archive.
 
 | Target | Package | Getting started |
 |---|---|---|
@@ -187,7 +188,9 @@ It cannot verify the GPU driver, runtime-loaded plugins or GUI behavior.
 | CUDA only | `libcudart12` and `libcufft11` from Ubuntu's multiverse repository. A supported NVIDIA GPU and driver are needed for acceleration. |
 
 Install one local file with `sudo apt install ./filename.deb` to resolve
-the dependencies. Both variants use the package name `emsphinx` and
+the dependencies. Keep APT's recommended packages enabled. On a minimal
+desktop, install `librsvg2-common` if GTK warns about missing SVG icons.
+Both variants use the package name `emsphinx` and
 install to the same paths. To switch between variants of the same version,
 use `sudo apt install --reinstall ./filename.deb`. Supply the release
 contact in `EMSPHINX_MAINTAINER` when preparing a public DEB.

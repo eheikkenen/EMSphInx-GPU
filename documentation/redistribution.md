@@ -1,15 +1,18 @@
-# Desktop redistribution review
+# Desktop redistribution notes
 
-The quickest release path is to prepare the CPU builds and offer CUDA
-build instructions alongside the source. Keep the linked CUDA binaries
-for internal testing until the licensing question below is settled.
-This technical review covers the dependencies in the tested builds.
-Legal clearance for distribution is still open.
+Each desktop package identifies its source revision in `README.txt`.
+The release includes a matching source archive with the build scripts,
+dependency sources and Windows installer source. The [package guide](packaging.md)
+describes the tools, drivers and system packages supplied separately.
 
-## Why the CUDA builds need review
+## CUDA dependencies
 
-Windows setup retrieves cuFFT and the CUDA runtime directly from NVIDIA.
-The resulting executable imports `cufft64_12.dll`. The Ubuntu executable
+The Windows installer contains the application executables. It obtains
+cuFFT and the CUDA runtime separately from NVIDIA or from local copies
+of the original archives. It checks both the archives and the extracted
+DLLs against the [pinned hashes](../packaging/windows/cuda.json).
+The Windows executable imports `cufft64_12.dll`. APT supplies the CUDA
+libraries for the Ubuntu DEB. The Ubuntu executable
 links to `libcufft.so.11` and `libcudart.so.12`. Both also link FFTW and
 include GPL-covered EMSphInx code. See the [build targets](../CMakeLists.txt)
 and the [FFTW license](https://www.fftw.org/fftw3_doc/License-and-Copyright.html).
@@ -31,10 +34,9 @@ and the [FFTW license](https://www.fftw.org/fftw3_doc/License-and-Copyright.html
    APT leave the executables linked to cuFFT. Separate downloads alone
    do not settle that question.
 
-No CUDA linking exception was found in the project or bundled FFTW
-terms. Ask for a review of the specific binaries and permission from
-the relevant rights holders if needed. The EMSphInx file headers name
-Carnegie Mellon's technology transfer office. FFTW separately offers
+The package does not grant an additional CUDA linking exception.
+The EMSphInx file headers name Carnegie Mellon's technology transfer
+office. FFTW separately offers
 [alternative terms through MIT](https://www.fftw.org/fftw3_doc/License-and-Copyright.html).
 Permission for EMSphInx alone cannot change FFTW's license. NVIDIA
 also provides a licensing contact in the CUDA supplement.
@@ -43,7 +45,7 @@ The Ubuntu 24.04 build used toolkit 12.0.1. Its `libcufft11` package
 labels the license in `/usr/share/doc/libcufft11/copyright` as 11.6.2.
 Confirm the applicable terms for those exact files before redistribution.
 
-## What to prepare for the CPU packages
+## Sources and notices for all editions
 
 * Supply the [GPL text](../license.txt), copyright and change notices,
   and complete corresponding source for the build, including applicable

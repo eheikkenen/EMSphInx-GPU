@@ -49,7 +49,7 @@ def check(args, work):
     require(gui.is_file(), f"Missing {gui}")
     for name in ("IndexEBSD", "MasterXcorr", "PatternRepack", "EBSPDims", "ShtWisdom", "mp2sht", "sht2png"):
         require((binaries / (name + ext)).is_file(), f"Missing {name}")
-    notices = ["EMSphInx", "miniz", "SHTfile", "FFTW", "HDF5"]
+    notices = ["NOTICE", "EMSphInx", "miniz", "SHTfile", "FFTW", "FFTW-COPYRIGHT", "HDF5"]
     if os.name == "nt" or sys.platform == "darwin":
         notices += ["wxWidgets", "wxWidgets-LGPL", "wxWidgets-GPL"]
     if os.name == "nt":
@@ -63,6 +63,8 @@ def check(args, work):
     readme = (resources / "README.txt").read_text(encoding="utf-8")
     metadata = re.match(r"EMSphInx (\S+) +(\S+) +[^\n]+\nBuild ([a-f0-9]+)\n", readme)
     require(metadata is not None and metadata[2] == args.backend, "Unexpected release metadata")
+    source = f"EMSphInx-{metadata[1]}-g{metadata[3]}-source.zip"
+    require(source in readme, f"Missing matching source archive name {source}")
     if args.with_masters:
         check_masters(database)
     else:

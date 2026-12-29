@@ -1,0 +1,15 @@
+EMSphInx
+========
+
+Copyright (c) 2019, De Graef Group, Carnegie Mellon University
+Copyright (c) 2019, William C. Lenthe
+
+This independent fork of https://github.com/EMsoft-org/EMSphInx includes
+changes to indexing, refinement, hardware acceleration, the desktop app
+and packaging. See RELEASE_NOTES.md for the changes and README.txt for
+the revision and corresponding source archive.
+
+EMSphInx is free software under the GNU General Public License. See
+EMSphInx.txt and the license notices in the individual source files.
+The software comes without warranty. Third-party components retain
+their respective copyright notices and license terms.
