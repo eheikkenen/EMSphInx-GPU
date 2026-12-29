@@ -89,6 +89,12 @@ if(EMSPHINX_BUILD_wxWidgets)
 	endif()
 
 	FetchContent_MakeAvailable(wxWidgets)
+	if(APPLE AND EMSPHINX_RELEASE_VERSION)
+		# wxWidgets embeds narrow and wide __FILE__ strings in diagnostics.
+		# All linked wx libraries and the application consume wxbase.
+		target_compile_options(wxbase PUBLIC
+			"$<BUILD_INTERFACE:-ffile-prefix-map=${wxwidgets_SOURCE_DIR}=wxWidgets>")
+	endif()
 	if(NOT wxBUILD_SHARED)
 		# Build only the linked libraries and keep wx-config, headers and
 		# static archives out of the application install.

@@ -17,6 +17,13 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def check_macos_paths(binary):
+    # Removing NULs also catches ASCII path prefixes in UTF-16 and UTF-32.
+    data = binary.read_bytes().replace(b"\0", b"")
+    for prefix in (b"/Users/", b"/var/folders/", b"/tmp/"):
+        require(prefix not in data, f"Local build path embedded in {binary.name}")
+
+
 def check_masters(database):
     require(database.is_dir(), "Missing SHTdatabase in a build expected to include masters")
     for name in ("LICENSE", "README.md", "DatabaseConventions.md"):
@@ -47,8 +54,13 @@ def check(args, work):
         database = app / "Resources/SHTdatabase"
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", app.parent], check=True)
     require(gui.is_file(), f"Missing {gui}")
+    if sys.platform == "darwin":
+        check_macos_paths(gui)
     for name in ("IndexEBSD", "MasterXcorr", "PatternRepack", "EBSPDims", "ShtWisdom", "mp2sht", "sht2png"):
-        require((binaries / (name + ext)).is_file(), f"Missing {name}")
+        binary = binaries / (name + ext)
+        require(binary.is_file(), f"Missing {name}")
+        if sys.platform == "darwin":
+            check_macos_paths(binary)
     notices = ["NOTICE", "EMSphInx", "miniz", "SHTfile", "FFTW", "FFTW-COPYRIGHT", "HDF5"]
     if os.name == "nt" or sys.platform == "darwin":
         notices += ["wxWidgets", "wxWidgets-LGPL", "wxWidgets-GPL"]
